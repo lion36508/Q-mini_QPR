@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import math
+import random
 import unittest
 
 from qz1.cayley_delta import cayley_delta_update, cayley_rotation
@@ -18,6 +19,13 @@ def _close_matrix(testcase, actual, expected, *, places=10):
             testcase.assertAlmostEqual(actual_value, expected_value, places=places)
 
 
+def _transpose_product(matrix):
+    return tuple(
+        tuple(math.fsum(matrix[k][i] * matrix[k][j] for k in range(len(matrix))) for j in range(len(matrix)))
+        for i in range(len(matrix))
+    )
+
+
 class CayleyRotationTests(unittest.TestCase):
     def test_identity_generator_returns_identity(self):
         self.assertEqual(cayley_rotation(((0.0, 0.0), (0.0, 0.0))), ((1.0, 0.0), (0.0, 1.0)))
@@ -25,17 +33,14 @@ class CayleyRotationTests(unittest.TestCase):
     def test_two_dimensional_rotation_is_orthogonal_and_orientation_preserving(self):
         theta = 0.73
         tangent = math.tan(theta / 2.0)
-        omega = ((0.0, -2.0 * tangent), (2.0 * tangent, 0.0))
+        # With Q=(I-Ω/2)(I+Ω/2)^-1, this Ω sign produces +theta.
+        omega = ((0.0, 2.0 * tangent), (-2.0 * tangent, 0.0))
         rotation = cayley_rotation(omega)
         cosine = math.cos(theta)
         sine = math.sin(theta)
         expected = ((cosine, -sine), (sine, cosine))
         _close_matrix(self, rotation, expected)
-        product = tuple(
-            tuple(math.fsum(rotation[k][i] * rotation[k][j] for k in range(2)) for j in range(2))
-            for i in range(2)
-        )
-        _close_matrix(self, product, ((1.0, 0.0), (0.0, 1.0)))
+        _close_matrix(self, _transpose_product(rotation), ((1.0, 0.0), (0.0, 1.0)))
         determinant = rotation[0][0] * rotation[1][1] - rotation[0][1] * rotation[1][0]
         self.assertAlmostEqual(determinant, 1.0, places=10)
 
@@ -45,6 +50,22 @@ class CayleyRotationTests(unittest.TestCase):
         self.assertAlmostEqual(rotation[2][2], 1.0, places=12)
         self.assertAlmostEqual(rotation[0][2], 0.0, places=12)
         self.assertAlmostEqual(rotation[1][2], 0.0, places=12)
+
+    def test_randomized_skew_generators_remain_orthogonal(self):
+        rng = random.Random(2048)
+        for dimension in (2, 3, 4, 5, 8):
+            omega = [[0.0] * dimension for _ in range(dimension)]
+            for i in range(dimension):
+                for j in range(i + 1, dimension):
+                    value = rng.uniform(-0.9, 0.9)
+                    omega[i][j] = value
+                    omega[j][i] = -value
+            rotation = cayley_rotation(omega)
+            identity = tuple(
+                tuple(1.0 if i == j else 0.0 for j in range(dimension))
+                for i in range(dimension)
+            )
+            _close_matrix(self, _transpose_product(rotation), identity, places=9)
 
     def test_rejects_non_skew_symmetric_and_non_square_inputs(self):
         with self.assertRaises(ValueError):
@@ -57,11 +78,7 @@ class CayleyRotationTests(unittest.TestCase):
     def test_roundoff_level_skew_error_is_projected_after_validation(self):
         omega = ((0.0, -0.5 + 1e-12), (0.5, 0.0))
         rotation = cayley_rotation(omega, skew_tolerance=1e-10)
-        product = tuple(
-            tuple(math.fsum(rotation[k][i] * rotation[k][j] for k in range(2)) for j in range(2))
-            for i in range(2)
-        )
-        _close_matrix(self, product, ((1.0, 0.0), (0.0, 1.0)))
+        _close_matrix(self, _transpose_product(rotation), ((1.0, 0.0), (0.0, 1.0)))
 
 
 class CayleyDeltaUpdateTests(unittest.TestCase):

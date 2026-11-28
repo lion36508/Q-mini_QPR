@@ -59,7 +59,7 @@ def _matmul(
         for col in range(len(right[0])):
             try:
                 value = math.fsum(row[k] * right[k][col] for k in range(len(right)))
-            except OverflowError as exc:
+            except (OverflowError, ValueError) as exc:
                 raise FloatingPointError(f"{name} overflowed") from exc
             if not math.isfinite(value):
                 raise FloatingPointError(f"{name} produced a non-finite value")
@@ -125,8 +125,8 @@ def cayley_rotation(
     if len(raw[0]) != n:
         raise ValueError("omega must be square")
     tolerance = _finite(skew_tolerance, name="skew_tolerance")
-    if tolerance <= 0.0:
-        raise ValueError("skew_tolerance must be greater than zero")
+    if not 0.0 < tolerance <= 1.0:
+        raise ValueError("skew_tolerance must be in (0, 1]")
 
     for i in range(n):
         for j in range(n):
@@ -194,8 +194,8 @@ def cayley_delta_update(
         raise ValueError("alpha must be in [0, 1]")
     if not 0.0 <= b <= 2.0:
         raise ValueError("beta must be in [0, 2]")
-    if norm_tolerance <= 0.0:
-        raise ValueError("unit_norm_tolerance must be greater than zero")
+    if not 0.0 < norm_tolerance <= 1.0:
+        raise ValueError("unit_norm_tolerance must be in (0, 1]")
     _unit_norm(key_vector, name="key", tolerance=norm_tolerance)
 
     rotation = cayley_rotation(rotation_generator, skew_tolerance=skew_tolerance)
