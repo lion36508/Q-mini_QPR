@@ -10,7 +10,7 @@ Q-miu QZ1 is the working project name for a proposed research line that studies 
 
 ## Current scope
 
-- Preserve the supplied Q-Mini five-symbol codebook as a research baseline: \`{-1.5, -0.5, 0, +0.5, +1.5}\`.
+- Preserve the supplied Q-Mini five-symbol codebook as a research baseline: `{-1.5, -0.5, 0, +0.5, +1.5}`.
 - Specify Group-64 quantization and base-5 packing with explicit metadata and decoding rules.
 - Define a gated 2D delta-rule memory update and its stability conditions.
 - Evaluate selective recurrent depth rather than assuming extra loops improve every token.
@@ -21,10 +21,10 @@ Q-miu QZ1 is the working project name for a proposed research line that studies 
 
 | Path | Purpose |
 |---|---|
-| \`docs/FORENSIC_AUDIT.md\` | Evidence status, supplied archive claims, arithmetic checks, and unresolved defects |
-| \`docs/ARCHITECTURE.md\` | Mathematical specification for the proposed Q-Mini-LDL components |
-| \`docs/VALIDATION_AND_ROADMAP.md\` | Reproducible tests, ablations, release gates, and staged roadmap |
-| \`docs/REFERENCES.md\` | Research references and the specific claims they support |
+| `docs/FORENSIC_AUDIT.md` | Evidence status, supplied archive claims, arithmetic checks, and unresolved defects |
+| `docs/ARCHITECTURE.md` | Mathematical specification for the proposed Q-Mini-LDL components |
+| `docs/VALIDATION_AND_ROADMAP.md` | Reproducible tests, ablations, release gates, and staged roadmap |
+| `docs/REFERENCES.md` | Research references and the specific claims they support |
 
 ## Project principles
 

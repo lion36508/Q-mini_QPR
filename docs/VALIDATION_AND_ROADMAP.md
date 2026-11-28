@@ -173,7 +173,7 @@ No benchmark value should be added to README/model cards without a corresponding
 
 ### Phase 0 — Baseline artifact recovery
 
-- Obtain the raw \`.qma\` file and exact source revision.
+- Obtain the raw `.qma` file and exact source revision.
 - Recover decoder, tokenizer, tensor manifest, and model configuration.
 - Reproduce reported parameter/tensor counts.
 - Reproduce baseline inference and the reported validation metrics.

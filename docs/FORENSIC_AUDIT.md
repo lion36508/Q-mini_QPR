@@ -9,7 +9,7 @@
 
 The supplied report describes a compact research proof-of-concept using a five-symbol weight codebook and base-5 packing. It also proposes Group-64 quantization, 2D gated delta-rule memory, adaptive recurrent depth, sparse FFNs, and optional hybrid attention.
 
-The proposed direction is researchable, but several performance, memory, quality, and energy figures in the supplied report are not yet independently reproduced. This repository is a newly created documentation-first project: its inspected \`main\` tree initially contained only \`README.md\` and \`LICENSE\`. It did not contain the reported \`.qma\` archive, model source, tokenizer files, datasets, training code, or evaluation scripts.
+The proposed direction is researchable, but several performance, memory, quality, and energy figures in the supplied report are not yet independently reproduced. This repository is a newly created documentation-first project: its inspected `main` tree initially contained only `README.md` and `LICENSE`. It did not contain the reported `.qma` archive, model source, tokenizer files, datasets, training code, or evaluation scripts.
 
 The Hugging Face repository cited by the supplied report is:
 
@@ -31,8 +31,8 @@ Use these labels throughout this repository:
 
 | Item | Current classification | Evidence / caveat |
 |---|---|---|
-| New Q-mini_QPR repository is public and licensed Apache-2.0 | Observed | GitHub repository metadata and \`LICENSE\` |
-| Q-mini_QPR initially contains only README and LICENSE | Observed | Recursive \`main\` tree at the inspected revision |
+| New Q-mini_QPR repository is public and licensed Apache-2.0 | Observed | GitHub repository metadata and `LICENSE` |
+| Q-mini_QPR initially contains only README and LICENSE | Observed | Recursive `main` tree at the inspected revision |
 | Upstream HF card reports 1,887,644 parameters | Reported | Visible model card; tensor shapes not independently parsed |
 | Upstream HF file is 579,346 bytes | Observed as metadata | Repository listing reports this size; binary payload not decoded |
 | 123 tensors, 49 q5 tensors, 14,236 FP16 auxiliary parameters | Reported | Supplied report; archive header unavailable in this repository |
@@ -80,7 +80,7 @@ The supplied report gives these uncompressed components:
 | JSON header | 15,687 |
 | Prefix | 8 |
 | **Uncompressed total** | **675,101** |
-| Reported compressed \`.qma\` file | **579,346** |
+| Reported compressed `.qma` file | **579,346** |
 
 The uncompressed total is the exact sum of the listed components. The claimed compressed size matches the file size shown in the upstream Hugging Face repository listing.
 
@@ -190,7 +190,7 @@ These are goals, estimates, or claims inherited from the supplied report. Each r
 
 The following are needed to complete a true forensic audit:
 
-- raw \`qmini_2m_packed.qma\` binary and a versioned decoder;
+- raw `qmini_2m_packed.qma` binary and a versioned decoder;
 - exact source commit that produced the archive;
 - tokenizer file and complete special-token map;
 - full model config and tensor manifest;
