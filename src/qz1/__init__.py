@@ -4,6 +4,7 @@
 This package exposes small deterministic reference kernels. It is not a
 loader for the historical QMA archive and does not implement a full model.
 """
+from .cayley_delta import cayley_delta_update, cayley_rotation
 from .delta_memory import delta_update, read_memory, zero_state
 from .quantization import (
     CODEBOOK,
@@ -20,6 +21,8 @@ __all__ = [
     "CODEBOOK",
     "CODEBOOK_ID",
     "QuantizedTensor",
+    "cayley_delta_update",
+    "cayley_rotation",
     "dequantize_groupwise",
     "delta_update",
     "pack_base5",
@@ -30,4 +33,4 @@ __all__ = [
     "zero_state",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -4,25 +4,26 @@
 **License:** Apache-2.0  
 **Status:** Early research-engineering implementation — reference kernels only
 
-Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies a five-symbol, base-5 packed Add/Sub weight representation alongside gated delta-rule fast memory and adaptive recurrent depth. The long-term objective is a reproducible, CPU-first model/runtime and developer playground—not an unsupported claim of beating frontier models.
+Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies a five-symbol, base-5 packed Add/Sub weight representation alongside gated delta-rule fast memory and adaptive recurrent depth. The long-term objective is a reproducible, CPU-first general-purpose AI model/runtime—not an unsupported claim of beating frontier models.
 
-> **Important:** This repository now contains an installable Python reference package for a limited set of mathematical primitives. It is not a complete language model, and it does not contain trained weights, a tokenizer, training pipeline, generation runtime, or verified benchmark results. The historical .qma archive format remains unverified. The new base-5 reference codec must not be treated as a legacy archive decoder.
+> **Important:** This repository contains an installable Python reference package for a limited set of mathematical primitives. It is not a complete AI model, and it does not contain trained weights, a tokenizer, training pipeline, generation runtime, or verified benchmark results. The historical .qma archive format remains unverified. The new base-5 reference codec must not be treated as a legacy archive decoder.
 
 ## Current scope
 
 - Preserve the supplied Q-Mini five-symbol codebook as a research baseline: {-1.5, -0.5, 0, +0.5, +1.5}.
 - Specify Group-64 quantization and base-5 packing with explicit metadata and decoding rules.
-- Define a gated 2D delta-rule fast-memory update and its stability conditions.
-- Evaluate selective recurrent depth rather than assuming extra loops improve every token.
-- Treat hybrid GQA, sparse FFNs, MoE, and multi-token prediction as scale-dependent experiments.
-- Require reproducible data provenance, archive validation, CPU inference, and held-out evaluation before any performance claims.
+- Implement baseline gated delta-rule memory and an experimental Cayley-Delta transport variant.
+- Develop a shared recurrent core with selective latent-depth iterations.
+- Evaluate the architecture across language, code, mathematics, time-series, audio, and algorithmic tasks; these are target domains, not demonstrated capabilities.
+- Require reproducible data provenance, archive validation, CPU inference, and held-out evaluation before performance claims.
 
 ## Executable reference foundation
 
-The first implementation milestone adds:
+Current implementation milestones:
 - deterministic five-symbol quantization with Group-N scaling;
-- a strict base-5 reference packer/unpacker;
-- a sequential 2D gated delta-memory reference kernel;
+- strict base-5 reference packer/unpacker;
+- sequential 2D gated delta-memory reference kernel;
+- Cayley rotation and Cayley-Delta memory reference kernels;
 - unit tests and a Python 3.10–3.13 GitHub Actions test matrix.
 
 Install and test from the repository root:
@@ -35,17 +36,20 @@ python -m unittest discover -s tests -v
 Minimal use:
 
 ~~~python
-from qz1 import pack_base5, unpack_base5, quantize_groupwise, dequantize_groupwise
+from qz1 import cayley_delta_update, cayley_rotation
 
-ids = (0, 1, 2, 3, 4)
-packed = pack_base5(ids)
-assert unpack_base5(packed, len(ids)) == ids
+omega = ((0.0, -0.8), (0.8, 0.0))
+rotation = cayley_rotation(omega)
 
-quantized = quantize_groupwise([0.1, -0.2, 0.3])
-reconstructed = dequantize_groupwise(quantized)
+state = ((0.0, 0.0),)
+key = (1.0, 0.0)
+value = (2.0,)
+next_state = cayley_delta_update(
+    state, key, value, omega, alpha=0.95, beta=1.0
+)
 ~~~
 
-See the [implementation status and compatibility boundary](docs/IMPLEMENTATION_STATUS.md) before using any codec output. The new reference mapping is not verified against the old QMA file.
+See the Cayley-Delta contract and implementation status documents. The new reference mapping is not verified against the old QMA file.
 
 ## Repository map
 
@@ -54,6 +58,7 @@ See the [implementation status and compatibility boundary](docs/IMPLEMENTATION_S
 | src/qz1/ | Executable mathematical reference kernels |
 | tests/ | Automated unit and boundary tests |
 | .github/workflows/ci.yml | Python test/install matrix |
+| docs/CAYLEY_DELTA.md | Cayley-Delta equations, invariants, limits, and test protocol |
 | docs/IMPLEMENTATION_STATUS.md | What is implemented and what remains blocked |
 | docs/FORENSIC_AUDIT.md | Evidence status, supplied archive claims, unresolved defects |
 | docs/ARCHITECTURE.md | Mathematical specification for proposed Q-Mini-LDL components |
@@ -88,36 +93,38 @@ See the [implementation status and compatibility boundary](docs/IMPLEMENTATION_S
 | Five-symbol reference quantizer | Implemented; baseline compatibility unverified |
 | Base-5 reference packer/unpacker | Implemented; legacy archive compatibility unverified |
 | Sequential 2D delta-memory reference | Implemented; framework parity pending |
-| Automated Python tests and CI | Added; first remote CI result pending |
+| Cayley-Delta dense reference | Implemented in v0.2.0; optimization and framework parity pending |
+| Automated Python tests and CI | Added; see latest workflow run |
 | Historical QMA decoder and source recovery | Blocked on verified source/artifact format |
-| Tokenizer and language-model graph | Not implemented |
+| Tokenizer and general-purpose model graph | Not implemented |
 | Training/checkpoint pipeline | Not implemented |
 | CPU/GPU generation runtime | Not implemented |
-| Evaluation and benchmark reproduction | Not implemented |
+| Cross-domain evaluation and benchmarks | Not implemented |
 | Hugging Face interactive demo | Not implemented |
 
 ## Start here
 
-New contributors should read the [project charter](docs/PROJECT_CHARTER.md), then the [system specification](docs/SYSTEM_SPECIFICATION.md), [architecture](docs/ARCHITECTURE.md), [implementation status](docs/IMPLEMENTATION_STATUS.md), and [engineering backlog](docs/ENGINEERING_BACKLOG.md).
+New contributors should read the project charter, then the system specification, architecture, implementation status, and engineering backlog.
 
 ## Quick links
 
-- [Project charter](docs/PROJECT_CHARTER.md)
-- [System specification](docs/SYSTEM_SPECIFICATION.md)
-- [Engineering backlog](docs/ENGINEERING_BACKLOG.md)
-- [Research method](docs/RESEARCH_METHOD.md)
-- [Release plan](docs/RELEASE_PLAN.md)
-- [Implementation status](docs/IMPLEMENTATION_STATUS.md)
-- [Data and license policy](docs/DATA_AND_LICENSE_POLICY.md)
-- [Environment and dependencies](docs/ENVIRONMENT_AND_DEPENDENCIES.md)
-- [Architecture decision log](docs/DECISION_LOG.md)
-- [Contribution guide](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Forensic audit](docs/FORENSIC_AUDIT.md)
-- [Architecture specification](docs/ARCHITECTURE.md)
-- [Validation plan and roadmap](docs/VALIDATION_AND_ROADMAP.md)
-- [Research references](docs/REFERENCES.md)
-- [Numerical cross-check](docs/NUMERICAL_CROSSCHECK.md)
+- Project charter
+- System specification
+- Engineering backlog
+- Research method
+- Release plan
+- Implementation status
+- Cayley-Delta contract
+- Data and license policy
+- Environment and dependencies
+- Architecture decision log
+- Contribution guide
+- Security policy
+- Forensic audit
+- Architecture specification
+- Validation plan and roadmap
+- Research references
+- Numerical cross-check
 
 ## License
 

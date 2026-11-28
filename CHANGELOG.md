@@ -3,6 +3,24 @@
 All notable project changes are recorded here. Version numbers refer to the
 reference software package, not to the historical Q-Mini model or .qma archive.
 
+## [0.2.0] - 2026-11-28
+
+### Added
+- Dense Cayley rotation reference computed through a partial-pivoted solve.
+- Cayley-Delta memory update with skew-generator, gate, shape, and key validation.
+- Automated tests for orthogonality, determinant, exact overwrite, reflection
+  norm preservation, homogeneous contraction, baseline parity, and invalid inputs.
+- Mathematical contract documenting proofs, state bounds, cost, and limitations.
+
+### Changed
+- Exported Cayley-Delta reference APIs from the public package.
+- Updated package version and CI smoke test to 0.2.0.
+
+### Not included
+- Differentiable training layer, tokenizer, language-model graph, optimizer,
+  checkpoints, optimized low-rank/Givens kernels, accelerator runtime,
+  performance benchmarks, and historical .qma compatibility.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

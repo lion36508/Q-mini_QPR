@@ -1,7 +1,7 @@
 # Implementation status and compatibility boundary
 
-**Release:** QZ1 reference foundation 0.1.0  
-**Status:** Initial executable reference kernels; not a complete language model.
+**Release:** QZ1 reference foundation 0.2.0  
+**Status:** Executable reference kernels; not a complete AI model.
 
 ## Implemented in this milestone
 
@@ -9,9 +9,11 @@
 |---|---|---|
 | Five-symbol quantizer | Deterministic scalar threshold mapping and flattened Group-N scaling | Compare with baseline packer and source weights |
 | Base-5 codec | Three code IDs per byte, canonical zero padding, explicit symbol count | Reconcile against a verified archive specification |
-| Delta memory | Sequential 2D gated delta-rule update and matrix read | Numeric parity against an independent oracle and framework kernels |
+| Original delta memory | Sequential 2D gated delta-rule update and matrix read | Numeric parity against framework kernels |
+| Cayley rotation | Dense real-skew Cayley transform computed by partial-pivoted solve | Randomized orthogonality, conditioning and half-turn stress tests |
+| Cayley-Delta memory | Orthogonal key-space transport followed by gated delta update | Independent PyTorch/NumPy parity, gradients, long-sequence tests |
 | Package | Installable Python package, Python 3.10+, zero runtime dependencies | Build/install across supported operating systems |
-| Tests | Unit tests for boundaries, exhaustive 5^3 triplets, corruption checks, memory identities and validation | Coverage, fuzzing, property tests and long-sequence numerical stress |
+| Tests | Boundary, exhaustive packing, matrix identity, Cayley invariants and invalid-input tests | Property tests, fuzzing, coverage and sustained numerical stress |
 
 ## Compatibility boundary
 
@@ -39,27 +41,33 @@ The packer pads the final incomplete triple with zero IDs. The symbol count is m
 
 ## Delta-memory contract
 
-The reference update is:
+The baseline reference update is:
 
-    S' = alpha * S * (I - beta * k k^T) + beta * v k^T
+    S' = alpha * S * (I - beta * k * k^T) + beta * v * k^T
 
-- Matrix shape: [value_dim, key_dim].
-- Key and query must be finite and L2-normalized.
-- alpha is constrained to [0, 1].
-- beta is constrained to [0, 2].
-- Inputs are not mutated; returned matrices/vectors are immutable tuples.
-- This implementation is a sequential correctness oracle, not a parallel or accelerated kernel.
+Matrix shape is [value_dim, key_dim]. Keys and queries must be finite and L2-normalized. Alpha is constrained to [0, 1], beta to [0, 2]. This implementation is the sequential correctness baseline.
+
+## Cayley-Delta contract
+
+The experimental update is:
+
+    Q = (I - Omega / 2) * inverse(I + Omega / 2)
+    S' = alpha * S * Q * (I - beta * k * k^T) + beta * v * k^T
+
+Omega must be real and skew-symmetric; key must be unit-normalized. The reference uses a dense partial-pivoted solve and has no third-party runtime dependency. See the Cayley-Delta contract document for proofs, bounds, cost, and test coverage.
+
+This is not an optimized backend or a trainable model layer. The original Delta-Rule remains available for parity comparisons.
 
 ## Explicitly not implemented yet
 
-There is no language-model graph, tokenizer, archive container, training loop, optimizer, checkpoint manager, data pipeline, generation API, CPU/GPU backend, model card, benchmark harness, or Hugging Face demo in this milestone.
+There is no language-model graph, tokenizer, archive container, training loop, optimizer, checkpoint manager, data pipeline, generation API, CPU-optimized/GPU backend, model card, benchmark harness, or Hugging Face demo in this milestone.
 
 ## Validation command
 
 From the repository root:
 
     python -m compileall -q src tests
-    python -m unittest discover -s tests -v
     python -m pip install --no-deps .
+    python -m unittest discover -s tests -v
 
 The GitHub Actions workflow executes these checks on Python 3.10, 3.11, 3.12 and 3.13.

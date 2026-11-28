@@ -47,8 +47,10 @@ jobs:
         run: |
           python - <<'PY'
           import qz1
-          assert qz1.__version__ == "0.1.0"
+          assert qz1.__version__ == "0.2.0"
           packed = qz1.pack_base5((0, 1, 2, 3, 4))
           assert qz1.unpack_base5(packed, 5) == (0, 1, 2, 3, 4)
+          identity = qz1.cayley_rotation(((0.0, 0.0), (0.0, 0.0)))
+          assert identity == ((1.0, 0.0), (0.0, 1.0))
           print("installed API smoke test: OK")
           PY
