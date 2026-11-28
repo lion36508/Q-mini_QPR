@@ -49,7 +49,7 @@ next_state = cayley_delta_update(
 )
 ~~~
 
-See the Cayley-Delta contract and implementation status documents. The new reference mapping is not verified against the old QMA file.
+See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md) and [implementation status](docs/IMPLEMENTATION_STATUS.md). The new reference mapping is not verified against the old QMA file.
 
 ## Repository map
 
@@ -104,27 +104,27 @@ See the Cayley-Delta contract and implementation status documents. The new refer
 
 ## Start here
 
-New contributors should read the project charter, then the system specification, architecture, implementation status, and engineering backlog.
+New contributors should read the [project charter](docs/PROJECT_CHARTER.md), then the [system specification](docs/SYSTEM_SPECIFICATION.md), [architecture](docs/ARCHITECTURE.md), [implementation status](docs/IMPLEMENTATION_STATUS.md), and [engineering backlog](docs/ENGINEERING_BACKLOG.md).
 
 ## Quick links
 
-- Project charter
-- System specification
-- Engineering backlog
-- Research method
-- Release plan
-- Implementation status
-- Cayley-Delta contract
-- Data and license policy
-- Environment and dependencies
-- Architecture decision log
-- Contribution guide
-- Security policy
-- Forensic audit
-- Architecture specification
-- Validation plan and roadmap
-- Research references
-- Numerical cross-check
+- [Project charter](docs/PROJECT_CHARTER.md)
+- [System specification](docs/SYSTEM_SPECIFICATION.md)
+- [Engineering backlog](docs/ENGINEERING_BACKLOG.md)
+- [Research method](docs/RESEARCH_METHOD.md)
+- [Release plan](docs/RELEASE_PLAN.md)
+- [Implementation status](docs/IMPLEMENTATION_STATUS.md)
+- [Cayley-Delta contract](docs/CAYLEY_DELTA.md)
+- [Data and license policy](docs/DATA_AND_LICENSE_POLICY.md)
+- [Environment and dependencies](docs/ENVIRONMENT_AND_DEPENDENCIES.md)
+- [Architecture decision log](docs/DECISION_LOG.md)
+- [Contribution guide](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Forensic audit](docs/FORENSIC_AUDIT.md)
+- [Architecture specification](docs/ARCHITECTURE.md)
+- [Validation plan and roadmap](docs/VALIDATION_AND_ROADMAP.md)
+- [Research references](docs/REFERENCES.md)
+- [Numerical cross-check](docs/NUMERICAL_CROSSCHECK.md)
 
 ## License
 

@@ -363,3 +363,24 @@ Parameter counts, layer splits, storage estimates, context lengths, and energy f
 - No claim of measured device energy without physical measurement.
 - No claim of parity/modular counting from a spectral condition alone; test the actual finite-precision network.
 - No migration of old weights into new shapes without a documented conversion and equivalence test.
+
+
+## 14. Cayley-Delta transport extension
+
+The experimental memory variant composes an orthogonal key-space transport
+with the gated delta update:
+
+    Omega_t^T = -Omega_t
+    Q_t = (I - Omega_t/2) (I + Omega_t/2)^(-1)
+    S_t = alpha_t * S_(t-1) * Q_t * (I - beta_t * k_t * k_t^T)
+          + beta_t * v_t * k_t^T
+
+For a real skew-symmetric generator, Q_t is in SO(d_k). For unit k_t and
+beta_t in [0, 2], the homogeneous right transition has operator norm at most
+alpha_t. At beta_t=1, exact overwrite is preserved. At alpha_t=1 and
+beta_t=2 with zero additive write, the Frobenius norm is preserved.
+
+The dense reference implementation and detailed proof contract live in
+[CAYLEY_DELTA.md](CAYLEY_DELTA.md). It is not yet a trainable layer and its
+dense linear solve is not an optimized runtime. The original Delta-Rule
+remains the baseline for controlled comparisons.

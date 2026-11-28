@@ -54,7 +54,7 @@ The experimental update is:
     Q = (I - Omega / 2) * inverse(I + Omega / 2)
     S' = alpha * S * Q * (I - beta * k * k^T) + beta * v * k^T
 
-Omega must be real and skew-symmetric; key must be unit-normalized. The reference uses a dense partial-pivoted solve and has no third-party runtime dependency. See the Cayley-Delta contract document for proofs, bounds, cost, and test coverage.
+Omega must be real and skew-symmetric; key must be unit-normalized. The reference uses a dense partial-pivoted solve and has no third-party runtime dependency. See the [Cayley-Delta contract](CAYLEY_DELTA.md) for proofs, bounds, cost, and test coverage.
 
 This is not an optimized backend or a trainable model layer. The original Delta-Rule remains available for parity comparisons.
 
