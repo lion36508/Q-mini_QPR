@@ -21,8 +21,9 @@ https://proceedings.iclr.cc/paper_files/paper/2025/hash/5a0ce3abb720b740419e193c
 
 ## 3. Recurrent depth / latent computation
 
-**Geiping et al.** “Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach.” 2025 preprint.  
-https://arxiv.org/abs/2502.05171
+**Geiping et al.** “Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach.” NeurIPS 2025, Main Conference.  
+- Official proceedings: https://proceedings.neurips.cc/paper_files/paper/2025/hash/3b01972cf31e6fa0fe29e4b8b5c2a0a1-Abstract-Conference.html
+- Preprint: https://arxiv.org/abs/2502.05171
 
 - Provides the prelude–recurrent-core–coda pattern and experiments with increasing test-time recurrent depth.
 - The supplied report's effective-depth/FLOP analogies should be reproduced from the paper and clearly distinguished from dense-parameter equivalence.
@@ -35,7 +36,7 @@ https://arxiv.org/abs/2507.02199
 
 ## 4. Selective latent iteration
 
-**Fu et al.** “Think-at-Hard: Selective Latent Iterations to Improve Reasoning Language Models.” arXiv:2511.08577; later published in ICML 2026, PMLR 306.  
+**Fu et al.** “Think-at-Hard: Dynamic Looped Transformers for Improved Reasoning.” ICML 2026, PMLR 306, pp. 32129–32154. The earlier arXiv title was “Think-at-Hard: Selective Latent Iterations to Improve Reasoning Language Models” (arXiv:2511.08577).  
 - arXiv: https://arxiv.org/abs/2511.08577
 - PMLR: https://proceedings.mlr.press/v306/fu26t.html
 - Supports investigating selective iteration and latent-overthinking mitigation.
