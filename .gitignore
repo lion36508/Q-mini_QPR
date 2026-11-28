@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Training outputs and checkpoints (commit only explicitly approved release artifacts)
+checkpoints/
+runs/
+outputs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.npz
+*.qma
+*.bin
+
+# Data (datasets must be managed through manifests and approved release processes)
+data/raw/
+data/processed/
+datasets/
+corpora/
+
+# Local model/runtime state
+*.sqlite3
+*.db
+.cache/
+.huggingface/
+wandb/
+tensorboard/
+
+# Platform / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
