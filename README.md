@@ -1,9 +1,89 @@
-# Q-mini_QPR
+# Q-miu QZ1 🫆
 
-This repository is licensed under the **Apache License, Version 2.0**.
+**Research architecture:** Q-Mini-LDL (Liquid-Delta-Loop Hybrid)  
+**License:** Apache-2.0  
+**Status:** Research specification / design phase — not an implemented or trained model
 
-- License identifier: `Apache-2.0`
-- Full license text: [LICENSE](./LICENSE)
-- Official license: https://www.apache.org/licenses/LICENSE-2.0
+Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies a five-symbol, base-5 packed Add/Sub weight representation alongside gated delta-rule fast memory and adaptive recurrent depth. The long-term objective is a reproducible, CPU-first model/runtime and developer playground—not an unsupported claim of beating frontier models.
 
-Unless a file or component states otherwise, the project contents are intended to be distributed under Apache-2.0. Third-party components and datasets may retain their own licenses; verify their notices and terms before redistribution.
+> **Important:** This repository currently contains the research specification and validation plan. It does not yet contain a runnable model implementation, trained checkpoint, inference runtime, verified benchmark results, or a Hugging Face demo. Numerical figures carried over from the supplied Q-Mini report are labelled as reported claims until reproduced from source artifacts and scripts.
+
+## Current scope
+
+- Preserve the supplied Q-Mini five-symbol codebook as a research baseline: `{-1.5, -0.5, 0, +0.5, +1.5}`.
+- Specify Group-64 quantization and base-5 packing with explicit metadata and decoding rules.
+- Define a gated 2D delta-rule memory update and its stability conditions.
+- Evaluate selective recurrent depth rather than assuming extra loops improve every token.
+- Treat hybrid GQA, sparse FFNs, MoE, and multi-token prediction as scale-dependent experiments.
+- Require reproducible data provenance, archive validation, CPU inference, and held-out evaluation before any performance claims.
+
+## Repository map
+
+| Path | Purpose |
+|---|---|
+| `docs/FORENSIC_AUDIT.md` | Evidence status, supplied archive claims, arithmetic checks, and unresolved defects |
+| `docs/ARCHITECTURE.md` | Mathematical specification for the proposed Q-Mini-LDL components |
+| `docs/VALIDATION_AND_ROADMAP.md` | Reproducible tests, ablations, release gates, and staged roadmap |
+| `docs/REFERENCES.md` | Research references and the specific claims they support |
+| `docs/NUMERICAL_CROSSCHECK.md` | Arithmetic, loss-floor, delta-memory, and compute-claim cross-checks |
+| `docs/PROJECT_CHARTER.md` | Why the project exists, mission, users, objectives, scope and success criteria |
+| `docs/SYSTEM_SPECIFICATION.md` | End-to-end system components, inference/training lifecycle and interfaces |
+| `docs/ENGINEERING_BACKLOG.md` | 12 epics with work-package IDs, dependencies and acceptance criteria |
+| `docs/RESEARCH_METHOD.md` | Controlled experiments, baselines, metrics and result-reporting protocol |
+| `docs/DATA_AND_LICENSE_POLICY.md` | Dataset admission, privacy, provenance and licensing rules |
+| `docs/ENVIRONMENT_AND_DEPENDENCIES.md` | CPU/GPU/demo environments and dependency-pinning policy |
+| `docs/DECISION_LOG.md` | Architecture and compatibility decisions |
+| `docs/RELEASE_PLAN.md` | Baseline, Nano, Edge, Hugging Face and public-release gates |
+| `CONTRIBUTING.md` | Contributor workflow and evidence requirements |
+| `SECURITY.md` | Security reporting and runtime/data safety controls |
+
+## Project principles
+
+1. **Evidence before claims.** A target parameter count is not an instantiated parameter count. A theoretical estimate is not a benchmark.
+2. **No silent architecture substitution.** The baseline archive, proposed LDL design, and any later model tiers must have separate versioned configurations.
+3. **No silent data reuse.** Every dataset and checkpoint must carry provenance, content hashes, tokenizer identity, and compatibility metadata.
+4. **Reproducibility.** Seeds, dependency versions, evaluation splits, hardware, precision, and generation settings must be recorded.
+5. **Honest efficiency accounting.** Report packed weight bytes, scales, metadata, activations, caches, and actual measured latency separately.
+6. **Apache-2.0 notices.** Keep the license and copyright notices with redistributed source and preserve third-party dataset/model licenses independently.
+
+## Research status
+
+| Workstream | Status |
+|---|---|
+| Repository and baseline provenance inventory | Started |
+| Five-symbol quantizer specification | Drafted |
+| Group-64 packed-format specification | Drafted |
+| Gated delta memory specification | Drafted |
+| Adaptive-depth specification | Drafted |
+| Full archive decoder and binary verification | Not started |
+| Model implementation | Not started |
+| Training pipeline | Not started |
+| CPU/GPU runtime | Not started |
+| Evaluation and benchmark reproduction | Not started |
+| Hugging Face interactive demo | Not started |
+
+## Start here
+
+New contributors should read the [project charter](docs/PROJECT_CHARTER.md), then the [system specification](docs/SYSTEM_SPECIFICATION.md), [architecture](docs/ARCHITECTURE.md), and [engineering backlog](docs/ENGINEERING_BACKLOG.md). The charter explains why the project exists, what it is intended to build, who it serves, and what counts as a successful result.
+
+## Quick links
+
+- [Project charter](docs/PROJECT_CHARTER.md)
+- [System specification](docs/SYSTEM_SPECIFICATION.md)
+- [Engineering backlog](docs/ENGINEERING_BACKLOG.md)
+- [Research method](docs/RESEARCH_METHOD.md)
+- [Release plan](docs/RELEASE_PLAN.md)
+- [Data and license policy](docs/DATA_AND_LICENSE_POLICY.md)
+- [Environment and dependencies](docs/ENVIRONMENT_AND_DEPENDENCIES.md)
+- [Architecture decision log](docs/DECISION_LOG.md)
+- [Contribution guide](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Forensic audit](docs/FORENSIC_AUDIT.md)
+- [Architecture specification](docs/ARCHITECTURE.md)
+- [Validation plan and roadmap](docs/VALIDATION_AND_ROADMAP.md)
+- [Research references](docs/REFERENCES.md)
+- [Numerical cross-check](docs/NUMERICAL_CROSSCHECK.md)
+
+## License
+
+This project is distributed under the Apache License 2.0. See [LICENSE](LICENSE). Dataset and external checkpoint rights are separate; the repository license does not relicense third-party material.
