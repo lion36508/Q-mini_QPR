@@ -48,6 +48,32 @@ class DeltaMemoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             delta_update(((math.nan, 0.0),), (1.0, 0.0), (1.0,), alpha=1.0, beta=1.0)
 
+    def test_general_matrix_update_matches_explicit_reference(self):
+        root_half = math.sqrt(0.5)
+        state = ((1.0, 2.0), (3.0, 4.0))
+        key = (root_half, root_half)
+        value = (5.0, 6.0)
+        alpha = 0.8
+        beta = 1.2
+
+        projected = tuple(
+            sum(state[row][col] * key[col] for col in range(2))
+            for row in range(2)
+        )
+        expected = tuple(
+            tuple(
+                alpha * state[row][col]
+                - alpha * beta * projected[row] * key[col]
+                + beta * value[row] * key[col]
+                for col in range(2)
+            )
+            for row in range(2)
+        )
+        actual = delta_update(state, key, value, alpha=alpha, beta=beta)
+        for actual_row, expected_row in zip(actual, expected):
+            for actual_value, expected_value in zip(actual_row, expected_row):
+                self.assertAlmostEqual(actual_value, expected_value, places=12)
+
     def test_requires_normalized_keys_and_queries(self):
         with self.assertRaises(ValueError):
             delta_update(((0.0, 0.0),), (2.0, 0.0), (1.0,), alpha=1.0, beta=1.0)

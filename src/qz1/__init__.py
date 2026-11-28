@@ -6,6 +6,7 @@ loader for the historical QMA archive and does not implement a full model.
 from .delta_memory import delta_update, read_memory, zero_state
 from .quantization import (
     CODEBOOK,
+    CODEBOOK_ID,
     QuantizedTensor,
     dequantize_groupwise,
     pack_base5,
@@ -16,6 +17,7 @@ from .quantization import (
 
 __all__ = [
     "CODEBOOK",
+    "CODEBOOK_ID",
     "QuantizedTensor",
     "dequantize_groupwise",
     "delta_update",

@@ -32,7 +32,7 @@ class QuantizeSymbolTests(unittest.TestCase):
                 self.assertEqual(quantize_symbol(value), expected)
 
     def test_rejects_non_finite_and_non_numeric(self):
-        for value in (math.nan, math.inf, -math.inf):
+        for value in (math.nan, math.inf, -math.inf, 10**10000):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     quantize_symbol(value)

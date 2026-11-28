@@ -12,7 +12,10 @@ from typing import Sequence
 def _finite(value: object, *, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be an int or float")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} is outside the finite float range") from exc
     if not math.isfinite(result):
         raise ValueError(f"{name} must be finite")
     return result
