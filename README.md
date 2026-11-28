@@ -25,6 +25,7 @@ Q-miu QZ1 is the working project name for a proposed research line that studies 
 | `docs/ARCHITECTURE.md` | Mathematical specification for the proposed Q-Mini-LDL components |
 | `docs/VALIDATION_AND_ROADMAP.md` | Reproducible tests, ablations, release gates, and staged roadmap |
 | `docs/REFERENCES.md` | Research references and the specific claims they support |
+| `docs/NUMERICAL_CROSSCHECK.md` | Arithmetic, loss-floor, delta-memory, and compute-claim cross-checks |
 
 ## Project principles
 
@@ -57,6 +58,7 @@ Q-miu QZ1 is the working project name for a proposed research line that studies 
 - [Architecture specification](docs/ARCHITECTURE.md)
 - [Validation plan and roadmap](docs/VALIDATION_AND_ROADMAP.md)
 - [Research references](docs/REFERENCES.md)
+- [Numerical cross-check](docs/NUMERICAL_CROSSCHECK.md)
 
 ## License
 

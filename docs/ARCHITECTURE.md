@@ -16,7 +16,7 @@ Q-Mini-LDL is a proposed hybrid of:
 5. optional grouped-query attention at larger tiers;
 6. tied output embeddings and optional multi-token prediction.
 
-The design separates **slow learned parameters** from **fast test-time memory state**. The slow weights store general statistical structure. The fast matrix state stores context-specific key/value associations. Recurrent depth allocates extra compute only where evaluation shows it is useful.
+The design separates **slow learned parameters** from **fast test-time memory state**. The fast state is constant with respect to sequence length for fixed model width and head count, but it is not a scalar or free: a head state contains d_v × d_k values and consumes memory proportional to the matrix dimensions. The slow weights store general statistical structure. The fast matrix state stores context-specific key/value associations. Recurrent depth allocates extra compute only where evaluation shows it is useful.
 
 This is a research hypothesis, not a claim that the resulting system will outperform Transformers or existing SSMs.
 
@@ -141,7 +141,7 @@ Any claim of fewer instructions or lower energy requires a real kernel and profi
 
 ## 4. Base-5 packing and archive format
 
-Map code IDs to digits:
+One possible code-ID mapping (not yet verified against the baseline archive) is:
 
 | Symbol | Code ID |
 |---:|---:|
@@ -223,7 +223,7 @@ A_t=\alpha_t(I-\beta_t\hat k_t\hat k_t^\top)
 
 has eigenvalue \(\alpha_t\) in directions orthogonal to \(\hat k_t\), and \(\alpha_t(1-\beta_t)\) in the key direction. Under \(0\le\alpha_t\le1\) and \(0\le\beta_t\le2\), the one-step operator norm is at most one.
 
-This is a useful stability condition, not a complete proof that state magnitude is bounded for arbitrary inputs. Required safeguards include bounded projections, finite-value checks, state-norm telemetry, precision tests, and long-sequence stress tests.
+This is a useful non-expansive bound for the homogeneous one-step transition. It does not imply strict contraction when alpha_t = 1, nor does it bound the accumulated additive write term for arbitrary input sequences. A bound on state magnitude also needs bounded values and either a uniform decay condition or a separate bound on cumulative writes. Required safeguards include bounded projections, finite-value checks, state-norm telemetry, precision tests, and long-sequence stress tests.
 
 ### 5.4 Chunkwise training
 

@@ -41,6 +41,11 @@ https://arxiv.org/abs/2507.02199
 - Supports investigating selective iteration and latent-overthinking mitigation.
 - Its results use its own model, training setup, LoRA and evaluation suite; percentages cannot be transferred directly to Q-Mini-LDL.
 
+**Sun et al.** “Learning to (Learn at Test Time): RNNs with Expressive Hidden States.” ICML 2025, PMLR 267, pp. 57503–57522 (initial arXiv submission in 2024).
+- Official PMLR proceedings: https://proceedings.mlr.press/v267/sun25h.html
+- Preprint: https://arxiv.org/abs/2407.04620
+- Studies TTT-Linear and TTT-MLP at 125M–1.3B scale; its memory update mechanism is distinct from the Q-Mini-LDL delta-rule state.
+
 ## 5. Test-time neural memory
 
 **Behrouz, Zhong, Mirrokni.** “Titans: Learning to Memorize at Test Time.” NeurIPS 2025.  
