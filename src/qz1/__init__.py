@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Q-miu QZ1 reference primitives.
 
 This package exposes small deterministic reference kernels. It is not a

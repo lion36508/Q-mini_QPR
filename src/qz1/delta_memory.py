@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Sequential reference implementation of 2D gated delta memory.
 
 This is a correctness-oriented CPU/Python oracle for later optimized kernels,

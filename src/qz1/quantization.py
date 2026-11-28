@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Five-symbol quantization and base-5 packing reference kernels.
 
 The codebook and threshold convention follow the QZ1 design specification.
@@ -135,7 +136,14 @@ def quantize_groupwise(
 
     for start in range(0, len(materialized), size):
         group = materialized[start : start + size]
-        mean_abs = math.fsum(abs(value) for value in group) / len(group)
+        peak = max(abs(value) for value in group)
+        # Divide by the peak before summing so a group of large, finite values
+        # does not overflow merely because its unscaled absolute sum does.
+        mean_abs = (
+            0.0
+            if peak == 0.0
+            else peak * (math.fsum(abs(value) / peak for value in group) / len(group))
+        )
         scale = max(minimum, multiplier * mean_abs)
         if not math.isfinite(scale) or scale <= 0:
             raise ValueError("computed quantization scale is invalid")

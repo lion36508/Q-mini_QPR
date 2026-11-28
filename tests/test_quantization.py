@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 from itertools import product
 import math
 import unittest
@@ -57,6 +58,12 @@ class GroupwiseQuantizationTests(unittest.TestCase):
         self.assertEqual(result.scales, (1e-8, 1e-8))
         self.assertEqual(set(result.codes), {2})
         self.assertEqual(dequantize_groupwise(result), (0.0,) * 65)
+
+    def test_large_finite_values_do_not_overflow_mean_scale(self):
+        result = quantize_groupwise([1e308, -1e308])
+        self.assertTrue(math.isfinite(result.scales[0]))
+        self.assertAlmostEqual(result.scales[0] / 1e308, 1.4, places=12)
+        self.assertEqual(result.codes, (3, 1))
 
     def test_empty_input_is_valid(self):
         result = quantize_groupwise([])
