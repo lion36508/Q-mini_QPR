@@ -107,7 +107,7 @@ class Base5PackingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_base5(bytes([125]), 3)
         with self.assertRaises(ValueError):
-            unpack_base5(bytes([1]), 2)
+            unpack_base5(bytes([26]), 2)
         with self.assertRaises(ValueError):
             unpack_base5(bytes([1, 2]), 1)
         with self.assertRaises(ValueError):
