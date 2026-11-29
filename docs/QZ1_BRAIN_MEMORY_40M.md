@@ -215,7 +215,7 @@ Continue one conversation by passing the returned memory state and only the new 
         max_new_tokens=64,
     )
 
-For a completely new conversation, omit memory_state or call model.reset_memory_state(batch_size=1). Never share a user's fast memory state with another user/session. The controller/ALU dispatch is intentionally not enabled in this chat wrapper; it must remain disabled until independently verified Stage-2 targets train those heads.
+For a completely new conversation, omit memory_state or call model.reset_memory_state(batch_size=1). Never share a user's fast memory state with another user/session. To persist a chat session outside the process, save reply.memory_state.state_dict() in trusted application storage and restore it with QZ1BrainMemoryState.from_state_dict(...). Move it to the active model device with memory_state.to(device) before reusing it. The state is versioned; incompatible formats or tensor dimensions are rejected by the model. The controller/ALU dispatch is intentionally not enabled in this chat wrapper; it must remain disabled until independently verified Stage-2 targets train those heads.
 
 ## Held-out validation and best checkpoint
 
