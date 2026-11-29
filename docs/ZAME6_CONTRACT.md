@@ -49,3 +49,17 @@ The following remain independent acceptance gates:
 - long-sequence memory/RAM and target-device measurements.
 
 A fixed-size state tensor is not evidence of unlimited context or O(1) total memory across increasing capacity. A sparse top-k router in a dense Python loop is not a measured accelerator speedup.
+
+
+### Bounded exact N-gram copy cache
+- Exact int64 context tuples map to the next observed token; no approximate hash lookup.
+- Configurable order and capacity with deterministic LRU eviction.
+- Duplicate exact contexts overwrite their continuation.
+- Right-padding does not update cache entries or rolling history.
+- Document reset clears both rolling history and cache by default, preventing cross-document leakage.
+- Explicit context lookup returns a no-hit sentinel for absent entries; the caller decides whether to use language-model fallback.
+- Fixed state includes contexts, next-token IDs, validity, LRU timestamps, rolling history and history length.
+
+See `qz1.memory.BoundedNgramCopyCache` in PR #28.
+
+The N-gram table is a deterministic copy baseline, not a learned cache. It has not been shown to improve general language modelling or reasoning and must be evaluated against a no-cache control before use in a training or inference policy.
