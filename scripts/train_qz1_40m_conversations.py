@@ -52,7 +52,15 @@ def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected
         or relative_path.as_posix() != relative_name
     ):
         raise ValueError("dataset filename must be a canonical relative path")
-    data_root = (training_dir / "data").resolve()
+    training_root = training_dir.expanduser().resolve()
+    data_path = training_root / "data"
+    if data_path.is_symlink() or not data_path.is_dir():
+        raise ValueError("training workspace data directory must be a real directory inside the workspace")
+    data_root = data_path.resolve()
+    try:
+        data_root.relative_to(training_root)
+    except ValueError as exc:
+        raise ValueError("training workspace data directory escapes the workspace") from exc
     source = (data_root / relative_name).resolve()
     try:
         source.relative_to(data_root)
@@ -63,6 +71,8 @@ def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected
 
     digest = sha256_file(source)
     manifest_path = data_root / "dataset_manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("dataset manifest must be a real file inside the training workspace")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("format") != "qz1-dataset-manifest-v1":
         raise ValueError("unsupported dataset manifest")
