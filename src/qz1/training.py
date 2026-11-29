@@ -204,7 +204,9 @@ class QMiniLDLTrainer:
         return torch.autocast(device_type="cuda", dtype=dtype)
 
     def _optimizer_step(self, gradient_rescale: float = 1.0) -> float:
-        self.scaler.unscale_(self.optimizer)
+        is_xla = self.device.type == "xla"
+        if not is_xla:
+            self.scaler.unscale_(self.optimizer)
         if gradient_rescale != 1.0:
             for parameter in self.model.parameters():
                 if parameter.grad is not None:
@@ -219,11 +221,26 @@ class QMiniLDLTrainer:
             self._pending_micro_batches = 0
             raise FloatingPointError("non-finite gradient norm; optimizer step aborted")
 
-        previous_scale = self.scaler.get_scale()
-        self.scaler.step(self.optimizer)
-        self.scaler.update()
-        current_scale = self.scaler.get_scale()
-        optimizer_updated = not self.scaler.is_enabled() or current_scale >= previous_scale
+        if is_xla:
+            # XLA is lazy: optimizer_step performs the update and device
+            # barrier. The trainer intentionally admits FP32 only on XLA
+            # until its autocast path has been exercised on real TPU hardware.
+            try:
+                import torch_xla.core.xla_model as xm
+            except ImportError as exc:
+                raise RuntimeError(
+                    "device='xla' requires the torch_xla runtime"
+                ) from exc
+            xm.optimizer_step(self.optimizer, barrier=True)
+            optimizer_updated = True
+        else:
+            previous_scale = self.scaler.get_scale()
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+            current_scale = self.scaler.get_scale()
+            optimizer_updated = (
+                not self.scaler.is_enabled() or current_scale >= previous_scale
+            )
         if optimizer_updated:
             self.scheduler.step()
             self.global_step += 1
