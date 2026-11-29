@@ -82,7 +82,7 @@ def initialize_workspace(
             "format": "qz1-dataset-manifest-v1",
             "status": "no_training_corpus_supplied",
             "datasets": [],
-            "policy": "Only add licensed, provenance-tracked, deduplicated English conversation datasets.",
+            "policy": "Only add licensed, provenance-tracked, deduplicated English conversations, independently verified cognitive traces, and disjoint replay/anchor sets.",
         }
         (data_dir / "dataset_manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
@@ -131,9 +131,11 @@ def initialize_workspace(
             "This directory is separate from the immutable model package. "
             "It owns licensed datasets, optimizer checkpoints, exported inference "
             "weights, training status and validation reports.\n\n"
-            "Place UTF-8 JSONL train and validation files inside data/. "
-            "Add one manifest entry per file with its real source, license, "
-            "version, split and SHA-256. Set manifest status to approved only "
+            "Place UTF-8 JSONL datasets inside data/. Use train/validation "
+            "splits for Stage 1, cognitive_train/cognitive_validation for "
+            "Stage 2, and sleep_replay/sleep_anchor for Stage 4. Add one "
+            "manifest entry per file with its real source, license, version, "
+            "split and SHA-256. Set manifest status to approved only "
             "after verifying provenance, license, privacy and train/validation "
             "deduplication. No example conversations are generated or bundled.\n\n"
             "The model package is read-only during training. All changing files "
