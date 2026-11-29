@@ -250,9 +250,14 @@ def build_package(
             "precision": "fp32",
             "require_cognitive_targets": False,
             "conversation_loss": "assistant_only_next_token_cross_entropy",
+            "validation_required": True,
+            "train_shuffle": "deterministic bounded-buffer shuffle",
+            "shuffle_buffer_size": 1024,
+            "default_seed": seed,
             "state_policy": "carry recurrent memory across chunks; reset at each new conversation",
             "accelerator": "selected later; package initialization is CPU-only",
-            "tpu_status": "XLA execution must be validated in the target Colab TPU runtime before a long training run",
+            "tpu_backend": "TorchTPU via torch_tpu; device type is tpu",
+            "tpu_status": "requires a forward/backward/update and checkpoint smoke test on the actual Colab TPU runtime",
         })
 
         (package / "MODEL_CARD.md").write_text(
