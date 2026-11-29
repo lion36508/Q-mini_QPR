@@ -219,7 +219,15 @@ def unpack_base5(
     for byte_index, packed in enumerate(raw):
         if packed > 124:
             raise ValueError(f"payload byte {byte_index} is outside the base-5 range")
-        digits = (packed % 5, (packed // 5) % 5, packed // 25)
+        # Exact reciprocal-multiply decoder for the canonical byte range.
+        # For every packed in [0, 124], floor(packed / 5) equals
+        # (packed * 205) >> 10. The quotient is at most 24, so the same
+        # identity safely decodes its second base-5 digit.
+        q1 = (packed * 205) >> 10
+        c0 = packed - ((q1 << 2) + q1)
+        c2 = (q1 * 205) >> 10
+        c1 = q1 - ((c2 << 2) + c2)
+        digits = (c0, c1, c2)
         remaining = symbol_count - len(decoded)
         take = min(3, remaining)
         decoded.extend(digits[:take])
