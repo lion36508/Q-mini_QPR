@@ -9,7 +9,7 @@ from typing import Iterator, Mapping, Optional, Sequence
 
 import torch
 
-from .conversation_tokenizer import ByteConversationTokenizer, IGNORE_INDEX
+from qz1.conversation_tokenizer import ByteConversationTokenizer, IGNORE_INDEX
 
 
 def iter_conversation_jsonl(
