@@ -278,6 +278,12 @@ def build_package(
             "trained BPE. The model must be trained on licensed, quality-checked "
             "data and independently evaluated before being described as an "
             "intelligent conversational assistant.\n\n"
+            "The model has exactly 39,989,240 unique parameters. Its FP32 "
+            "weight tensors occupy about 152.5 MiB; BF16/FP16 weight-only storage "
+            "would be about 76.3 MiB. The Stage-1 AdamW optimizer stores moments "
+            "for the trainable backbone, so a full training checkpoint is roughly "
+            "456 MiB before serialization overhead. The fast recurrent state is "
+            "about 512 KiB per active conversation in FP32.\n\n"
             "The initial checkpoint is FP32 and was initialized on CPU. The "
             "package includes a source snapshot, configuration, tokenizer, "
             "data manifest, tests and training code from this repository.\n",
