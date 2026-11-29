@@ -3,8 +3,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
+import json
 import math
+import os
+from pathlib import Path
+import tempfile
 from typing import Optional
 
 import torch
@@ -63,6 +68,8 @@ class QZ1CognitiveTraceTrainer:
         max_grad_norm: float = 1.0,
         language_loss_weight: float = 0.1,
         train_backbone: bool = False,
+        tokenizer_fingerprint: str = "0" * 64,
+        dataset_fingerprint: str = "0" * 64,
         device: str | torch.device = "cpu",
     ) -> None:
         if not isinstance(model, QZ1BrainMemory40M):
@@ -78,8 +85,19 @@ class QZ1CognitiveTraceTrainer:
             raise ValueError("learning rate and max_grad_norm must be positive; language loss weight non-negative")
         if not isinstance(train_backbone, bool):
             raise TypeError("train_backbone must be boolean")
+        for value, name in (
+            (tokenizer_fingerprint, "tokenizer_fingerprint"),
+            (dataset_fingerprint, "dataset_fingerprint"),
+        ):
+            if (
+                not isinstance(value, str) or len(value) != 64
+                or any(character not in "0123456789abcdef" for character in value)
+            ):
+                raise ValueError(f"{name} must be a lowercase SHA-256 digest")
 
         self.model = model
+        self.tokenizer_fingerprint = tokenizer_fingerprint
+        self.dataset_fingerprint = dataset_fingerprint
         self.device = torch.device(device)
         if self.device.type != "cpu":
             raise ValueError("Stage-2 reference trainer is CPU-only")
@@ -113,6 +131,10 @@ class QZ1CognitiveTraceTrainer:
         output_segments = []
         start = 0
         for event in trace.alu_events:
+            if isinstance(event.result, bool):
+                raise TypeError(
+                    "boolean ALU feedback is not supported by the current exact-number encoder"
+                )
             end = event.position + 1
             if end <= start:
                 raise ValueError("verified ALU events are not in chronological order")
@@ -140,6 +162,116 @@ class QZ1CognitiveTraceTrainer:
         if not output_segments:
             raise ValueError("trace produced no model output")
         return token_ids, output_segments
+
+    def save_checkpoint(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        data_cursor: Optional[dict[str, int]] = None,
+    ) -> str:
+        """Atomically save model, optimizer and trace/tokenizer identity."""
+        if data_cursor is not None and (
+            not isinstance(data_cursor, dict)
+            or set(data_cursor) != {"epoch", "trace_index"}
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in data_cursor.values()
+            )
+        ):
+            raise ValueError("data_cursor must contain non-negative epoch and trace_index integers")
+        model_config = asdict(self.model.config)
+        model_fingerprint = hashlib.sha256(json.dumps({
+            "architecture": "QZ1-Brain-Memory-40M",
+            "model_config": model_config,
+            "parameter_count": self.model.parameter_count(trainable_only=False),
+            "train_backbone": self.train_backbone,
+        }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        payload = {
+            "format": "qz1-cognitive-trace-checkpoint-v1",
+            "model_fingerprint": model_fingerprint,
+            "model_config": model_config,
+            "parameter_count": self.model.parameter_count(trainable_only=False),
+            "tokenizer_fingerprint": self.tokenizer_fingerprint,
+            "dataset_fingerprint": self.dataset_fingerprint,
+            "train_backbone": self.train_backbone,
+            "learning_rate": self.optimizer.param_groups[0]["lr"],
+            "max_grad_norm": self.max_grad_norm,
+            "language_loss_weight": self.language_loss_weight,
+            "step": self.step_count,
+            "data_cursor": data_cursor,
+            "model_state": {
+                name: value.detach().cpu().clone()
+                for name, value in self.model.state_dict().items()
+            },
+            "optimizer_state": self.optimizer.state_dict(),
+            "torch_cpu_rng": torch.get_rng_state().cpu(),
+        }
+        destination = Path(path).expanduser()
+        if destination.is_symlink():
+            raise ValueError("cognitive checkpoint target cannot be a symlink")
+        destination = destination.resolve()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=destination.name + ".", suffix=".tmp", dir=str(destination.parent)
+        )
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                torch.save(payload, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary_name, destination)
+        except BaseException:
+            try:
+                os.unlink(temporary_name)
+            except FileNotFoundError:
+                pass
+            raise
+        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+        return digest
+
+    def load_checkpoint(self, path: str | os.PathLike[str]) -> Optional[dict[str, int]]:
+        """Restore only a checkpoint matching this exact Stage-2 experiment."""
+        source = Path(path).expanduser().resolve()
+        payload = torch.load(source, map_location="cpu", weights_only=True)
+        if not isinstance(payload, dict) or payload.get("format") != "qz1-cognitive-trace-checkpoint-v1":
+            raise ValueError("unsupported cognitive trace checkpoint")
+        model_config = asdict(self.model.config)
+        model_fingerprint = hashlib.sha256(json.dumps({
+            "architecture": "QZ1-Brain-Memory-40M",
+            "model_config": model_config,
+            "parameter_count": self.model.parameter_count(trainable_only=False),
+            "train_backbone": self.train_backbone,
+        }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        checks = {
+            "model_fingerprint": model_fingerprint,
+            "model_config": model_config,
+            "parameter_count": self.model.parameter_count(trainable_only=False),
+            "tokenizer_fingerprint": self.tokenizer_fingerprint,
+            "dataset_fingerprint": self.dataset_fingerprint,
+            "train_backbone": self.train_backbone,
+            "max_grad_norm": self.max_grad_norm,
+            "language_loss_weight": self.language_loss_weight,
+        }
+        for key, expected in checks.items():
+            if payload.get(key) != expected:
+                raise ValueError(f"cognitive trace checkpoint {key} mismatch")
+        if payload.get("learning_rate") != self.optimizer.param_groups[0]["lr"]:
+            raise ValueError("cognitive trace checkpoint learning_rate mismatch")
+        step = payload.get("step")
+        if isinstance(step, bool) or not isinstance(step, int) or step < 0:
+            raise ValueError("cognitive trace checkpoint step is invalid")
+        cursor = payload.get("data_cursor")
+        if cursor is not None and (
+            not isinstance(cursor, dict)
+            or set(cursor) != {"epoch", "trace_index"}
+            or any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in cursor.values())
+        ):
+            raise ValueError("cognitive trace checkpoint cursor is invalid")
+        self.model.load_state_dict(payload["model_state"], strict=True)
+        self.optimizer.load_state_dict(payload["optimizer_state"])
+        self.step_count = step
+        torch.set_rng_state(payload["torch_cpu_rng"].cpu())
+        return cursor
 
     def train_trace(self, trace: VerifiedCognitiveTrace) -> CognitiveTraceTrainMetrics:
         if not isinstance(trace, VerifiedCognitiveTrace):
