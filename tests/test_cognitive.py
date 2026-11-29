@@ -129,6 +129,38 @@ class CognitiveControllerTests(unittest.TestCase):
         self.assertTrue(decision.halt)
         self.assertTrue(decision.forced)
 
+
+    def test_regression_masks_ignore_missing_nan_labels(self):
+        from qz1.cognitive_training import compute_cognitive_loss
+
+        controller = QMiniLDLCognitiveController(model_dim=8, register_count=4)
+        output = controller(torch.randn(1, 3, 8))
+        targets = CognitiveTargets(
+            actions=torch.tensor([[0, 1, 2]], dtype=torch.long),
+            uncertainty=torch.tensor([[0.4, float("nan"), 0.2]]),
+            uncertainty_mask=torch.tensor([[True, False, True]], dtype=torch.bool),
+            residual=torch.tensor([[0.5, float("nan"), 0.1]]),
+            residual_mask=torch.tensor([[True, False, True]], dtype=torch.bool),
+        )
+        losses = compute_cognitive_loss(output, targets)
+        self.assertTrue(torch.isfinite(losses.uncertainty))
+        self.assertTrue(torch.isfinite(losses.residual))
+        losses.total.backward()
+        self.assertTrue(torch.isfinite(controller.uncertainty_head.weight.grad).all())
+
+    def test_regression_mask_requires_boolean_shape_and_targets(self):
+        from qz1.cognitive_training import compute_cognitive_loss
+
+        controller = QMiniLDLCognitiveController(model_dim=8, register_count=4)
+        output = controller(torch.randn(1, 2, 8))
+        targets = CognitiveTargets(
+            actions=torch.tensor([[0, 2]], dtype=torch.long),
+            uncertainty=torch.tensor([[0.2, 0.3]]),
+            uncertainty_mask=torch.tensor([[1, 0]], dtype=torch.long),
+        )
+        with self.assertRaises(TypeError):
+            compute_cognitive_loss(output, targets)
+
     def test_v4_small_model_joint_loss_trains_controller_and_core(self):
         torch.manual_seed(52)
         config = QMiniLDLV4Config(
@@ -188,6 +220,11 @@ class CognitiveControllerTests(unittest.TestCase):
         next_tokens = torch.randint(0, 37, (1, 3))
         continuation = model(next_tokens, initial_states=injected_states, return_states=True)
         self.assertEqual(tuple(continuation.logits.shape), (1, 3, 37))
+
+
+    def test_nano_config_accepts_the_trained_tokenizer_vocabulary(self):
+        config = QMiniLDLV4Config.nano_10m(vocab_size=512)
+        self.assertEqual(config.vocab_size, 512)
 
     def test_nano_10m_configuration_has_exact_instantiated_parameter_count(self):
         model = QMiniLDLV4(QMiniLDLV4Config.nano_10m())

@@ -10,6 +10,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from .torch_memory import BlockCayleyDeltaMemory
+from .powerlaw_memory import PowerLawMultiPoleMemory
 
 
 class QMiniLDLBlock(nn.Module):
@@ -37,6 +38,7 @@ class QMiniLDLBlock(nn.Module):
         omega_max: float = 4.0,
         eps: float = 1e-6,
         debug_checks: bool = False,
+        power_law_poles: int = 0,
     ) -> None:
         super().__init__()
         if isinstance(model_dim, bool) or not isinstance(model_dim, int) or model_dim <= 0:
@@ -53,7 +55,11 @@ class QMiniLDLBlock(nn.Module):
         self.model_dim = model_dim
         self.num_heads = num_heads
         self.key_dim = key_dim
+        if isinstance(power_law_poles, bool) or not isinstance(power_law_poles, int) or power_law_poles < 0:
+            raise ValueError("power_law_poles must be a non-negative integer")
+
         self.value_dim = value_dim
+        self.power_law_poles = power_law_poles
         hidden_ffn_dim = max(1, int(round(model_dim * ffn_multiplier)))
 
         self.memory_norm = nn.LayerNorm(model_dim)
@@ -71,6 +77,21 @@ class QMiniLDLBlock(nn.Module):
             debug_checks=debug_checks,
         )
         self.memory_output = nn.Linear(num_heads * value_dim, model_dim, bias=False)
+        self.power_law_memory = (
+            PowerLawMultiPoleMemory(
+                model_dim=model_dim,
+                num_heads=num_heads,
+                key_dim=key_dim,
+                value_dim=value_dim,
+                num_poles=power_law_poles,
+                debug_checks=debug_checks,
+            )
+            if power_law_poles > 0 else None
+        )
+        self.power_law_output = (
+            nn.Linear(model_dim, model_dim, bias=False)
+            if power_law_poles > 0 else None
+        )
 
         self.ffn_norm = nn.LayerNorm(model_dim)
         self.ffn_gate_up = nn.Linear(model_dim, 2 * hidden_ffn_dim)
@@ -83,7 +104,8 @@ class QMiniLDLBlock(nn.Module):
         feature: Tensor,
         *,
         initial_state: Optional[Tensor] = None,
-    ) -> tuple[Tensor, Tensor]:
+        initial_power_law_state: Optional[Tensor] = None,
+    ):
         """Inject one external feature using an exact beta=1 memory write."""
         if not isinstance(feature, Tensor):
             raise TypeError("feature must be a torch.Tensor")
@@ -111,8 +133,20 @@ class QMiniLDLBlock(nn.Module):
         )
         memory_output = memory_output.reshape(batch, self.num_heads * self.value_dim)
         hidden = feature + self.dropout(self.memory_output(memory_output))
+        final_power_state = None
+        if self.power_law_memory is not None:
+            power_output, final_power_state = self.power_law_memory(
+                hidden.unsqueeze(1),
+                initial_state=initial_power_law_state,
+                return_state=True,
+            )
+            hidden = hidden + self.dropout(self.power_law_output(power_output[:, 0]))
+        elif initial_power_law_state is not None:
+            raise ValueError("initial_power_law_state supplied but power-law branch is disabled")
         gate, up = self.ffn_gate_up(self.ffn_norm(hidden)).chunk(2, dim=-1)
         hidden = hidden + self.dropout(self.ffn_output(F.silu(gate) * up))
+        if self.power_law_memory is not None:
+            return hidden, final_state, final_power_state
         return hidden, final_state
 
 
@@ -122,6 +156,7 @@ class QMiniLDLBlock(nn.Module):
         *,
         initial_state: Optional[Tensor] = None,
         return_state: bool = False,
+        initial_power_law_state: Optional[Tensor] = None,
     ):
         if not isinstance(hidden, Tensor):
             raise TypeError("hidden must be a torch.Tensor")
@@ -161,7 +196,25 @@ class QMiniLDLBlock(nn.Module):
         memory_output = memory_output.reshape(batch, time, self.num_heads * self.value_dim)
         hidden = hidden + self.dropout(self.memory_output(memory_output))
 
+
+        if self.power_law_memory is not None:
+            power_result = self.power_law_memory(
+                hidden, initial_state=initial_power_law_state, return_state=return_state
+            )
+            if return_state:
+                power_output, final_power_state = power_result
+            else:
+                power_output = power_result
+                final_power_state = None
+            hidden = hidden + self.dropout(self.power_law_output(power_output))
+        elif initial_power_law_state is not None:
+            raise ValueError("initial_power_law_state supplied but power-law branch is disabled")
+
         gate, up = self.ffn_gate_up(self.ffn_norm(hidden)).chunk(2, dim=-1)
         hidden = hidden + self.dropout(self.ffn_output(F.silu(gate) * up))
 
-        return (hidden, final_state) if return_state else hidden
+        if not return_state:
+            return hidden
+        if self.power_law_memory is not None:
+            return hidden, final_state, final_power_state
+        return hidden, final_state

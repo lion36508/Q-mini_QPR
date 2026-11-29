@@ -130,3 +130,8 @@ A future release must publish commands that:
 7. run a short generation example.
 
 Do not publish placeholder commands as verified instructions. Each command must be executed in a clean CI/container environment before it is marked tested.
+
+
+## Optional tokenizer dependency
+
+The train-from-scratch byte-level BPE wrapper uses Hugging Face Tokenizers. Install it with `python -m pip install '.[tokenizers]'`. It does not download pretrained vocabularies or model weights. The actual vocabulary size returned after tokenizer training must be used in the Q-Mini-LDL model configuration.

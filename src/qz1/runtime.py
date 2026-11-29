@@ -82,6 +82,7 @@ class QMiniLDLV4Runtime:
         results: tuple[ExecutionResult, ...] | list[ExecutionResult],
         *,
         initial_states=None,
+        initial_power_law_states=None,
     ):
         """Feed exact ALU results into a compatible model's recurrent memories."""
         if not isinstance(results, (tuple, list)) or not results:
@@ -94,6 +95,7 @@ class QMiniLDLV4Runtime:
         return injector(
             tuple(result.value for result in results),
             initial_states=initial_states,
+            initial_power_law_states=initial_power_law_states,
         )
 
 

@@ -114,6 +114,45 @@ class QMiniLDLForCausalLMTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             model(torch.tensor([[0, 1]]), labels=torch.tensor([[0, 41]]))
 
+
+    def test_power_law_branch_shapes_gradients_and_chunk_continuation(self):
+        torch.manual_seed(94)
+        model = QMiniLDLForCausalLM(
+            vocab_size=41, model_dim=16, num_layers=2, num_heads=2,
+            key_dim=4, value_dim=5, dropout=0.0, power_law_poles=4,
+        ).eval()
+        tokens = torch.randint(0, 41, (2, 9))
+        full = model(tokens, return_states=True)
+        self.assertEqual(len(full.power_law_states), 2)
+        self.assertEqual(tuple(full.power_law_states[0].shape), (2, 4, 2, 5, 4))
+
+        first = model(tokens[:, :4], return_states=True)
+        second = model(
+            tokens[:, 4:],
+            initial_states=first.states,
+            initial_power_law_states=first.power_law_states,
+            return_states=True,
+        )
+        joined = torch.cat((first.logits, second.logits), dim=1)
+        self.assertTrue(torch.allclose(joined, full.logits, atol=3e-6, rtol=3e-6))
+        for actual, expected in zip(second.power_law_states, full.power_law_states):
+            self.assertTrue(torch.allclose(actual, expected, atol=3e-6, rtol=3e-6))
+
+        model.train()
+        train_output = model(tokens, labels=tokens, return_states=True)
+        train_output.loss.backward()
+        parameter = model.blocks[0].power_law_memory.gamma_projection.weight
+        self.assertIsNotNone(parameter.grad)
+        self.assertTrue(torch.isfinite(parameter.grad).all())
+
+    def test_power_law_state_rejected_when_branch_disabled(self):
+        model = self.make_model()
+        with self.assertRaises(ValueError):
+            model(
+                torch.tensor([[1, 2]]),
+                initial_power_law_states=[None, None],
+            )
+
     def test_requires_two_tokens_for_shifted_loss(self):
         model = self.make_model()
         with self.assertRaises(ValueError):

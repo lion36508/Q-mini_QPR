@@ -2,11 +2,11 @@
 
 **Research architecture:** Q-Mini-LDL (Liquid-Delta-Loop Hybrid)  
 **License:** Apache-2.0  
-**Status:** Early research-engineering implementation — reference kernels and experimental trainable PyTorch blocks
+**Status:** Pre-alpha executable v4 foundation — attention-free causal core, exact ALU, recurrent generation, resumable trainer, tokenizer and trace-loader components
 
 Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies a five-symbol, base-5 packed Add/Sub weight representation alongside gated delta-rule fast memory and adaptive recurrent depth. The long-term objective is a reproducible, CPU-first general-purpose AI model/runtime—not an unsupported claim of beating frontier models.
 
-> **Important:** This repository contains an installable reference package and an experimental, trainable attention-free causal-model graph. It is not a trained foundation model: pretrained weights, a tokenizer, a full training/checkpoint pipeline, a production generation runtime, and verified quality benchmarks are not yet present. The historical .qma archive format remains unverified. The new base-5 reference codec must not be treated as a legacy archive decoder.
+> **Important:** This repository contains an executable but untrained attention-free model/runtime and research engineering components. No trained checkpoint, pretrained weights, project training corpus, validated performance benchmark, or production release is included. The tokenizer must be trained on a properly licensed corpus, and cognitive action/ALU traces must be verified before training. The historical .qma archive format remains unverified; the new base-5 codec is not a legacy archive decoder.
 
 ## Current scope
 
@@ -15,7 +15,7 @@ Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies 
 - Implement baseline gated delta-rule memory and an experimental Cayley-Delta transport variant.
 - Trainable model blocks use content-conditioned 2x2 Cayley rotations, bounded per-head gates, recurrent fast memory, and a position-wise SwiGLU path.
 - Keep Q-Mini-LDL attention-free: no Transformer self-attention is part of this model track.
-- Develop a shared recurrent core with selective latent-depth iterations.
+- Develop a shared recurrent core; adaptive latent-depth control is currently a bounded controller prototype, not a learned Active Inference system.
 - Evaluate the architecture across language, code, mathematics, time-series, audio, and algorithmic tasks; these are target domains, not demonstrated capabilities.
 - Require reproducible data provenance, archive validation, CPU inference, and held-out evaluation before performance claims.
 
@@ -27,7 +27,13 @@ Current implementation milestones:
 - sequential 2D gated delta-memory reference kernel;
 - dense Cayley rotation and Cayley-Delta correctness references;
 - optional PyTorch `BlockCayleyDeltaMemory`, `QMiniLDLBlock`, and `QMiniLDLForCausalLM`;
-- unit tests, PyTorch gradient/causality tests, and CPU CI.
+- v4 THINK/CALL_ALU/EMIT controller, exact scratchpad, and beta=1 ALU-result memory injection;
+- optional P=4 log-spaced multi-pole memory branch with separate recurrent states;
+- optional `SparseBankDeltaMemory` top-k event-frozen bank reference (standalone research module; not yet wired into the baseline);
+- AdamW trainer with gradient accumulation and strict atomic checkpoints;
+- recurrent autoregressive generation with optional typed ALU calls;
+- optional Hugging Face byte-level BPE and indexed JSONL execution-trace dataset;
+- unit tests, PyTorch gradient/causality tests, tokenizer tests, and CPU CI.
 
 Install and test from the repository root:
 
@@ -37,6 +43,9 @@ python -m unittest discover -s tests -v
 
 # Optional differentiable PyTorch model layer
 python -m pip install '.[torch]'
+
+# Optional tokenizer package
+python -m pip install '.[tokenizers]'
 ~~~
 
 Minimal use:
@@ -84,19 +93,30 @@ result.loss.backward()
 The model shifts labels internally by one token. The example uses random IDs
 only to illustrate tensor/API usage; it is not a training dataset.
 
-See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](docs/TORCH_MODEL_LAYER.md), [causal model graph](docs/MODEL_GRAPH.md), and [implementation status](docs/IMPLEMENTATION_STATUS.md). The new reference mapping is not verified against the old QMA file.
+See the [Q-Mini-LDL v4 runtime contract](docs/QMINI_LDL_V4.md), [trace data format](docs/DATA_FORMAT.md), [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [causal model graph](docs/MODEL_GRAPH.md), and [implementation status](docs/IMPLEMENTATION_STATUS.md). The new reference mapping is not verified against the old QMA file.
+
+## Tokenizer and training traces
+
+`QMiniLDLTokenizer` trains a byte-level BPE from a local iterator. It loads no pretrained vocabulary or remote model. The actual trained vocabulary size must be passed to `QMiniLDLV4Config` (including `QMiniLDLV4Config.nano_10m(vocab_size=...)`). ByteLevel maps input into a fixed 256-byte alphabet and can represent multilingual UTF-8 text without a Unicode-sized initial alphabet. See the [Hugging Face Tokenizers component documentation](https://huggingface.co/docs/tokenizers/main/en/components).
+
+`QMiniLDLTraceDataset` reads indexed JSONL records with token-aligned THINK/CALL_ALU/EMIT actions, opcode/register IDs, and optional masked uncertainty/residual targets. It validates operand arity and register bounds; it does not invent execution traces from plain text. The project does not bundle a corpus.
 
 ## Q-Mini-LDL v4 cognitive runtime
 
-The v4 slice adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. Exact ALU integer/rational results can be encoded as digit features and injected into every recurrent layer using a beta=1 exact-write update. The resumable AdamW trainer supports gradient accumulation and atomic, fingerprint-checked checkpoints; there is no hidden maximum training-step limit. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and remaining integration work.
+The v4 slice adds an optional power-law-inspired P-pole memory bank (`power_law_poles=4`) alongside, not in place of, the existing Cayley-Delta memory. It has separate caller-owned recurrent states and a float32 contraction floor. The finite exponential mixture approximates a long-tail memory over a bounded rate interval; it is not an exact t^-gamma kernel. The v4 slice also adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. Exact ALU integer/rational results can be encoded as digit features and injected into every recurrent layer using a beta=1 exact-write update. The autoregressive generator carries recurrent memory across tokens and can dispatch typed ALU calls into that memory bridge. The resumable AdamW trainer supports gradient accumulation and atomic, fingerprint-checked checkpoints; there is no hidden maximum training-step limit. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and remaining integration work.
 
 ## Repository map
 
 | Path | Purpose |
 |---|---|
 | src/qz1/ | Executable mathematical reference kernels |
+| src/qz1/powerlaw_memory.py | Bounded log-spaced multi-pole exponential-memory bank |
+| src/qz1/sparse_bank_memory.py | Top-k event-frozen delta-memory banks; inactive banks do not decay |
 | src/qz1/exact_number.py | Pure-Python canonical exact integer/rational digit records |
 | src/qz1/numeric.py | Optional learned digit encoder for exact ALU results |
+| src/qz1/generation.py | Autoregressive generation with recurrent-state continuation and optional ALU dispatch |
+| src/qz1/tokenizer.py | Train-from-scratch ByteLevel-BPE tokenizer (optional dependency) |
+| src/qz1/data.py | Indexed JSONL execution-trace dataset and masked collator |
 | src/qz1/scratchpad.py | Exact register scratchpad and deterministic arithmetic/logic ALU |
 | src/qz1/agenda.py | Epistemic agenda scheduler |
 | src/qz1/cognitive.py | Cognitive control heads and bounded hysteresis halting |

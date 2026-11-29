@@ -106,6 +106,11 @@ class Base5PackingTests(unittest.TestCase):
             original = tuple((index * 3) % 5 for index in range(count))
             self.assertEqual(unpack_base5(pack_base5(original), count), original)
 
+    def test_reciprocal_decoder_exhaustively_covers_all_canonical_bytes(self):
+        for packed in range(125):
+            expected = (packed % 5, (packed // 5) % 5, packed // 25)
+            self.assertEqual(unpack_base5(bytes([packed]), 3), expected)
+
     def test_rejects_bad_symbols_bytes_and_lengths(self):
         for symbols in ((-1,), (5,), (True,), ("1",)):
             with self.subTest(symbols=symbols):

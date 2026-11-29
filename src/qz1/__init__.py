@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: Apache-2.0
 """Q-miu QZ1 reference primitives.
 
-This package exposes small deterministic reference kernels. It is not a
-loader for the historical QMA archive and does not implement a full model; optional PyTorch blocks live in separate modules.
+The standard-library surface exposes deterministic reference kernels and the
+exact scratchpad. Optional PyTorch model, training, and runtime components live
+in separate modules so a base installation remains lightweight.
 """
 from .cayley_delta import cayley_delta_update, cayley_rotation
 from .delta_memory import delta_update, read_memory, zero_state

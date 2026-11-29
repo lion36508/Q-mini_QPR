@@ -20,6 +20,7 @@ class QMiniLDLOutput:
     loss: Optional[Tensor] = None
     states: Optional[tuple[Tensor, ...]] = None
     hidden_states: Optional[Tensor] = None
+    power_law_states: Optional[tuple[Tensor, ...]] = None
 
 
 class QMiniLDLForCausalLM(nn.Module):
@@ -48,6 +49,7 @@ class QMiniLDLForCausalLM(nn.Module):
         tie_embeddings: bool = True,
         ignore_index: int = -100,
         debug_checks: bool = False,
+        power_law_poles: int = 0,
     ) -> None:
         super().__init__()
         for value, name in (
@@ -72,6 +74,9 @@ class QMiniLDLForCausalLM(nn.Module):
         self.key_dim = key_dim
         self.value_dim = value_dim
         self.ignore_index = ignore_index
+        if isinstance(power_law_poles, bool) or not isinstance(power_law_poles, int) or power_law_poles < 0:
+            raise ValueError("power_law_poles must be a non-negative integer")
+        self.power_law_poles = power_law_poles
         self.tie_embeddings = bool(tie_embeddings)
 
         self.token_embedding = nn.Embedding(vocab_size, model_dim)
@@ -88,6 +93,7 @@ class QMiniLDLForCausalLM(nn.Module):
                     alpha_init=alpha_init,
                     omega_max=omega_max,
                     debug_checks=debug_checks,
+                    power_law_poles=power_law_poles,
                 )
                 for _ in range(num_layers)
             ]
@@ -139,7 +145,8 @@ class QMiniLDLForCausalLM(nn.Module):
         feature: Tensor,
         *,
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
-    ) -> tuple[Tensor, tuple[Tensor, ...]]:
+        initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
+    ):
         """Write one external feature through every layer's fast memory.
 
         This bypasses tokenization but not the trainable memory projections.
@@ -162,13 +169,37 @@ class QMiniLDLForCausalLM(nn.Module):
                 raise ValueError(f"initial_states must contain {self.num_layers} entries")
             layer_states = tuple(initial_states)
 
+        if self.power_law_poles > 0:
+            if initial_power_law_states is None:
+                power_layer_states: tuple[Optional[Tensor], ...] = (None,) * self.num_layers
+            else:
+                if not isinstance(initial_power_law_states, Sequence) or len(initial_power_law_states) != self.num_layers:
+                    raise ValueError(f"initial_power_law_states must contain {self.num_layers} entries")
+                power_layer_states = tuple(initial_power_law_states)
+        else:
+            if initial_power_law_states is not None:
+                raise ValueError("initial_power_law_states supplied but power-law branch is disabled")
+            power_layer_states = (None,) * self.num_layers
+
         hidden = feature
         final_states = []
-        for block, initial_state in zip(self.blocks, layer_states):
-            hidden, final_state = block.inject_exact(
-                hidden, initial_state=initial_state
+        final_power_states = []
+        for block, initial_state, initial_power_state in zip(
+            self.blocks, layer_states, power_layer_states
+        ):
+            result = block.inject_exact(
+                hidden,
+                initial_state=initial_state,
+                initial_power_law_state=initial_power_state,
             )
+            if self.power_law_poles > 0:
+                hidden, final_state, final_power_state = result
+                final_power_states.append(final_power_state)
+            else:
+                hidden, final_state = result
             final_states.append(final_state)
+        if self.power_law_poles > 0:
+            return self.final_norm(hidden), tuple(final_states), tuple(final_power_states)
         return self.final_norm(hidden), tuple(final_states)
 
 
@@ -180,6 +211,7 @@ class QMiniLDLForCausalLM(nn.Module):
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
         return_states: bool = False,
         return_hidden: bool = False,
+        initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
     ) -> QMiniLDLOutput:
         self._validate_ids(input_ids, name="input_ids")
         batch, time = input_ids.shape
@@ -198,14 +230,35 @@ class QMiniLDLForCausalLM(nn.Module):
                 raise ValueError(f"initial_states must contain {self.num_layers} entries")
             layer_states = tuple(initial_states)
 
+        if self.power_law_poles > 0:
+            if initial_power_law_states is None:
+                power_layer_states: tuple[Optional[Tensor], ...] = (None,) * self.num_layers
+            else:
+                if not isinstance(initial_power_law_states, Sequence) or len(initial_power_law_states) != self.num_layers:
+                    raise ValueError(f"initial_power_law_states must contain {self.num_layers} entries")
+                power_layer_states = tuple(initial_power_law_states)
+        else:
+            if initial_power_law_states is not None:
+                raise ValueError("initial_power_law_states supplied but power-law branch is disabled")
+            power_layer_states = (None,) * self.num_layers
+
         hidden = self.token_embedding(input_ids.to(dtype=torch.long))
         final_states = []
-        for block, initial_state in zip(self.blocks, layer_states):
-            hidden, final_state = block(
+        final_power_states = []
+        for block, initial_state, initial_power_state in zip(
+            self.blocks, layer_states, power_layer_states
+        ):
+            result = block(
                 hidden,
                 initial_state=initial_state,
+                initial_power_law_state=initial_power_state,
                 return_state=True,
             )
+            if self.power_law_poles > 0:
+                hidden, final_state, final_power_state = result
+                final_power_states.append(final_power_state)
+            else:
+                hidden, final_state = result
             final_states.append(final_state)
 
         hidden = self.final_norm(hidden)
@@ -232,4 +285,5 @@ class QMiniLDLForCausalLM(nn.Module):
             loss=loss,
             states=tuple(final_states) if return_states else None,
             hidden_states=hidden if return_hidden else None,
+            power_law_states=(tuple(final_power_states) if return_states and self.power_law_poles > 0 else None),
         )

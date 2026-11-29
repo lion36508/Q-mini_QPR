@@ -25,6 +25,7 @@ classifiers = [
 
 [project.optional-dependencies]
 torch = ["torch>=2.2"]
+tokenizers = ["tokenizers>=0.15,<1.0"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }
