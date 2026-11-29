@@ -240,6 +240,61 @@ class ExactScratchpad:
                 for opcode, destination, value in pending
             )
 
+    def state_dict(self) -> dict[str, object]:
+        """Return a strict, exact snapshot suitable for checkpoint extra state."""
+        with self._lock:
+            return {
+                "format": "qz1-exact-scratchpad-v1",
+                "register_count": self.register_count,
+                "max_integer_bits": self.max_integer_bits,
+                "max_program_steps": self.max_program_steps,
+                "version": self._version,
+                "registers": tuple(self._registers),
+            }
+
+    def load_state_dict(self, state: dict[str, object]) -> None:
+        """Atomically restore an exact register snapshot with matching limits."""
+        required = {
+            "format", "register_count", "max_integer_bits",
+            "max_program_steps", "version", "registers",
+        }
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("scratchpad state has an invalid schema")
+        if state["format"] != "qz1-exact-scratchpad-v1":
+            raise ValueError("unsupported scratchpad state format")
+        for name, current in (
+            ("register_count", self.register_count),
+            ("max_integer_bits", self.max_integer_bits),
+            ("max_program_steps", self.max_program_steps),
+        ):
+            value = state[name]
+            if isinstance(value, bool) or not isinstance(value, int) or value != current:
+                raise ValueError(f"scratchpad {name} does not match this runtime")
+        version = state["version"]
+        registers = state["registers"]
+        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
+            raise ValueError("scratchpad version must be a non-negative integer")
+        if not isinstance(registers, (tuple, list)) or len(registers) != self.register_count:
+            raise ValueError("scratchpad registers do not match register_count")
+
+        staged: list[Optional[ExactValue]] = []
+        for index, value in enumerate(registers):
+            if value is None:
+                staged.append(None)
+            elif isinstance(value, bool):
+                staged.append(value)
+            elif isinstance(value, int):
+                self._check_size(value)
+                staged.append(value)
+            elif isinstance(value, Fraction):
+                self._check_size(value)
+                staged.append(_canonical(value))
+            else:
+                raise TypeError(f"scratchpad register {index} contains an unsupported value")
+        with self._lock:
+            self._registers = staged
+            self._version = version
+
     def _validate_register(self, register: RegisterRef) -> None:
         if not isinstance(register, RegisterRef):
             raise TypeError("register operands must use RegisterRef")
