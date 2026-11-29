@@ -172,7 +172,9 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 (folder / "manifest.json").read_bytes()
             ).hexdigest()
             self.assertIn(f"{manifest_hash}  manifest.json", checksum_lines)
-            self.assertIn("manifest.json", manifest["file_sha256"])
+            # The manifest excludes its own hash to avoid a recursive
+            # digest; the separate release checksum file includes it.
+            self.assertNotIn("manifest.json", manifest["file_sha256"])
             self.assertIn(
                 "manifest.json",
                 [line.split("  ", 1)[1] for line in checksum_lines],
