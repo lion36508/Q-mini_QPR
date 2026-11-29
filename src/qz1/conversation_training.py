@@ -314,8 +314,23 @@ class QZ1ConversationTrainer:
             step=self.step_count,
         )
 
-    def save_checkpoint(self, path: str | os.PathLike[str]) -> str:
+    def save_checkpoint(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        data_cursor: Optional[dict[str, int]] = None,
+    ) -> str:
         """Atomically save model, optimizer and strict data/tokenizer identity."""
+        if data_cursor is not None:
+            if not isinstance(data_cursor, dict) or any(
+                not isinstance(key, str)
+                or isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+                for key, value in data_cursor.items()
+            ):
+                raise ValueError("data_cursor must map strings to non-negative integers")
+            json.dumps(data_cursor, sort_keys=True, allow_nan=False)
         destination = Path(path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload = {
@@ -326,12 +341,13 @@ class QZ1ConversationTrainer:
             "parameter_count": self.model.parameter_count(trainable_only=False),
             "tokenizer_fingerprint": self.tokenizer_fingerprint,
             "dataset_fingerprint": self.dataset_fingerprint,
+            "data_cursor": data_cursor,
             "step": self.step_count,
             "model_state": _cpu_tree(self.model.state_dict()),
             "optimizer_state": _cpu_tree(self.optimizer.state_dict()),
             "torch_cpu_rng": torch.get_rng_state().cpu(),
             "python_rng": random.getstate(),
-            "xla_rng_state": "not captured; seed/data cursor must be recorded by the XLA run controller",
+            "accelerator_rng": "backend RNG state is not captured; exact stochastic replay is not guaranteed",
         }
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=destination.name + ".", suffix=".tmp", dir=str(destination.parent)
@@ -348,11 +364,16 @@ class QZ1ConversationTrainer:
             except FileNotFoundError:
                 pass
             raise
-        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
-        return digest
+        digest = hashlib.sha256()
+        with destination.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
-    def load_checkpoint(self, path: str | os.PathLike[str]) -> None:
-        """Restore a compatible trusted training checkpoint."""
+    def load_checkpoint(
+        self, path: str | os.PathLike[str]
+    ) -> Optional[dict[str, int]]:
+        """Restore a compatible trusted checkpoint and return its data cursor."""
         payload = torch.load(Path(path), map_location="cpu", weights_only=False)
         if not isinstance(payload, dict) or payload.get("format") != self.CHECKPOINT_FORMAT:
             raise ValueError("unsupported conversation training checkpoint")
@@ -365,11 +386,24 @@ class QZ1ConversationTrainer:
         step = payload.get("step")
         if isinstance(step, bool) or not isinstance(step, int) or step < 0:
             raise ValueError("checkpoint step is invalid")
+        data_cursor = payload.get("data_cursor")
+        if data_cursor is not None and (
+            not isinstance(data_cursor, dict)
+            or any(
+                not isinstance(key, str)
+                or isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+                for key, value in data_cursor.items()
+            )
+        ):
+            raise ValueError("checkpoint data cursor is invalid")
         self.model.load_state_dict(payload["model_state"], strict=True)
         self.optimizer.load_state_dict(payload["optimizer_state"])
         self.step_count = step
         torch.set_rng_state(payload["torch_cpu_rng"].cpu())
         random.setstate(payload["python_rng"])
+        return data_cursor
 
 
 __all__ = [
