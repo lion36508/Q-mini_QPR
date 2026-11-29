@@ -234,20 +234,40 @@ def main() -> int:
     checkpoint_dir = package / "checkpoints"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = checkpoint_dir / "latest_checkpoint.pt"
+    best_checkpoint_path = checkpoint_dir / "best_validation_checkpoint.pt"
+    best_loss_path = checkpoint_dir / "best_validation.json"
+    reports_dir = package / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    validation_log_path = reports_dir / "validation.jsonl"
     cursor = {"epoch": 0, "batch_index": 0}
-    if checkpoint_path.is_file() and args.overwrite_checkpoint:
-        checkpoint_path.unlink()
+    best_validation_loss = float("inf")
+    if args.overwrite_checkpoint:
+        for stale in (
+            checkpoint_path,
+            best_checkpoint_path,
+            best_loss_path,
+            validation_log_path,
+        ):
+            if stale.is_file():
+                stale.unlink()
     elif checkpoint_path.is_file():
         restored = trainer.load_checkpoint(checkpoint_path)
         if restored is not None:
             cursor = restored
+        if best_loss_path.is_file():
+            best_payload = json.loads(best_loss_path.read_text(encoding="utf-8"))
+            best_validation_loss = float(best_payload["loss"])
 
     print(json.dumps({
         "status": "training_started",
         "device": str(device),
         "parameter_count": model.parameter_count(trainable_only=False),
         "dataset": str(dataset_path),
-        "dataset_sha256": dataset_fingerprint,
+        "train_sha256": train_fingerprint,
+        "validation_sha256": validation_fingerprint,
+        "dataset_fingerprint": dataset_fingerprint,
+        "shuffle_seed": args.seed,
+        "shuffle_buffer_size": args.shuffle_buffer_size,
         "resume_step": trainer.step_count,
         "resume_cursor": cursor,
         "chunk_size": args.chunk_size,
@@ -268,7 +288,13 @@ def main() -> int:
     for epoch in range(cursor["epoch"], args.epochs):
         skipped = cursor["batch_index"] if epoch == cursor["epoch"] else 0
         for batch_index, raw_batch in enumerate(
-            iter_batches(dataset_path, tokenizer, args.batch_size)
+            iter_batches(
+                dataset_path,
+                tokenizer,
+                args.batch_size,
+                shuffle_seed=args.seed + epoch,
+                shuffle_buffer_size=args.shuffle_buffer_size,
+            )
         ):
             if batch_index < skipped:
                 continue
@@ -294,7 +320,61 @@ def main() -> int:
         if stop:
             break
         cursor = {"epoch": epoch + 1, "batch_index": 0}
-        trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
+        latest_digest = trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
+
+        validation_metrics = evaluate_conversations(
+            model,
+            iter_batches(validation_path, tokenizer, args.batch_size),
+            chunk_size=args.chunk_size,
+            device=device,
+        )
+        validation_record = {
+            "epoch": epoch + 1,
+            "global_step": trainer.step_count,
+            "loss": validation_metrics.loss,
+            "perplexity": (
+                validation_metrics.perplexity
+                if math.isfinite(validation_metrics.perplexity) else None
+            ),
+            "supervised_tokens": validation_metrics.supervised_tokens,
+            "batches": validation_metrics.batches,
+            "validation_sha256": validation_fingerprint,
+            "checkpoint_sha256": latest_digest,
+        }
+        with validation_log_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(validation_record, allow_nan=False) + "\n")
+            handle.flush()
+
+        improved = validation_metrics.loss < best_validation_loss
+        if improved:
+            best_validation_loss = validation_metrics.loss
+            best_digest = trainer.save_checkpoint(
+                best_checkpoint_path, data_cursor=cursor
+            )
+            best_payload = {
+                "epoch": epoch + 1,
+                "global_step": trainer.step_count,
+                "loss": best_validation_loss,
+                "perplexity": (
+                    validation_metrics.perplexity
+                    if math.isfinite(validation_metrics.perplexity) else None
+                ),
+                "checkpoint_sha256": best_digest,
+                "validation_sha256": validation_fingerprint,
+            }
+            best_tmp = best_loss_path.with_suffix(".tmp")
+            best_tmp.write_text(
+                json.dumps(best_payload, indent=2, allow_nan=False) + "\n",
+                encoding="utf-8",
+            )
+            best_tmp.replace(best_loss_path)
+
+        print(json.dumps({
+            "status": "epoch_validated",
+            **validation_record,
+            "best_validation_loss": best_validation_loss,
+            "new_best": improved,
+        }), flush=True)
 
     if trainer.step_count == starting_step and starting_step == 0:
         raise ValueError("the approved dataset produced no trainable conversation batches")
