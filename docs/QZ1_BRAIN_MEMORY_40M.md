@@ -1,0 +1,141 @@
+# QZ1 Brain + Internal Memory — 40M
+
+## Status and exact scope
+
+This is the first integrated 40M-parameter model package target for QZ1.
+
+Included in the model:
+- one attention-free causal recurrent language backbone;
+- per-layer trainable Block-Cayley-Delta memory projections and update gates;
+- a tied-token-embedding language head;
+- THINK / CALL_ALU / EMIT and typed ALU-command controller heads;
+- a learned exact-number feature encoder.
+
+Not included:
+- simulator, Gym, game, robot or task environment;
+- environment-specific observations, rewards, policies or task rules;
+- external teacher model or teacher weights;
+- synthetic or placeholder conversation data;
+- claims of completed training or assistant intelligence.
+
+The Brain and its memory modules are one nn.Module and share one model checkpoint. The fast recurrent values are explicit runtime state returned by the model. They are not permanent learned parameters: carry them between chunks or turns in one conversation, and reset them between independent conversations. A future Environment adapter can connect to the model's typed interface without being packaged into the Brain.
+
+## 40M architecture
+
+The default configuration is:
+- vocabulary: 272 IDs (256 UTF-8 byte values and 16 structural IDs);
+- model width: 512;
+- recurrent blocks: 16;
+- memory heads per block: 8;
+- key/value width per head: 32/32;
+- SwiGLU hidden width per block: 1,268;
+- tied token embedding/output matrix;
+- power-law memory branch disabled in the first baseline;
+- optional topological/contact Environment extensions disabled.
+
+QZ1BrainMemory40M measures the actual instantiated parameter count and rejects a configuration outside 39,900,000–40,100,000. The CI test checks that exact instantiated count, rather than trusting a handwritten parameter estimate.
+
+The recurrent fast-state tensor size for one active conversation is 16 x 8 x 32 x 32 float32 values, or 524,288 bytes (512 KiB), excluding temporary activations. This state is external to the persistent weight checkpoint and must be managed per conversation/session.
+
+## Tokenizer and conversation format
+
+ByteConversationTokenizer is deterministic and initialized without a corpus. UTF-8 bytes map to IDs 0–255; IDs 256–271 are explicit structural tokens. This avoids a random/untrained BPE vocabulary in the initial model package and supports English, Hinglish and other UTF-8 scripts at byte level. It is not as sequence-efficient as a learned BPE tokenizer; that is an explicit trade-off for a stable, corpus-independent initial package.
+
+Conversation JSONL uses one record per conversation:
+
+    {"messages":[
+      {"role":"user","content":"Hi"},
+      {"role":"assistant","content":"Hello."}
+    ]}
+
+By default, user/system/developer/tool content is context and assistant role/content/message-end tokens are supervised. The EOS marker is supervised when the conversation ends with an assistant message. Dataset manifests must record the source, license, version, split policy and SHA-256. No dataset is bundled until a real licensed corpus is supplied.
+
+## CPU package builder
+
+From a checked-out repository with the optional PyTorch dependency installed:
+
+    python -m pip install '.[torch]'
+    python scripts/build_qz1_40m_package.py \
+      --output ./artifacts/QZ1-40M-Model
+
+The builder initializes the complete model on CPU with a deterministic seed and creates:
+- initial_checkpoint.pt — step-zero FP32 initial weights, explicitly marked trained: false;
+- model_config.json — exact architecture fields and parameter count;
+- tokenizer.json — complete fixed vocabulary and special-token mapping;
+- training_config.json — initial language-training defaults;
+- data/dataset_manifest.json — empty until an approved corpus is supplied;
+- source_snapshot/ — tracked repository source, tests, docs and scripts;
+- MODEL_CARD.md, manifest.json, SHA256SUMS;
+- a ZIP archive alongside the package directory.
+
+The package is self-contained for source and model initialization, but it does not contain a licensed conversation corpus or learned weights. Its initialized checkpoint must not be presented as a trained assistant. The builder checks the parameter count before writing and uses temporary output before replacing the destination.
+
+### Google Colab / Drive
+
+Run these commands in a Colab notebook cell (Drive mounting belongs in the notebook kernel, not in a subprocess):
+
+    from google.colab import drive
+    drive.mount("/content/drive")
+
+    !git clone --depth 1 --branch feat/qz1-40m-brain-memory-package \
+      https://github.com/lion36508/Q-mini_QPR.git
+    %cd Q-mini_QPR
+    !python -m pip install '.[torch]'
+    !python scripts/build_qz1_40m_package.py \
+      --output /content/drive/MyDrive/QZ1-40M-Model
+
+This writes both the folder and QZ1-40M-Model.zip into Google Drive. The builder explicitly creates model tensors on CPU even when the Colab runtime has TPU selected. The TPU is reserved for a later training run.
+
+## Stage-1 conversation training
+
+QZ1ConversationTrainer implements a first language-training path:
+- assistant-only next-token cross entropy;
+- batches with right padding and explicit attention masks;
+- fixed-size chronological chunks (128 tokens by default);
+- recurrent memory passed between chunks;
+- TBPTT detach at each chunk boundary;
+- cross-chunk next-token supervision counted exactly once;
+- rows whose right-padded conversations have ended are removed from later chunks, preventing all-padding rows from entering the recurrent model;
+- AdamW, gradient clipping, atomic checkpoint writes, model/tokenizer/data fingerprints and strict resume checks.
+
+Example:
+
+    import torch
+    from qz1.brain_memory_40m import QZ1BrainMemory40M
+    from qz1.conversation_tokenizer import ByteConversationTokenizer
+    from qz1.conversation_training import (
+        QZ1ConversationTrainer, ConversationTrainerConfig
+    )
+
+    tokenizer = ByteConversationTokenizer()
+    model = QZ1BrainMemory40M()
+    trainer = QZ1ConversationTrainer(
+        model,
+        tokenizer_fingerprint=tokenizer.fingerprint,
+        dataset_fingerprint="<sha256-of-approved-training-split>",
+        config=ConversationTrainerConfig(chunk_size=128),
+        device="cpu",  # use device="tpu" only after TorchTPU probe passes
+    )
+
+For TPU, install the current native PyTorch TPU backend in a TPU runtime and verify it before moving the model. Current PyTorch documentation uses torch_tpu and device type "tpu"; new runs should not start with the deprecated PyTorch/XLA backend. For example, after the TPU runtime has been provisioned and its compatible PyTorch version is installed:
+
+    import torch
+    import torch_tpu  # registers the native TPU device backend
+    assert torch.randn(2, 2, device="tpu").device.type == "tpu"
+    model = model.to("tpu")
+    trainer = QZ1ConversationTrainer(..., device="tpu")
+
+The trainer uses regular PyTorch optimizer semantics on the native TorchTPU device. The device="tpu" route still requires a real TPU smoke test, a short forward/backward/update test, and a checkpoint round trip before a long run. The recurrent implementation is sequential across tokens; throughput and compile/eager behavior must be measured rather than assumed. Start with FP32 parameters and the backend's documented float32 matmul precision. Mixed precision can be enabled only after numeric parity and memory tests.
+
+## What remains before this is a trained assistant
+
+The initial package is a complete model/code/config container, not a complete learned capability. Before a quality claim:
+1. add a licensed and deduplicated English conversation corpus with immutable provenance;
+2. train the tokenizer only if and when replacing the fixed byte vocabulary is justified; this changes the vocabulary/model fingerprint and requires rebuilding;
+3. complete and validate Stage 1 on the selected TPU;
+4. implement the Brain-specific Stage-2 supervised THINK/CALL_ALU/EMIT traces using independent exact ALU verification;
+5. implement Stage-3 verifier-backed rejection sampling and held-out evaluation;
+6. finish Stage-4 wake/replay/SWR consolidation with immutable anchors and rollback;
+7. test CPU/TPU/GPU save-resume parity and evaluate real chat quality, context retention, calibration and regression.
+
+A successful package build or CI run proves code and packaging contracts, not that the model has learned conversations. The Environment remains a separate later deliverable.
