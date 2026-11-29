@@ -14,6 +14,7 @@ except ModuleNotFoundError as exc:
 
 if torch is not None:
     from scripts.train_qz1_40m_conversations import (
+        audit_conversation_splits,
         iter_batches,
         resolve_approved_dataset,
     )
@@ -109,6 +110,41 @@ class QZ1TrainingPipelineTests(unittest.TestCase):
             package = self.make_package(directory)
             with self.assertRaisesRegex(ValueError, "inside the package data"):
                 resolve_approved_dataset(package, "../secret.jsonl")
+
+    def test_split_audit_counts_unique_records_and_rejects_leakage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.make_package(directory)
+            train = package / "data" / "train.jsonl"
+            validation = package / "data" / "validation.jsonl"
+            counts = audit_conversation_splits(train, validation)
+            self.assertEqual(counts, {
+                "train_conversations": 6,
+                "validation_conversations": 3,
+            })
+
+            first_train_record = train.read_text(encoding="utf-8").splitlines()[0]
+            validation.write_text(first_train_record + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "overlaps training split"):
+                audit_conversation_splits(train, validation)
+
+    def test_split_audit_rejects_normalized_duplicates_inside_train(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.make_package(directory)
+            train = package / "data" / "train.jsonl"
+            first_record = json.loads(train.read_text(encoding="utf-8").splitlines()[0])
+            duplicate = {
+                "messages": [
+                    {"role": item["role"], "content": "  " + item["content"] + "  "}
+                    for item in first_record["messages"]
+                ]
+            }
+            train.write_text(
+                json.dumps(first_record) + "\n" + json.dumps(duplicate) + "\n",
+                encoding="utf-8",
+            )
+            validation = package / "data" / "validation.jsonl"
+            with self.assertRaisesRegex(ValueError, "duplicate training conversation"):
+                audit_conversation_splits(train, validation)
 
     def test_bounded_shuffle_is_deterministic_and_does_not_drop_examples(self):
         with tempfile.TemporaryDirectory() as directory:
