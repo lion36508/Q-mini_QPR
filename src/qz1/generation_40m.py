@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import math
 from pathlib import Path
 import json
 from typing import Mapping, Optional, Sequence
@@ -16,7 +17,7 @@ from .brain_memory_40m import (
 )
 from .conversation_tokenizer import ByteConversationTokenizer, SPECIAL_TOKEN_IDS
 from .v4 import QMiniLDLV4Config
-from .package_integrity import verify_package_integrity
+from .package_integrity import sha256_file, verify_package_integrity
 from .generation import (
     GenerationConfig,
     QMiniLDLV4Generator,
@@ -117,11 +118,65 @@ def load_qz1_model_from_package(
             or training_status.get("format") != "qz1-training-status-v1"
         ):
             raise ValueError("unsupported training_status.json")
+    checkpoint_digest = sha256_file(source)
+    validated = False
+    validation_loss = None
+    if trained and training_status is not None:
+        best_relative = training_status.get("best_checkpoint")
+        best_digest = training_status.get("best_checkpoint_sha256")
+        latest_digest = training_status.get("latest_checkpoint_sha256")
+        latest_relative = training_status.get("latest_checkpoint")
+        source_is_best = (
+            isinstance(best_relative, str)
+            and source == (package / best_relative).resolve()
+        )
+        source_is_latest = (
+            isinstance(latest_relative, str)
+            and source == (package / latest_relative).resolve()
+        )
+        if source_is_best:
+            if (
+                not isinstance(best_digest, str)
+                or checkpoint_digest != best_digest
+            ):
+                raise ValueError("best-validation checkpoint SHA-256 mismatch")
+            validated = True
+            candidate_loss = training_status.get("best_validation_loss")
+            validation_loss = (
+                float(candidate_loss)
+                if isinstance(candidate_loss, (int, float))
+                and not isinstance(candidate_loss, bool)
+                and math.isfinite(float(candidate_loss))
+                else None
+            )
+        elif source_is_latest:
+            if (
+                not isinstance(latest_digest, str)
+                or checkpoint_digest != latest_digest
+            ):
+                raise ValueError("latest training checkpoint SHA-256 mismatch")
+            last_validation = training_status.get("last_validation")
+            validated = (
+                isinstance(last_validation, dict)
+                and last_validation.get("global_step") == step
+            )
+            if validated:
+                candidate_loss = last_validation.get("loss")
+                validation_loss = (
+                    float(candidate_loss)
+                    if isinstance(candidate_loss, (int, float))
+                    and not isinstance(candidate_loss, bool)
+                    and math.isfinite(float(candidate_loss))
+                    else None
+                )
     metadata = {
         "trained": trained,
+        "validated": validated,
+        "validation_loss": validation_loss,
         "step": step,
         "parameter_count": parameter_count,
         "integrity": integrity,
+        "checkpoint_sha256": checkpoint_digest,
         "checkpoint": str(source),
         "package_status": (
             training_status.get("status")
