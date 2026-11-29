@@ -246,6 +246,7 @@ class QZ1ConversationTrainer:
                     chunk_ids,
                     memory_state,
                     attention_mask=chunk_mask,
+                    validate_input_ids=False,
                 )
                 output = run.output
                 logits = output.logits
@@ -260,28 +261,34 @@ class QZ1ConversationTrainer:
                         & chunk_mask[:, 1:]
                         & within_targets.ne(IGNORE_INDEX)
                     )
-                    if bool(within_valid.any()):
-                        chunk_loss_sum = F.cross_entropy(
-                            within_logits[within_valid],
-                            within_targets[within_valid].to(dtype=torch.long),
-                            reduction='sum',
-                        )
+                    masked_targets = within_targets.masked_fill(
+                        ~within_valid, IGNORE_INDEX
+                    )
+                    chunk_loss_sum = F.cross_entropy(
+                        within_logits.reshape(-1, self.model.config.vocab_size),
+                        masked_targets.reshape(-1).to(dtype=torch.long),
+                        ignore_index=IGNORE_INDEX,
+                        reduction="sum",
+                    )
 
                 # Include exactly one prediction across each chunk boundary.
                 if end < time:
                     next_labels = labels[:, end]
                     next_mask = attention_mask[:, end]
                     boundary_valid = chunk_mask[:, -1] & next_mask & next_labels.ne(IGNORE_INDEX)
-                    if bool(boundary_valid.any()):
-                        boundary_loss = F.cross_entropy(
-                            logits[:, -1, :][boundary_valid],
-                            next_labels[boundary_valid].to(dtype=torch.long),
-                            reduction='sum',
-                        )
-                        chunk_loss_sum = (
-                            boundary_loss if chunk_loss_sum is None
-                            else chunk_loss_sum + boundary_loss
-                        )
+                    masked_boundary_targets = next_labels.masked_fill(
+                        ~boundary_valid, IGNORE_INDEX
+                    )
+                    boundary_loss = F.cross_entropy(
+                        logits[:, -1, :],
+                        masked_boundary_targets.to(dtype=torch.long),
+                        ignore_index=IGNORE_INDEX,
+                        reduction="sum",
+                    )
+                    chunk_loss_sum = (
+                        boundary_loss if chunk_loss_sum is None
+                        else chunk_loss_sum + boundary_loss
+                    )
 
                 if chunk_loss_sum is not None:
                     (chunk_loss_sum / float(total_targets)).backward()
@@ -293,15 +300,13 @@ class QZ1ConversationTrainer:
                 # versioned and detached at each TBPTT boundary.
                 memory_state = run.memory_state.detach()
                 chunk_count += 1
-            gradients = [
-                parameter.grad
+            if not any(
+                parameter.grad is not None
                 for parameter in self.trainable_parameters
-                if parameter.grad is not None
-            ]
-            if not gradients:
+            ):
                 raise RuntimeError("conversation loss produced no backbone gradients")
-            if not all(bool(torch.isfinite(gradient).all()) for gradient in gradients):
-                raise FloatingPointError("conversation training produced non-finite gradients")
+            # clip_grad_norm_ computes a single aggregate norm and rejects
+            # non-finite gradients without synchronizing once per parameter.
             gradient_norm = nn.utils.clip_grad_norm_(
                 self.trainable_parameters,
                 max_norm=float(self.config.max_grad_norm),
@@ -485,6 +490,7 @@ def evaluate_conversations(
                     input_ids[:, start:end],
                     memory_state,
                     attention_mask=attention_mask[:, start:end],
+                    validate_input_ids=False,
                 )
                 logits = run.output.logits
                 chunk_loss = None
@@ -495,12 +501,15 @@ def evaluate_conversations(
                         & attention_mask[:, start + 1:end]
                         & local_targets.ne(IGNORE_INDEX)
                     )
-                    if bool(local_valid.any()):
-                        chunk_loss = F.cross_entropy(
-                            logits[:, :-1, :][local_valid],
-                            local_targets[local_valid].to(dtype=torch.long),
-                            reduction="sum",
-                        )
+                    masked_local_targets = local_targets.masked_fill(
+                        ~local_valid, IGNORE_INDEX
+                    )
+                    chunk_loss = F.cross_entropy(
+                        logits[:, :-1, :].reshape(-1, model.config.vocab_size),
+                        masked_local_targets.reshape(-1).to(dtype=torch.long),
+                        ignore_index=IGNORE_INDEX,
+                        reduction="sum",
+                    )
                 if end < time:
                     boundary_targets = labels[:, end]
                     boundary_valid = (
@@ -508,16 +517,19 @@ def evaluate_conversations(
                         & attention_mask[:, end]
                         & boundary_targets.ne(IGNORE_INDEX)
                     )
-                    if bool(boundary_valid.any()):
-                        boundary_loss = F.cross_entropy(
-                            logits[:, -1, :][boundary_valid],
-                            boundary_targets[boundary_valid].to(dtype=torch.long),
-                            reduction="sum",
-                        )
-                        chunk_loss = (
-                            boundary_loss if chunk_loss is None
-                            else chunk_loss + boundary_loss
-                        )
+                    masked_boundary_targets = boundary_targets.masked_fill(
+                        ~boundary_valid, IGNORE_INDEX
+                    )
+                    boundary_loss = F.cross_entropy(
+                        logits[:, -1, :],
+                        masked_boundary_targets.to(dtype=torch.long),
+                        ignore_index=IGNORE_INDEX,
+                        reduction="sum",
+                    )
+                    chunk_loss = (
+                        boundary_loss if chunk_loss is None
+                        else chunk_loss + boundary_loss
+                    )
                 if chunk_loss is not None:
                     batch_loss += float(chunk_loss.float().cpu().item())
                 memory_state = run.memory_state.detach()
