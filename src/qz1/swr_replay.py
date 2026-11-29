@@ -94,6 +94,84 @@ class HippocampalReverseSWRReplay:
         self._items.clear()
         self._state_shape = None
 
+    def state_dict(self) -> dict[str, object]:
+        """Return a detached replay snapshot preserving chronological order."""
+        return {
+            "format": "qz1-reverse-swr-v1",
+            "capacity": self.capacity,
+            "discount": self.discount,
+            "lambda_td": self.lambda_td,
+            "priority_exponent": self.priority_exponent,
+            "importance_exponent": self.importance_exponent,
+            "eps": self.eps,
+            "items": [
+                {
+                    "state": item.state.detach().cpu().clone(),
+                    "action": item.action,
+                    "reward": item.reward,
+                    "value": item.value,
+                    "next_value": item.next_value,
+                }
+                for item in self._items
+            ],
+        }
+
+    def load_state_dict(self, state: dict[str, object]) -> None:
+        """Validate the complete replay before atomically replacing this buffer."""
+        required = {
+            "format", "capacity", "discount", "lambda_td",
+            "priority_exponent", "importance_exponent", "eps", "items",
+        }
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("replay state has an invalid schema")
+        if state["format"] != "qz1-reverse-swr-v1":
+            raise ValueError("unsupported replay state format")
+        for name, current in (
+            ("capacity", self.capacity),
+            ("discount", self.discount),
+            ("lambda_td", self.lambda_td),
+            ("priority_exponent", self.priority_exponent),
+            ("importance_exponent", self.importance_exponent),
+            ("eps", self.eps),
+        ):
+            value = state[name]
+            if isinstance(current, int):
+                valid = not isinstance(value, bool) and isinstance(value, int) and value == current
+            else:
+                valid = (
+                    not isinstance(value, bool)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(float(value))
+                    and float(value) == current
+                )
+            if not valid:
+                raise ValueError(f"replay {name} does not match this buffer")
+        items = state["items"]
+        if not isinstance(items, list) or len(items) > self.capacity:
+            raise ValueError("replay items must be a list within capacity")
+
+        staged = HippocampalReverseSWRReplay(
+            capacity=self.capacity,
+            discount=self.discount,
+            lambda_td=self.lambda_td,
+            priority_exponent=self.priority_exponent,
+            importance_exponent=self.importance_exponent,
+            eps=self.eps,
+        )
+        expected_item_keys = {"state", "action", "reward", "value", "next_value"}
+        for index, item in enumerate(items):
+            if not isinstance(item, dict) or set(item) != expected_item_keys:
+                raise ValueError(f"replay item {index} has an invalid schema")
+            staged.append(
+                item["state"],
+                item["action"],
+                item["reward"],
+                item["value"],
+                item["next_value"],
+            )
+        self._items = staged._items
+        self._state_shape = staged._state_shape
+
     def append(
         self,
         state: Tensor,
