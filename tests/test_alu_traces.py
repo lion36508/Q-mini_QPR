@@ -68,6 +68,18 @@ class QZ1VerifiedALUTraceTests(unittest.TestCase):
             "numerator": 1, "denominator": 3
         }))
 
+    def test_call_alu_must_leave_a_token_for_teacher_forced_feedback(self):
+        record = {
+            "input_ids": [257, 259, 262],
+            "initial_registers": [2, 3],
+            "actions": [{
+                "position": 2, "action": "CALL_ALU", "opcode": "ADD",
+                "src1": 0, "src2": 1, "dst": 2, "expected_result": 5,
+            }],
+        }
+        with self.assertRaisesRegex(ValueError, "followed by at least one token"):
+            verify_cognitive_trace_record(record)
+
     def test_float_exact_values_are_rejected(self):
         with self.assertRaisesRegex(TypeError, "cannot be floats"):
             parse_exact_value(1.25)
