@@ -136,6 +136,46 @@ def _evaluate(trainer: QZ1CognitiveTraceTrainer, traces):
     return metrics
 
 
+def _write_validation_record(path: Path, record: dict) -> None:
+    """Atomically upsert an epoch report so interrupted resumes do not duplicate it."""
+    records = {}
+    if path.is_file():
+        with path.open("r", encoding="utf-8") as handle:
+            for line_number, line in enumerate(handle, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    previous = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"{path}:{line_number}: invalid Stage-2 validation record"
+                    ) from exc
+                epoch = previous.get("epoch") if isinstance(previous, dict) else None
+                if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch <= 0:
+                    raise ValueError(f"{path}:{line_number}: invalid validation epoch")
+                records[epoch] = previous
+    epoch = record.get("epoch")
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch <= 0:
+        raise ValueError("Stage-2 validation record needs a positive epoch")
+    records[epoch] = record
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            for key in sorted(records):
+                handle.write(json.dumps(records[key], sort_keys=True, allow_nan=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def _parse_args():
     parser = argparse.ArgumentParser(
         description="Train QZ1 Stage-2 cognitive action and exact ALU heads on CPU."
@@ -250,6 +290,10 @@ def main() -> int:
     if checkpoints.is_symlink():
         raise ValueError("Stage-2 checkpoints directory cannot be a symlink")
     reports = stage2_dir / "reports"
+    if reports.is_symlink():
+        raise ValueError("Stage-2 reports directory cannot be a symlink")
+    if reports.exists() and not reports.is_dir():
+        raise NotADirectoryError(reports)
     checkpoints.mkdir(parents=True, exist_ok=True)
     reports.mkdir(parents=True, exist_ok=True)
     status_path = stage2_dir / "training_status.json"
@@ -257,6 +301,8 @@ def main() -> int:
     latest_weights = checkpoints / "latest_model_weights.pt"
     best_weights = checkpoints / "best_model_weights.pt"
     validation_log = reports / "validation.jsonl"
+    if status_path.is_symlink() or validation_log.is_symlink():
+        raise ValueError("Stage-2 status and validation files cannot be symlinks")
 
     trainer = QZ1CognitiveTraceTrainer(
         model,
@@ -311,7 +357,14 @@ def main() -> int:
                 cursor = restored
         elif status.get("global_step", 0) > 0:
             raise ValueError("Stage-2 status reports progress but checkpoint is missing")
-        best_accuracy = float(status.get("best_validation_accuracy", -1.0))
+        saved_best_accuracy = status.get("best_validation_accuracy")
+        best_accuracy = (
+            float(saved_best_accuracy)
+            if isinstance(saved_best_accuracy, (int, float))
+            and not isinstance(saved_best_accuracy, bool)
+            and math.isfinite(float(saved_best_accuracy))
+            else -1.0
+        )
     elif args.overwrite_checkpoint:
         for path in (
             latest_checkpoint, latest_weights, best_weights,
@@ -381,10 +434,7 @@ def main() -> int:
             **validation,
             "validation_sha256": validation_sha,
         }
-        with validation_log.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(validation_record, sort_keys=True, allow_nan=False) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        _write_validation_record(validation_log, validation_record)
         if improved:
             best_accuracy = float(validation["macro_field_accuracy"])
             best_digest = export_model_weights(
