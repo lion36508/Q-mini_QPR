@@ -71,26 +71,24 @@ def _tracked_source_files(root: Path) -> list[Path]:
     excluded_parts = {".git", ".venv", "__pycache__", "build", "dist"}
     selected = []
     training_only_paths = {
-        "scripts/train_qz1_40m_conversations.py",
-        "scripts/init_qz1_40m_training_workspace.py",
-        "scripts/chat_qz1_40m.py",
-        "tests/test_conversation_training.py",
-        "tests/test_training_workspace.py",
         "src/qz1/training.py",
         "src/qz1/cognitive_training.py",
+        "src/qz1/data.py",
+        "src/qz1/tokenizer.py",
         "src/qz1/conversation_data.py",
         "src/qz1/conversation_training.py",
-        "src/qmini/training.py",
-        "src/qmini/bridge/training.py",
     }
     for relative in sorted(set(relative_paths)):
         candidate = Path(relative)
+        is_model_source = (
+            relative.startswith("src/qz1/")
+            and relative not in training_only_paths
+            and candidate.suffix in (".py", ".typed")
+        )
+        is_license = relative == "LICENSE"
         if (
             any(part in excluded_parts for part in candidate.parts)
-            or relative in training_only_paths
-            or relative.startswith("src/qz1_training/")
-            or relative.startswith("src/qmini/")
-            or relative.startswith("tests/")
+            or not (is_model_source or is_license)
         ):
             continue
         source = root / candidate
