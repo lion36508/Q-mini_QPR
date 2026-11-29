@@ -15,6 +15,7 @@ except ModuleNotFoundError as exc:
 if torch is not None:
     from scripts.build_qz1_40m_package import build_package
     from qz1.brain_memory_40m import MAXIMUM_PARAMETERS, MINIMUM_PARAMETERS
+    from qz1.package_integrity import verify_package_integrity
 
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
@@ -74,6 +75,11 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 manifest["tokenizer_fingerprint"],
             )
 
+            integrity = verify_package_integrity(folder)
+            self.assertEqual(integrity["status"], "verified")
+            self.assertEqual(integrity["parameter_count"], parameter_count)
+            self.assertGreater(integrity["verified_payload_files"], 5)
+
             checksum_lines = (folder / "SHA256SUMS").read_text(
                 encoding="utf-8"
             ).splitlines()
@@ -81,6 +87,11 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 (folder / "manifest.json").read_bytes()
             ).hexdigest()
             self.assertIn(f"{manifest_hash}  manifest.json", checksum_lines)
+
+            with (folder / "model_config.json").open("a", encoding="utf-8") as handle:
+                handle.write(" ")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                verify_package_integrity(folder)
 
 
 if __name__ == "__main__":
