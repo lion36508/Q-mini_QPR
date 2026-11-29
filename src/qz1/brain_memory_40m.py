@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Optional
 
 from .v4 import QMiniLDLV4, QMiniLDLV4Config
@@ -13,6 +14,43 @@ EXPECTED_PARAMETER_COUNT = 39_989_240
 MINIMUM_PARAMETERS = 39_900_000
 MAXIMUM_PARAMETERS = 40_100_000
 VOCAB_SIZE = 272
+
+
+@dataclass(frozen=True)
+class QZ1BrainMemoryState:
+    """Versioned fast recurrent state, scoped to one active conversation batch."""
+
+    format: str
+    batch_size: Optional[int]
+    layer_states: tuple[Optional[object], ...]
+
+    def detach(self) -> "QZ1BrainMemoryState":
+        return QZ1BrainMemoryState(
+            format=self.format,
+            batch_size=self.batch_size,
+            layer_states=tuple(
+                state.detach() if state is not None else None
+                for state in self.layer_states
+            ),
+        )
+
+    def to(self, device) -> "QZ1BrainMemoryState":
+        return QZ1BrainMemoryState(
+            format=self.format,
+            batch_size=self.batch_size,
+            layer_states=tuple(
+                state.to(device=device) if state is not None else None
+                for state in self.layer_states
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class QZ1BrainMemoryRun:
+    """Model outputs paired with the next caller-owned memory state."""
+
+    output: object
+    memory_state: QZ1BrainMemoryState
 
 
 def qz1_40m_config(*, vocab_size: int = VOCAB_SIZE) -> QMiniLDLV4Config:
@@ -74,13 +112,83 @@ class QZ1BrainMemory40M(QMiniLDLV4):
                     f"{count:,} not in [{MINIMUM_PARAMETERS:,}, {MAXIMUM_PARAMETERS:,}]"
                 )
 
-    def initial_memory_state(self) -> tuple[None, ...]:
-        """Return empty per-layer fast-memory state for a fresh conversation."""
-        return (None,) * self.config.num_layers
+    def initial_memory_state(
+        self, batch_size: Optional[int] = None
+    ) -> "QZ1BrainMemoryState":
+        """Create a versioned, empty caller-owned state for a new conversation."""
+        if batch_size is not None and (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size <= 0
+        ):
+            raise ValueError("batch_size must be a positive integer when supplied")
+        return QZ1BrainMemoryState(
+            format=self.MEMORY_STATE_FORMAT,
+            batch_size=batch_size,
+            layer_states=(None,) * self.config.num_layers,
+        )
 
-    def reset_memory_state(self) -> tuple[None, ...]:
-        """Explicitly reset fast memory without changing learned parameters."""
-        return self.initial_memory_state()
+    def reset_memory_state(
+        self, batch_size: Optional[int] = None
+    ) -> "QZ1BrainMemoryState":
+        """Reset fast memory without changing any learned model parameter."""
+        return self.initial_memory_state(batch_size)
+
+    def forward_with_memory_state(
+        self,
+        input_ids,
+        memory_state: Optional["QZ1BrainMemoryState"] = None,
+        *,
+        labels=None,
+        attention_mask=None,
+    ) -> "QZ1BrainMemoryRun":
+        """Run the Brain while explicitly carrying its versioned memory state."""
+        batch_size = int(input_ids.shape[0]) if getattr(input_ids, "ndim", 0) == 2 else 0
+        state = (
+            self.initial_memory_state(batch_size)
+            if memory_state is None else memory_state
+        )
+        if not isinstance(state, QZ1BrainMemoryState):
+            raise TypeError("memory_state must be a QZ1BrainMemoryState")
+        if state.format != self.MEMORY_STATE_FORMAT:
+            raise ValueError("unsupported Brain+Memory state format")
+        if state.batch_size is not None and state.batch_size != batch_size:
+            raise ValueError("Brain+Memory state batch size mismatch")
+        if len(state.layer_states) != self.config.num_layers:
+            raise ValueError("Brain+Memory state layer count mismatch")
+        for index, tensor in enumerate(state.layer_states):
+            if tensor is None:
+                continue
+            expected = (
+                batch_size,
+                self.config.num_heads,
+                self.config.value_dim,
+                self.config.key_dim,
+            )
+            if not isinstance(tensor, torch.Tensor) or tuple(tensor.shape) != expected:
+                raise ValueError(
+                    f"memory state layer {index} must have shape {expected}"
+                )
+            if tensor.device != self.core.token_embedding.weight.device:
+                raise ValueError(f"memory state layer {index} is on the wrong device")
+            if not torch.is_floating_point(tensor):
+                raise TypeError(f"memory state layer {index} must be floating point")
+
+        output = super().forward(
+            input_ids,
+            labels=labels,
+            initial_states=state.layer_states,
+            return_states=True,
+            attention_mask=attention_mask,
+        )
+        if output.states is None:
+            raise RuntimeError("the QZ1 core did not return recurrent memory states")
+        next_state = QZ1BrainMemoryState(
+            format=self.MEMORY_STATE_FORMAT,
+            batch_size=batch_size,
+            layer_states=tuple(output.states),
+        )
+        return QZ1BrainMemoryRun(output=output, memory_state=next_state)
 
     @property
     def memory_state_bytes_per_stream_fp32(self) -> int:
@@ -142,11 +250,14 @@ def build_qz1_40m_model(
 
 __all__ = [
     "EXPECTED_PARAMETER_COUNT",
+    "EXPECTED_PARAMETER_COUNT",
     "MAXIMUM_PARAMETERS",
     "MINIMUM_PARAMETERS",
     "TARGET_PARAMETERS",
     "VOCAB_SIZE",
     "QZ1BrainMemory40M",
+    "QZ1BrainMemoryRun",
+    "QZ1BrainMemoryState",
     "build_qz1_40m_model",
     "qz1_40m_config",
 ]
