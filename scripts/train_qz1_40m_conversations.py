@@ -483,6 +483,12 @@ def main() -> int:
     starting_step = trainer.step_count
     if args.max_steps is not None and trainer.step_count >= args.max_steps:
         digest = trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
+        training_status.update({
+            "global_step": trainer.step_count,
+            "data_cursor": cursor,
+            "latest_checkpoint_sha256": digest,
+        })
+        write_package_manifest(training_status_path, training_status)
         print(json.dumps({
             "status": "already_at_max_steps",
             "global_step": trainer.step_count,
@@ -511,6 +517,13 @@ def main() -> int:
                 digest = trainer.save_checkpoint(
                     checkpoint_path, data_cursor=next_cursor
                 )
+                training_status.update({
+                    "status": "training_in_progress",
+                    "global_step": trainer.step_count,
+                    "data_cursor": next_cursor,
+                    "latest_checkpoint_sha256": digest,
+                })
+                write_package_manifest(training_status_path, training_status)
                 print(json.dumps({
                     "step": metrics.step,
                     "loss": metrics.loss,
@@ -528,7 +541,16 @@ def main() -> int:
                 except StopIteration:
                     stop = False
                 else:
-                    trainer.save_checkpoint(checkpoint_path, data_cursor=next_cursor)
+                    digest = trainer.save_checkpoint(
+                        checkpoint_path, data_cursor=next_cursor
+                    )
+                    training_status.update({
+                        "status": "training_in_progress",
+                        "global_step": trainer.step_count,
+                        "data_cursor": next_cursor,
+                        "latest_checkpoint_sha256": digest,
+                    })
+                    write_package_manifest(training_status_path, training_status)
                     stop = True
                 break
         if stop:
@@ -575,10 +597,6 @@ def main() -> int:
                 "validation_sha256": validation_fingerprint,
             }
             best_tmp = best_loss_path.with_suffix(".tmp")
-            best_tmp.write_text(
-                json.dumps(best_payload, indent=2, allow_nan=False) + "\n",
-                encoding="utf-8",
-            )
             with best_tmp.open("w", encoding="utf-8") as handle:
                 handle.write(json.dumps(best_payload, indent=2, allow_nan=False) + "\n")
                 handle.flush()
@@ -592,6 +610,19 @@ def main() -> int:
         latest_digest = trainer.save_checkpoint(
             checkpoint_path, data_cursor=cursor
         )
+        training_status.update({
+            "status": "training_in_progress",
+            "global_step": trainer.step_count,
+            "data_cursor": cursor,
+            "latest_checkpoint_sha256": latest_digest,
+            "last_validation": validation_record,
+            "best_validation_loss": best_validation_loss,
+            "best_checkpoint_sha256": (
+                best_payload["checkpoint_sha256"] if best_checkpoint_path.is_file()
+                else None
+            ),
+        })
+        write_package_manifest(training_status_path, training_status)
         print(json.dumps({
             "status": "epoch_validated",
             **validation_record,
@@ -604,24 +635,33 @@ def main() -> int:
         raise ValueError("the approved dataset produced no trainable conversation batches")
     final_cursor = cursor if not stop else next_cursor
     digest = trainer.save_checkpoint(checkpoint_path, data_cursor=final_cursor)
-    if not stop and final_cursor["epoch"] >= args.epochs:
-        package_manifest["package_status"] = "stage1_language_training_complete"
-        package_manifest["stage1_training"] = {
-            "status": "complete",
-            "global_step": trainer.step_count,
-            "train_sha256": train_fingerprint,
-            "validation_sha256": validation_fingerprint,
-            "dataset_fingerprint": dataset_fingerprint,
-            "best_validation_loss": (
-                best_validation_loss if math.isfinite(best_validation_loss) else None
-            ),
-            "checkpoint": "checkpoints/latest_checkpoint.pt",
-            "best_checkpoint": (
-                "checkpoints/best_validation_checkpoint.pt"
-                if best_checkpoint_path.is_file() else None
-            ),
-        }
-        write_package_manifest(package / "manifest.json", package_manifest)
+    training_status.update({
+        "format": "qz1-training-status-v1",
+        "status": (
+            "stage1_language_training_complete"
+            if not stop and final_cursor["epoch"] >= args.epochs
+            else "training_in_progress"
+        ),
+        "global_step": trainer.step_count,
+        "data_cursor": final_cursor,
+        "train_sha256": train_fingerprint,
+        "validation_sha256": validation_fingerprint,
+        "dataset_fingerprint": dataset_fingerprint,
+        "best_validation_loss": (
+            best_validation_loss if math.isfinite(best_validation_loss) else None
+        ),
+        "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
+        "latest_checkpoint_sha256": digest,
+        "best_checkpoint": (
+            "checkpoints/best_validation_checkpoint.pt"
+            if best_checkpoint_path.is_file() else None
+        ),
+        "best_checkpoint_sha256": (
+            best_payload["checkpoint_sha256"] if best_checkpoint_path.is_file()
+            else None
+        ),
+    })
+    write_package_manifest(training_status_path, training_status)
     print(json.dumps({
         "status": "training_stopped",
         "global_step": trainer.step_count,
