@@ -34,7 +34,11 @@ from qz1_training.conversation_training import (
 )
 from qz1.v4 import QMiniLDLV4Config
 from qz1_training.checkpoints import export_model_weights
-from qz1_training.workspace import verify_workspace_binding
+from qz1_training.workspace import (
+    ensure_workspace_directory,
+    verify_workspace_binding,
+    workspace_file_path,
+)
 
 
 def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
@@ -294,14 +298,34 @@ def iter_batches(
         yield collate_conversations(batch)
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Atomically replace a regular workspace file without predictable temp paths."""
+    if path.is_symlink():
+        raise ValueError(f"workspace output cannot be a symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def write_training_status(path: Path, payload: dict) -> None:
     """Atomically persist training progress outside the immutable model package."""
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    _atomic_write_text(
+        path,
+        json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n",
+    )
 
 
 def write_validation_record(path: Path, record: dict) -> None:
@@ -327,13 +351,11 @@ def write_validation_record(path: Path, record: dict) -> None:
         raise ValueError("validation record requires a positive epoch")
     records[epoch] = record
 
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        for key in sorted(records):
-            handle.write(json.dumps(records[key], allow_nan=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    content = "".join(
+        json.dumps(records[key], allow_nan=False) + "\n"
+        for key in sorted(records)
+    )
+    _atomic_write_text(path, content)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -361,7 +383,7 @@ def _parse_args() -> argparse.Namespace:
 
 
 def _load_workspace_config(training_dir: Path) -> dict[str, object]:
-    config_path = training_dir / "training_config.json"
+    config_path = workspace_file_path(training_dir, "training_config.json")
     if not config_path.is_file():
         raise FileNotFoundError(
             f"{config_path} is missing; initialize the separate training workspace first"
@@ -538,7 +560,9 @@ def main() -> int:
         device=device,
     )
 
-    training_status_path = training_dir / "training_status.json"
+    training_status_path = workspace_file_path(
+        training_dir, "training_status.json"
+    )
     model_manifest_digest = workspace_binding["model_package_manifest_sha256"]
     if training_status_path.is_file() and not args.overwrite_checkpoint:
         training_status = json.loads(
@@ -565,16 +589,26 @@ def main() -> int:
             "cpu_threads": args.cpu_threads,
         }
 
-    checkpoint_dir = training_dir / "checkpoints"
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = checkpoint_dir / "latest_checkpoint.pt"
-    best_checkpoint_path = checkpoint_dir / "best_validation_checkpoint.pt"
-    latest_model_weights_path = checkpoint_dir / "latest_model_weights.pt"
-    best_model_weights_path = checkpoint_dir / "best_model_weights.pt"
-    best_loss_path = checkpoint_dir / "best_validation.json"
-    reports_dir = training_dir / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    validation_log_path = reports_dir / "validation.jsonl"
+    checkpoint_dir = ensure_workspace_directory(training_dir, "checkpoints")
+    checkpoint_path = workspace_file_path(
+        training_dir, "checkpoints/latest_checkpoint.pt"
+    )
+    best_checkpoint_path = workspace_file_path(
+        training_dir, "checkpoints/best_validation_checkpoint.pt"
+    )
+    latest_model_weights_path = workspace_file_path(
+        training_dir, "checkpoints/latest_model_weights.pt"
+    )
+    best_model_weights_path = workspace_file_path(
+        training_dir, "checkpoints/best_model_weights.pt"
+    )
+    best_loss_path = workspace_file_path(
+        training_dir, "checkpoints/best_validation.json"
+    )
+    reports_dir = ensure_workspace_directory(training_dir, "reports")
+    validation_log_path = workspace_file_path(
+        training_dir, "reports/validation.jsonl"
+    )
     cursor = {"epoch": 0, "batch_index": 0}
     best_validation_loss = float("inf")
     best_payload = None
@@ -846,12 +880,10 @@ def main() -> int:
                 "model_weights_sha256": best_model_digest,
                 "validation_sha256": validation_fingerprint,
             }
-            best_tmp = best_loss_path.with_suffix(".tmp")
-            with best_tmp.open("w", encoding="utf-8") as handle:
-                handle.write(json.dumps(best_payload, indent=2, allow_nan=False) + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(best_tmp, best_loss_path)
+            _atomic_write_text(
+                best_loss_path,
+                json.dumps(best_payload, indent=2, allow_nan=False) + "\n",
+            )
 
         # Persist the validation report first, then advance the latest
         # training checkpoint. A crash between these atomic writes replays
