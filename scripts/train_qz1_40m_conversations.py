@@ -347,16 +347,15 @@ def main() -> int:
     else:
         device = torch.device("cpu")
 
+    # manifest.json and SHA256SUMS are immutable build-time provenance.
+    # Mutable training progress and checkpoint digests live separately.
     package_manifest = json.loads(
         (package / "manifest.json").read_text(encoding="utf-8")
     )
     if (
         not isinstance(package_manifest, dict)
         or package_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
-        or package_manifest.get("package_status") not in (
-            "initialized_not_trained", "training_in_progress",
-            "stage1_language_training_complete"
-        )
+        or package_manifest.get("package_status") != "initialized_not_trained"
         or package_manifest.get("components", {}).get("environment", {}).get("included") is not False
     ):
         raise ValueError("package manifest is not a valid environment-free QZ1 40M model")
@@ -404,6 +403,22 @@ def main() -> int:
         device=device,
     )
 
+    training_status_path = package / "training_status.json"
+    if training_status_path.is_file() and not args.overwrite_checkpoint:
+        training_status = json.loads(
+            training_status_path.read_text(encoding="utf-8")
+        )
+        if (
+            not isinstance(training_status, dict)
+            or training_status.get("format") != "qz1-training-status-v1"
+        ):
+            raise ValueError("unsupported training_status.json")
+    else:
+        training_status = {
+            "format": "qz1-training-status-v1",
+            "status": "not_started",
+        }
+
     checkpoint_dir = package / "checkpoints"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = checkpoint_dir / "latest_checkpoint.pt"
@@ -420,6 +435,7 @@ def main() -> int:
             best_checkpoint_path,
             best_loss_path,
             validation_log_path,
+            training_status_path,
         ):
             if stale.is_file():
                 stale.unlink()
@@ -432,17 +448,21 @@ def main() -> int:
             best_validation_loss = float(best_payload["loss"])
 
     if args.max_steps is None or trainer.step_count < args.max_steps:
-        package_manifest["package_status"] = "training_in_progress"
-        package_manifest["stage1_training"] = {
-            "status": "in_progress",
+        training_status.update({
+            "format": "qz1-training-status-v1",
+            "status": "training_in_progress",
             "train_sha256": train_fingerprint,
             "validation_sha256": validation_fingerprint,
             "dataset_fingerprint": dataset_fingerprint,
+            "split_counts": split_counts,
             "shuffle_seed": args.seed,
             "shuffle_buffer_size": args.shuffle_buffer_size,
             "started_step": trainer.step_count,
-        }
-        write_package_manifest(package / "manifest.json", package_manifest)
+            "global_step": trainer.step_count,
+            "data_cursor": cursor,
+            "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
+        })
+        write_package_manifest(training_status_path, training_status)
 
     print(json.dumps({
         "status": "training_started",
