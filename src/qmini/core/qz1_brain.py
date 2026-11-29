@@ -34,9 +34,12 @@ _MEMORY_FORMAT = "qmini-brain-memory-v1"
 def _mask_rows(value: Optional[Tensor], reset: Tensor) -> Optional[Tensor]:
     if value is None:
         return None
-    keep = (~reset).to(dtype=value.dtype)
-    keep = keep.reshape((keep.shape[0],) + (1,) * (value.ndim - 1))
-    return value * keep
+    keep = (~reset).reshape(
+        (reset.shape[0],) + (1,) * (value.ndim - 1)
+    )
+    # torch.where performs a true hard reset. Multiplication by zero would
+    # preserve NaN/Inf contamination because NaN * 0 is still NaN.
+    return torch.where(keep, value, torch.zeros_like(value))
 
 
 def _mask_neuromod(

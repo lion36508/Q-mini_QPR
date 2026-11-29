@@ -153,6 +153,76 @@ class TestQZ1BrainStandalone(unittest.TestCase):
             rtol=0.0,
         ))
 
+
+    def test_episode_reset_hard_clears_contaminated_memory(self) -> None:
+        from qz1.neuromodulation import NeuromodulatorState
+
+        config = make_config(enable_multi_pole=True, enable_topological=True)
+        brain = QZ1CognitiveBrain(config).eval()
+        first_packet = make_packet(
+            torch.randn(2, 2, config.d_obs),
+            torch.randn(2, 2, config.d_act),
+            torch.randn(2, 2, config.d_vit),
+        )
+        with torch.no_grad():
+            first = brain(first_packet)
+
+        contaminated = dict(first.memory_state)
+        contaminated["layer_states"] = tuple(
+            torch.full_like(value, float("nan"))
+            for value in contaminated["layer_states"]
+        )
+        contaminated["power_law_states"] = tuple(
+            torch.full_like(value, float("nan"))
+            for value in contaminated["power_law_states"]
+        )
+        contaminated["neuromod_states"] = tuple(
+            NeuromodulatorState(
+                fast_error=torch.full_like(value.fast_error, float("nan")),
+                slow_error=torch.full_like(value.slow_error, float("nan")),
+                error_variance=torch.full_like(value.error_variance, float("nan")),
+            )
+            for value in contaminated["neuromod_states"]
+        )
+        contaminated["previous_uncertainty"] = torch.full_like(
+            contaminated["previous_uncertainty"], float("nan")
+        )
+        contaminated["last_pred_next_obs"] = torch.full_like(
+            contaminated["last_pred_next_obs"], float("nan")
+        )
+        contaminated["phase_state"] = torch.full_like(
+            contaminated["phase_state"], float("nan")
+        )
+
+        reset = torch.ones(2, 1, dtype=torch.bool)
+        reset_packet = make_packet(
+            torch.randn(2, 1, config.d_obs),
+            torch.randn(2, 1, config.d_act),
+            torch.randn(2, 1, config.d_vit),
+            reset,
+        )
+        with torch.no_grad():
+            output = brain(reset_packet, memory_state=contaminated)
+
+        for value in (
+            output.pred_next_obs,
+            output.pred_next_vit,
+            output.action_logits,
+            output.exec_policy,
+            output.uncertainty,
+        ):
+            self.assertTrue(torch.isfinite(value).all())
+        memory = output.memory_state
+        for value in memory["layer_states"] + memory["power_law_states"]:
+            self.assertTrue(torch.isfinite(value).all())
+        for value in memory["neuromod_states"]:
+            self.assertTrue(torch.isfinite(value.fast_error).all())
+            self.assertTrue(torch.isfinite(value.slow_error).all())
+            self.assertTrue(torch.isfinite(value.error_variance).all())
+        self.assertTrue(torch.isfinite(memory["previous_uncertainty"]).all())
+        self.assertTrue(torch.isfinite(memory["last_pred_next_obs"]).all())
+        self.assertTrue(torch.isfinite(memory["phase_state"]).all())
+
     def test_numerical_and_grad_health(self) -> None:
         brain = QZ1CognitiveBrain(make_config())
         zero_packet = SensoryPacket(
