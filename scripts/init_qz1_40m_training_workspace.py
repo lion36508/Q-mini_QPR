@@ -30,6 +30,8 @@ def initialize_workspace(
     if requested.is_symlink():
         raise ValueError("training workspace target cannot be a symlink")
     target = requested.resolve()
+    if target.exists() and not target.is_dir():
+        raise NotADirectoryError(target)
     if target.exists() and not overwrite:
         raise FileExistsError(
             f"{target} already exists; pass --overwrite to replace it"
