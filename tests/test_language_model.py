@@ -103,6 +103,27 @@ class QMiniLDLForCausalLMTests(unittest.TestCase):
         for chunk_state, full_state in zip(second.states, full.states):
             self.assertTrue(torch.allclose(chunk_state, full_state, atol=1e-6, rtol=1e-6))
 
+    def test_padding_mask_preserves_logits_and_recurrent_states(self):
+        torch.manual_seed(96)
+        model = QMiniLDLForCausalLM(
+            vocab_size=41, model_dim=16, num_layers=2, num_heads=2,
+            key_dim=4, value_dim=5, dropout=0.0, power_law_poles=3,
+        ).eval()
+        tokens = torch.randint(0, 41, (2, 6))
+        mask = torch.tensor([[True, True, True, False, False, False],
+                             [True, True, True, True, True, True]])
+        padded = model(tokens, attention_mask=mask, return_states=True)
+        for row, length in ((0, 3), (1, 6)):
+            alone = model(tokens[row:row + 1, :length], return_states=True)
+            torch.testing.assert_close(padded.logits[row:row + 1, :length], alone.logits,
+                                       atol=3e-6, rtol=3e-6)
+            for actual, expected in zip(padded.states, alone.states):
+                torch.testing.assert_close(actual[row:row + 1], expected,
+                                           atol=3e-6, rtol=3e-6)
+            for actual, expected in zip(padded.power_law_states, alone.power_law_states):
+                torch.testing.assert_close(actual[row:row + 1], expected,
+                                           atol=3e-6, rtol=3e-6)
+
     def test_validates_ids_labels_and_initial_state_count(self):
         model = self.make_model()
         with self.assertRaises(ValueError):
