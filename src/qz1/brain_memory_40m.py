@@ -196,6 +196,7 @@ class QZ1BrainMemory40M(QMiniLDLV4):
         labels=None,
         attention_mask=None,
         validate_input_ids: bool = True,
+        validate_attention_mask: bool = True,
     ) -> "QZ1BrainMemoryRun":
         """Run the Brain while explicitly carrying its versioned memory state."""
         batch_size = int(input_ids.shape[0]) if getattr(input_ids, "ndim", 0) == 2 else 0
@@ -205,6 +206,8 @@ class QZ1BrainMemory40M(QMiniLDLV4):
         )
         if not isinstance(validate_input_ids, bool):
             raise TypeError("validate_input_ids must be boolean")
+        if not isinstance(validate_attention_mask, bool):
+            raise TypeError("validate_attention_mask must be boolean")
         if not isinstance(state, QZ1BrainMemoryState):
             raise TypeError("memory_state must be a QZ1BrainMemoryState")
         if state.format != self.MEMORY_STATE_FORMAT:
@@ -238,6 +241,7 @@ class QZ1BrainMemory40M(QMiniLDLV4):
             return_states=True,
             attention_mask=attention_mask,
             validate_input_ids=validate_input_ids,
+            validate_attention_mask=validate_attention_mask,
         )
         if output.states is None:
             raise RuntimeError("the QZ1 core did not return recurrent memory states")
