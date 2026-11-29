@@ -128,6 +128,37 @@ See [the QZ1-CGCM model and mathematical contract](docs/QZ1_CGCM.md).
 CGCM remains an experimental, untrained research architecture; the README's
 existing corpus, tokenizer and held-out evaluation requirements still apply.
 
+## Phase 2 language training (separate adapter)
+
+An opt-in `qmini.bridge.LanguageBridgeTrainer` trains next-token prediction
+over the standalone Brain's returned latent state. It carries recurrent state
+across chronological chunks, detaches that state at each TBPTT boundary, masks
+conversation resets, and includes next-token targets across chunk boundaries.
+The first version deliberately rejects padded batches; length-bucket examples
+rather than allowing padding to contaminate recurrent memory.
+
+This is only Stage 1 of the proposed four-stage curriculum. It freezes the
+motor, executive, ACC and ALU-controller heads and requires neuromodulation,
+multi-pole, topological and contact switches to be off. Supervised ALU traces,
+verified rejection sampling, and end-to-end sleep scheduling remain separate
+follow-on work. See
+[the four-stage QZ1 training plan](docs/FOUR_STAGE_TRAINING_PLAN.md).
+
+## Phase 1 standalone non-verbal Brain
+
+The separate `qmini` package provides a numeric Sensory/Motor socket and
+`QZ1CognitiveBrain` without importing an environment, simulator, tokenizer,
+or language-model head. Its predictive objective aligns each timestep with
+the next observation and next vitals, masks episode boundaries and padding,
+and can be optimized from sensory-only sequences with
+`qmini.training.BrainPredictiveTrainer`.
+
+This is an untrained research component: predictive training does not by
+itself teach useful motor actions or ALU decisions. The optional
+`LanguageBridge` remains separate and disabled for Phase 1. See the
+[Phase 1 standalone Brain contract](docs/PHASE1_STANDALONE_BRAIN.md) for
+interfaces, reset/state semantics, training limits, and required evidence.
+
 ## Tokenizer and training traces
 
 `QMiniLDLTokenizer` trains a byte-level BPE from a local iterator. It loads no pretrained vocabulary or remote model. The actual trained vocabulary size must be passed to `QMiniLDLV4Config` (including `QMiniLDLV4Config.nano_10m(vocab_size=...)`). ByteLevel maps input into a fixed 256-byte alphabet and can represent multilingual UTF-8 text without a Unicode-sized initial alphabet. See the [Hugging Face Tokenizers component documentation](https://huggingface.co/docs/tokenizers/main/en/components).
