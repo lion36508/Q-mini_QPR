@@ -497,8 +497,9 @@ class QZ1UnifiedManifoldLM(nn.Module):
         phase_energy = 0.5 * (
             sheaf_output.edge_residuals.square().sum(dim=-1) * phase_gates
         ).sum(dim=-1)
+        node_weights = binding.phase_weights.mean(dim=-1)
         manifold = (
-            diffusion.states * binding.phase_weights.unsqueeze(-1)
+            diffusion.states * node_weights.unsqueeze(-1)
         ).sum(dim=1).reshape(batch, time, width)
         return manifold, binding, phase_energy.reshape(batch, time), diffusion.energy_history, phase_gates
 
