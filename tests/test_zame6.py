@@ -9,7 +9,12 @@ except ModuleNotFoundError as exc:
     torch = None
 
 if torch is not None:
-    from qz1.memory import HopfieldCache, HopfieldCacheState
+    from qz1.memory import (
+        BoundedNgramCopyCache,
+        HopfieldCache,
+        HopfieldCacheState,
+        NgramCacheState,
+    )
 
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
@@ -177,6 +182,131 @@ class HopfieldCacheTests(unittest.TestCase):
         self.assertEqual(half.keys.dtype, torch.float16)
         self.assertEqual(half.last_access_step.dtype, torch.long)
         self.assertTrue(torch.equal(half.valid, state.valid))
+
+
+@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
+class BoundedNgramCopyCacheTests(unittest.TestCase):
+    def make_cache(self, **kwargs):
+        options = {"capacity": 16, "order": 3, "vocab_size": 128}
+        options.update(kwargs)
+        return BoundedNgramCopyCache(**options)
+
+    def test_exact_context_returns_observed_next_token(self):
+        cache = self.make_cache()
+        state = cache.init_state(1, "cpu")
+        state, diagnostics = cache.observe(
+            torch.tensor([[11, 22, 33, 44]], dtype=torch.long),
+            state,
+            start_step=0,
+        )
+        self.assertEqual(diagnostics["written"].tolist(), [4])
+        prediction, found, _, details = cache.read(
+            state, context=torch.tensor([[22, 33]], dtype=torch.long), step=4
+        )
+        self.assertEqual(prediction.tolist(), [44])
+        self.assertTrue(bool(found[0]))
+        self.assertGreaterEqual(int(details["matched_slot"][0]), 0)
+
+    def test_duplicate_context_is_overwritten_with_latest_continuation(self):
+        cache = self.make_cache(capacity=8)
+        state = cache.init_state(1, "cpu")
+        state, _ = cache.observe(torch.tensor([[1, 2, 3]]), state, start_step=0)
+        state = cache.reset_stream(state, clear_cache=False)
+        state, diagnostics = cache.observe(
+            torch.tensor([[1, 2, 9]]), state, start_step=3
+        )
+        self.assertEqual(diagnostics["overwritten"].tolist(), [3])
+        prediction, found, _, _ = cache.read(
+            state, context=torch.tensor([[1, 2]]), step=6
+        )
+        self.assertEqual(prediction.tolist(), [9])
+        self.assertTrue(bool(found[0]))
+
+    def test_full_cache_evicts_oldest_context_and_keeps_recent_entries(self):
+        cache = self.make_cache(capacity=2, order=2)
+        state = cache.init_state(1, "cpu")
+        state, diagnostics = cache.observe(
+            torch.tensor([[10, 20, 30]]), state, start_step=0
+        )
+        self.assertEqual(diagnostics["evicted"].tolist(), [1])
+        old_prediction, old_found, _, _ = cache.read(
+            state, context=torch.tensor([[10]]), step=3
+        )
+        recent_prediction, recent_found, _, _ = cache.read(
+            state, context=torch.tensor([[20]]), step=3
+        )
+        self.assertEqual(old_prediction.tolist(), [-1])
+        self.assertFalse(bool(old_found[0]))
+        self.assertEqual(recent_prediction.tolist(), [30])
+        self.assertTrue(bool(recent_found[0]))
+
+    def test_padding_does_not_advance_ngram_history_or_write_entries(self):
+        cache = self.make_cache(order=3)
+        state = cache.init_state(2, "cpu")
+        tokens = torch.tensor([[10, 20, 0, 0], [1, 2, 3, 4]], dtype=torch.long)
+        mask = torch.tensor([
+            [True, True, False, False],
+            [True, True, True, True],
+        ])
+        state, diagnostics = cache.observe(
+            tokens, state, start_step=0, attention_mask=mask
+        )
+        self.assertEqual(diagnostics["written"].tolist(), [2, 4])
+        self.assertEqual(state.history.tolist(), [[10, 20], [3, 4]])
+        self.assertEqual(state.history_length.tolist(), [2, 2])
+
+    def test_batch_streams_are_isolated_for_identical_contexts(self):
+        cache = self.make_cache()
+        state = cache.init_state(2, "cpu")
+        state, _ = cache.observe(
+            torch.tensor([[1, 2, 3], [1, 2, 4]], dtype=torch.long),
+            state,
+            start_step=0,
+        )
+        prediction, found, _, _ = cache.read(
+            state, context=torch.tensor([[1, 2], [1, 2]], dtype=torch.long)
+        )
+        self.assertEqual(prediction.tolist(), [3, 4])
+        self.assertTrue(bool(found.all()))
+
+    def test_document_reset_clears_history_and_cache_by_default(self):
+        cache = self.make_cache()
+        state = cache.init_state(1, "cpu")
+        state, _ = cache.observe(torch.tensor([[1, 2, 3]]), state, start_step=0)
+        state = cache.reset_stream(state)
+        prediction, found, _, _ = cache.read(
+            state, context=torch.tensor([[1, 2]], dtype=torch.long)
+        )
+        self.assertEqual(prediction.tolist(), [-1])
+        self.assertFalse(bool(found[0]))
+        self.assertEqual(state.history.tolist(), [[-1, -1]])
+        self.assertFalse(bool(state.valid.any()))
+
+    def test_fixed_state_bytes_do_not_depend_on_sequence_length(self):
+        cache = self.make_cache(capacity=32, order=5)
+        state = cache.init_state(3, "cpu")
+        before = cache.state_size_bytes(state)
+        for chunk in range(5):
+            tokens = torch.randint(0, 128, (3, 40), dtype=torch.long)
+            state, _ = cache.observe(tokens, state, start_step=chunk * 40)
+        self.assertEqual(cache.state_size_bytes(state), before)
+        self.assertEqual(tuple(state.contexts.shape), (3, 32, 4))
+
+    def test_invalid_tokens_contexts_masks_and_backwards_steps_rejected(self):
+        cache = self.make_cache(vocab_size=16)
+        state = cache.init_state(1, "cpu")
+        with self.assertRaises(ValueError):
+            cache.observe(torch.tensor([[1, 16]]), state, start_step=0)
+        with self.assertRaises(ValueError):
+            cache.observe(
+                torch.tensor([[1, 2, 3]]), state, start_step=0,
+                attention_mask=torch.tensor([[True, False, True]]),
+            )
+        state, _ = cache.observe(torch.tensor([[1, 2, 3]]), state, start_step=5)
+        with self.assertRaisesRegex(ValueError, "cannot move backwards"):
+            cache.observe(torch.tensor([[4]]), state, start_step=4)
+        with self.assertRaises(ValueError):
+            cache.read(state, context=torch.tensor([[1, -1]], dtype=torch.long))
 
 
 if __name__ == "__main__":
