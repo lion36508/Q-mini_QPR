@@ -27,16 +27,27 @@ class ConversationTrainerConfig:
     learning_rate: float = 3.0e-4
     weight_decay: float = 1.0e-2
     max_grad_norm: float = 1.0
+    warmup_steps: int = 100
+    total_steps: int = 10_000
+    min_learning_rate_ratio: float = 0.1
 
     def __post_init__(self) -> None:
-        if isinstance(self.chunk_size, bool) or not isinstance(self.chunk_size, int):
-            raise TypeError("chunk_size must be an integer")
-        if self.chunk_size <= 0:
-            raise ValueError("chunk_size must be positive")
+        for value, name in (
+            (self.chunk_size, "chunk_size"),
+            (self.warmup_steps, "warmup_steps"),
+            (self.total_steps, "total_steps"),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+        if self.chunk_size <= 0 or self.total_steps <= 0 or self.warmup_steps < 0:
+            raise ValueError("chunk_size/total_steps must be positive and warmup_steps non-negative")
+        if self.warmup_steps >= self.total_steps and self.total_steps > 1:
+            raise ValueError("warmup_steps must be smaller than total_steps")
         for value, name in (
             (self.learning_rate, "learning_rate"),
             (self.weight_decay, "weight_decay"),
             (self.max_grad_norm, "max_grad_norm"),
+            (self.min_learning_rate_ratio, "min_learning_rate_ratio"),
         ):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"{name} must be numeric")
@@ -44,12 +55,15 @@ class ConversationTrainerConfig:
                 raise ValueError(f"{name} must be finite")
         if self.learning_rate <= 0.0 or self.weight_decay < 0.0 or self.max_grad_norm <= 0.0:
             raise ValueError("learning rate/gradient norm must be positive and weight decay non-negative")
+        if not 0.0 <= self.min_learning_rate_ratio <= 1.0:
+            raise ValueError("min_learning_rate_ratio must be in [0, 1]")
 
 
 @dataclass(frozen=True)
 class ConversationTrainStep:
     loss: float
     gradient_norm: float
+    learning_rate: float
     supervised_tokens: int
     chunks: int
     step: int
@@ -263,6 +277,26 @@ class QZ1ConversationTrainer:
             self.dataset_fingerprint,
         )
 
+    def learning_rate_for_step(self, step: int) -> float:
+        """Warm up linearly, then cosine-decay to the configured LR floor."""
+        if isinstance(step, bool) or not isinstance(step, int) or step <= 0:
+            raise ValueError("step must be a positive integer")
+        total = self.config.total_steps
+        warmup = self.config.warmup_steps
+        base = float(self.config.learning_rate)
+        floor = float(self.config.min_learning_rate_ratio)
+        if total <= 1:
+            return base
+        if warmup > 0 and step <= warmup:
+            return base * float(step) / float(warmup)
+        decay_steps = max(1, total - warmup)
+        progress = min(
+            1.0,
+            max(0.0, float(step - warmup) / float(decay_steps)),
+        )
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return base * (floor + (1.0 - floor) * cosine)
+
     def train_batch(
         self,
         batch: dict[str, Tensor],
@@ -388,6 +422,11 @@ class QZ1ConversationTrainer:
                 max_norm=float(self.config.max_grad_norm),
                 error_if_nonfinite=True,
             )
+            # The schedule is derived from the optimizer step, so the
+            # same config + checkpoint step resumes at the same learning rate.
+            learning_rate = self.learning_rate_for_step(self.step_count + 1)
+            for group in self.optimizer.param_groups:
+                group["lr"] = learning_rate
             # Native TorchTPU and CPU/CUDA use regular PyTorch optimizer semantics.
             self.optimizer.step()
         except Exception:
@@ -398,6 +437,7 @@ class QZ1ConversationTrainer:
         return ConversationTrainStep(
             loss=float((accumulated_loss / float(total_targets)).cpu().item()),
             gradient_norm=float(gradient_norm.detach().float().cpu().item()),
+            learning_rate=learning_rate,
             supervised_tokens=total_targets,
             chunks=chunk_count,
             step=self.step_count,
