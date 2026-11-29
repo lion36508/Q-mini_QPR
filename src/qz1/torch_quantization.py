@@ -257,11 +257,11 @@ class GroupLiquidLinear(nn.Module):
         alpha_tensor = _validate_alpha(alpha, device=self.weight.device)
         with torch.no_grad():
             codes, scales, _, _, _ = self._quantized_components()
-            padded = F.pad(
-                self.weight.detach().float(),
-                (0, self.padded_features - self.in_features),
-            ).reshape(self.out_features, self.num_groups, self.group_size)
             quantized = _codebook_tensor(device=self.weight.device)[codes] * scales.unsqueeze(-1)
+        padded = F.pad(
+            self.weight.float(),
+            (0, self.padded_features - self.in_features),
+        ).reshape(self.out_features, self.num_groups, self.group_size)
         clipped = torch.maximum(
             torch.minimum(padded, 1.5 * scales.unsqueeze(-1)),
             -1.5 * scales.unsqueeze(-1),
@@ -362,7 +362,10 @@ def matmul_5sym_addsub(
         torch.where(code_view == 4, grouped_x, 0.0).sum(dim=-1)
         - torch.where(code_view == 0, grouped_x, 0.0).sum(dim=-1)
     )
-    z = torch.ldexp(a_half + a_one_half, -1) + a_one_half
+    shift_minus_two = torch.tensor(-2, device=x.device, dtype=torch.int32)
+    shift_minus_one = torch.tensor(-1, device=x.device, dtype=torch.int32)
+    shift_plus_one = torch.tensor(1, device=x.device, dtype=torch.int32)
+    z = torch.ldexp(a_half + a_one_half, shift_minus_one) + a_one_half
 
     mantissa_codes = (scale_6bit & 0x03).reshape(
         *([1] * len(batch_shape)), out_features, groups
@@ -370,9 +373,6 @@ def matmul_5sym_addsub(
     exponents = ((scale_6bit >> 2) - 12).to(dtype=torch.int32).reshape(
         *([1] * len(batch_shape)), out_features, groups
     )
-    shift_minus_two = torch.tensor(-2, device=x.device, dtype=torch.int32)
-    shift_minus_one = torch.tensor(-1, device=x.device, dtype=torch.int32)
-    shift_plus_one = torch.tensor(1, device=x.device, dtype=torch.int32)
     m0 = z
     m1 = z + torch.ldexp(z, shift_minus_two)
     m2 = z + torch.ldexp(z, shift_minus_one)
