@@ -224,7 +224,7 @@ class QZ1ConversationTrainer:
 
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
-        recurrent_states = self.model.initial_memory_state()
+        memory_state = self.model.initial_memory_state(batch_size=input_ids.shape[0])
         accumulated_loss = torch.zeros((), device=self.device, dtype=torch.float32)
         chunk_count = 0
         try:
@@ -234,14 +234,12 @@ class QZ1ConversationTrainer:
                 chunk_ids = input_ids[:, start:end]
                 chunk_mask = attention_mask[:, start:end]
                 chunk_labels = labels[:, start:end]
-                output = self.model(
+                run = self.model.forward_with_memory_state(
                     chunk_ids,
-                    initial_states=recurrent_states,
-                    return_states=True,
+                    memory_state,
                     attention_mask=chunk_mask,
                 )
-                if output.states is None or len(output.states) != self.model.config.num_layers:
-                    raise RuntimeError('Brain did not return one memory state per layer')
+                output = run.output
                 logits = output.logits
                 # Combine within-chunk and boundary targets before backward;
                 # the recurrent graph must only be traversed once per chunk.
@@ -283,8 +281,9 @@ class QZ1ConversationTrainer:
 
                 # Fixed batch shapes are kept across chunks. Fully padded rows
                 # are accepted by the Brain and their recurrent states are
-                # frozen by the per-token attention mask.
-                recurrent_states = tuple(state.detach() for state in output.states)
+                # frozen by the per-token attention mask. The state schema is
+                # versioned and detached at each TBPTT boundary.
+                memory_state = run.memory_state.detach()
                 chunk_count += 1
             gradients = [
                 parameter.grad
