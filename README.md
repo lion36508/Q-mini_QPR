@@ -6,7 +6,7 @@
 
 Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies a five-symbol, base-5 packed Add/Sub weight representation alongside gated delta-rule fast memory and adaptive recurrent depth. The long-term objective is a reproducible, CPU-first general-purpose AI model/runtime—not an unsupported claim of beating frontier models.
 
-> **Important:** This repository contains installable mathematical reference kernels and an experimental differentiable PyTorch model block. It is not a complete AI model: trained weights, a tokenizer, an end-to-end trainer, a checkpoint/resume manager, a generation runtime, and verified benchmark results are not yet present. The historical .qma archive format remains unverified. The new base-5 reference codec must not be treated as a legacy archive decoder.
+> **Important:** This repository contains an installable reference package and an experimental, trainable attention-free causal-model graph. It is not a trained foundation model: pretrained weights, a tokenizer, a full training/checkpoint pipeline, a production generation runtime, and verified quality benchmarks are not yet present. The historical .qma archive format remains unverified. The new base-5 reference codec must not be treated as a legacy archive decoder.
 
 ## Current scope
 
@@ -26,7 +26,7 @@ Current implementation milestones:
 - strict base-5 reference packer/unpacker;
 - sequential 2D gated delta-memory reference kernel;
 - dense Cayley rotation and Cayley-Delta correctness references;
-- optional PyTorch `BlockCayleyDeltaMemory` and attention-free `QMiniLDLBlock`;
+- optional PyTorch `BlockCayleyDeltaMemory`, `QMiniLDLBlock`, and `QMiniLDLForCausalLM`;
 - unit tests, PyTorch gradient/causality tests, and CPU CI.
 
 Install and test from the repository root:
@@ -66,7 +66,25 @@ hidden = torch.randn(2, 16, 128)
 next_hidden, fast_state = block(hidden, return_state=True)
 ~~~
 
-See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](docs/TORCH_MODEL_LAYER.md), and [implementation status](docs/IMPLEMENTATION_STATUS.md). The new reference mapping is not verified against the old QMA file.
+Causal model usage:
+
+~~~python
+import torch
+from qz1.language_model import QMiniLDLForCausalLM
+
+model = QMiniLDLForCausalLM(
+    vocab_size=264, model_dim=128, num_layers=2,
+    num_heads=4, key_dim=32, value_dim=32,
+)
+input_ids = torch.randint(0, 264, (2, 32))
+result = model(input_ids, labels=input_ids, return_states=True)
+result.loss.backward()
+~~~
+
+The model shifts labels internally by one token. The example uses random IDs
+only to illustrate tensor/API usage; it is not a training dataset.
+
+See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](docs/TORCH_MODEL_LAYER.md), [causal model graph](docs/MODEL_GRAPH.md), and [implementation status](docs/IMPLEMENTATION_STATUS.md). The new reference mapping is not verified against the old QMA file.
 
 ## Repository map
 
@@ -77,6 +95,7 @@ See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](doc
 | .github/workflows/ci.yml | Python test/install matrix |
 | docs/CAYLEY_DELTA.md | Dense Cayley-Delta equations, invariants, limits, and test protocol |
 | docs/TORCH_MODEL_LAYER.md | Trainable block-Cayley memory and attention-free model block |
+| docs/MODEL_GRAPH.md | Token IDs to logits causal-model graph and training contract |
 | docs/IMPLEMENTATION_STATUS.md | What is implemented and what remains blocked |
 | docs/FORENSIC_AUDIT.md | Evidence status, supplied archive claims, unresolved defects |
 | docs/ARCHITECTURE.md | Mathematical specification for proposed Q-Mini-LDL components |
@@ -113,10 +132,11 @@ See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](doc
 | Sequential 2D delta-memory reference | Implemented; framework parity pending |
 | Cayley-Delta dense reference | Implemented; correctness oracle, not production kernel |
 | Differentiable block-Cayley memory | Implemented in v0.3.0; CPU PyTorch tests pass, accelerator profiling pending |
-| Attention-free QMiniLDLBlock | Implemented as an experimental trainable block; not a complete model |
+| Attention-free QMiniLDLBlock | Implemented as an experimental trainable block |
+| QMiniLDLForCausalLM | Implemented as a configurable causal forward graph with shifted next-token loss; no tokenizer or trained checkpoint |
 | Automated Python tests and CI | Added; see latest workflow run |
 | Historical QMA decoder and source recovery | Blocked on verified source/artifact format |
-| Tokenizer and general-purpose model graph | Not implemented |
+| Tokenizer and trained general-purpose model | Not implemented; a configurable causal model graph is now available |
 | Training/checkpoint pipeline | Not implemented |
 | CPU/GPU generation runtime | Not implemented |
 | Cross-domain evaluation and benchmarks | Not implemented |
@@ -136,6 +156,7 @@ New contributors should read the [project charter](docs/PROJECT_CHARTER.md), the
 - [Implementation status](docs/IMPLEMENTATION_STATUS.md)
 - [Cayley-Delta contract](docs/CAYLEY_DELTA.md)
 - [PyTorch model layer](docs/TORCH_MODEL_LAYER.md)
+- [Causal model graph](docs/MODEL_GRAPH.md)
 - [Data and license policy](docs/DATA_AND_LICENSE_POLICY.md)
 - [Environment and dependencies](docs/ENVIRONMENT_AND_DEPENDENCIES.md)
 - [Architecture decision log](docs/DECISION_LOG.md)

@@ -14,6 +14,7 @@
 | Cayley-Delta memory | Dense orthogonal key-space reference update | Independent framework parity, gradients, long-sequence tests |
 | Block-Cayley delta memory | Trainable multi-head 2x2 Cayley rotations, content-conditioned alpha/beta gates, sequential state update | CPU PyTorch forward/backward, exact overwrite, orthogonality, gradcheck, causality and long-sequence tests |
 | QMiniLDLBlock | Pre-norm memory block plus position-wise SwiGLU residual path; no self-attention | Forward/backward, state shape and future-token isolation tests |
+| QMiniLDLForCausalLM | Token embedding, stacked QMiniLDLBlocks, final norm and tied output head with shifted CE loss | Logit/loss shapes, target shift, gradient flow, chunk-state continuation, causality and exact parameter count |
 | Package | Installable Python package, Python 3.10+, zero runtime dependencies | Build/install across supported operating systems |
 | Tests | Boundary, exhaustive packing, matrix identity, Cayley invariants and invalid-input tests | Property tests, fuzzing, coverage and sustained numerical stress |
 
@@ -63,8 +64,9 @@ The dense Cayley implementation remains a correctness oracle. The optional PyTor
 ## PyTorch model-layer contract
 
 Install with `python -m pip install '.[torch]'`. The optional package exposes
-`qz1.torch_memory.BlockCayleyDeltaMemory` and
-`qz1.model_block.QMiniLDLBlock`. Both are experimental. The memory module
+`qz1.torch_memory.BlockCayleyDeltaMemory`,
+`qz1.model_block.QMiniLDLBlock`, and
+`qz1.language_model.QMiniLDLForCausalLM`. Both are experimental. The memory module
 uses per-pair 2x2 Cayley rotations, a strict decay cap `alpha_max < 1`, and
 a write gate `beta = 2*sigmoid(logit)`. It accumulates fp16/bf16 inputs in
 fp32. Training autograd retains sequence intermediates; this implementation
@@ -72,7 +74,7 @@ does not claim O(1) backward memory.
 
 ## Explicitly not implemented yet
 
-There is no complete language/general-purpose model graph, tokenizer, verified legacy archive loader, end-to-end training runner, optimizer/scheduler orchestration, checkpoint manager, data pipeline, generation API, optimized CPU/GPU backend, model card, full benchmark harness, or Hugging Face demo in this milestone. The added QMiniLDLBlock is a trainable building block, not a complete model.
+A small configurable attention-free causal-model graph is now implemented, but there are no trained weights, tokenizer, verified legacy archive loader, end-to-end training runner, optimizer/scheduler orchestration, checkpoint manager, data pipeline, generation/sampling API, optimized CPU/GPU backend, model card, full benchmark harness, or Hugging Face demo. It is a trainable architecture prototype, not a trained general-purpose foundation model.
 
 ## Validation command
 
@@ -82,4 +84,4 @@ From the repository root:
     python -m pip install --no-deps .
     python -m unittest discover -s tests -v
 
-The standard GitHub Actions matrix executes these checks on Python 3.10–3.13. A separate CPU PyTorch job installs the optional extra and runs the differentiable model-layer tests.
+The standard GitHub Actions matrix executes core checks on Python 3.10–3.13. A separate CPU PyTorch job installs the optional extra and runs the differentiable model-layer and causal language-model tests.

@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Attention-free Q-Mini-LDL causal language-model backbone."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional, Sequence
+
+import torch
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+from .model_block import QMiniLDLBlock
+
+
+@dataclass(frozen=True)
+class QMiniLDLOutput:
+    """Stable output contract for causal forward and optional training loss."""
+
+    logits: Tensor
+    loss: Optional[Tensor] = None
+    states: Optional[tuple[Tensor, ...]] = None
+
+
+class QMiniLDLForCausalLM(nn.Module):
+    """Small trainable attention-free causal model.
+
+    Input IDs are [batch, time]. Optional labels have the same shape; the
+    forward method internally shifts them so logits[:, t] predict labels[:, t+1].
+    Per-layer fast-memory states are explicit caller-owned inputs/outputs.
+    The module never stores user/session memory internally.
+    """
+
+    def __init__(
+        self,
+        vocab_size: int,
+        model_dim: int,
+        num_layers: int,
+        num_heads: int,
+        key_dim: int,
+        value_dim: int,
+        *,
+        ffn_multiplier: float = 2.0,
+        dropout: float = 0.0,
+        alpha_max: float = 0.999,
+        alpha_init: float = 0.95,
+        omega_max: float = 4.0,
+        tie_embeddings: bool = True,
+        ignore_index: int = -100,
+        debug_checks: bool = False,
+    ) -> None:
+        super().__init__()
+        for value, name in (
+            (vocab_size, "vocab_size"),
+            (model_dim, "model_dim"),
+            (num_layers, "num_layers"),
+            (num_heads, "num_heads"),
+            (key_dim, "key_dim"),
+            (value_dim, "value_dim"),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+            if value <= 0:
+                raise ValueError(f"{name} must be greater than zero")
+        if isinstance(ignore_index, bool) or not isinstance(ignore_index, int):
+            raise TypeError("ignore_index must be an integer")
+
+        self.vocab_size = vocab_size
+        self.model_dim = model_dim
+        self.num_layers = num_layers
+        self.num_heads = num_heads
+        self.key_dim = key_dim
+        self.value_dim = value_dim
+        self.ignore_index = ignore_index
+        self.tie_embeddings = bool(tie_embeddings)
+
+        self.token_embedding = nn.Embedding(vocab_size, model_dim)
+        self.blocks = nn.ModuleList(
+            [
+                QMiniLDLBlock(
+                    model_dim=model_dim,
+                    num_heads=num_heads,
+                    key_dim=key_dim,
+                    value_dim=value_dim,
+                    ffn_multiplier=ffn_multiplier,
+                    dropout=dropout,
+                    alpha_max=alpha_max,
+                    alpha_init=alpha_init,
+                    omega_max=omega_max,
+                    debug_checks=debug_checks,
+                )
+                for _ in range(num_layers)
+            ]
+        )
+        self.final_norm = nn.LayerNorm(model_dim)
+        self.lm_head = nn.Linear(model_dim, vocab_size, bias=False)
+        if self.tie_embeddings:
+            self.lm_head.weight = self.token_embedding.weight
+
+    def parameter_count(self, *, trainable_only: bool = True) -> int:
+        """Return the exact instantiated parameter count."""
+        return sum(
+            parameter.numel()
+            for parameter in self.parameters()
+            if (parameter.requires_grad or not trainable_only)
+        )
+
+    def _validate_ids(self, input_ids: Tensor, *, name: str) -> None:
+        if not isinstance(input_ids, Tensor):
+            raise TypeError(f"{name} must be a torch.Tensor")
+        if input_ids.ndim != 2:
+            raise ValueError(f"{name} must have shape [batch, time]")
+        if input_ids.dtype not in (torch.int32, torch.int64):
+            raise TypeError(f"{name} must use torch.int32 or torch.int64")
+        if input_ids.device != self.token_embedding.weight.device:
+            raise ValueError(f"{name} must be on the same device as model parameters")
+        if input_ids.numel() > 0:
+            minimum = int(input_ids.min().item())
+            maximum = int(input_ids.max().item())
+            if name == "input_ids":
+                if minimum < 0 or maximum >= self.vocab_size:
+                    raise ValueError(
+                        f"input_ids must be in [0, {self.vocab_size - 1}]"
+                    )
+            else:
+                invalid = (
+                    (input_ids != self.ignore_index)
+                    & ((input_ids < 0) | (input_ids >= self.vocab_size))
+                )
+                if bool(invalid.any()):
+                    raise ValueError(
+                        f"labels must be in [0, {self.vocab_size - 1}] "
+                        f"or equal ignore_index={self.ignore_index}"
+                    )
+
+    def forward(
+        self,
+        input_ids: Tensor,
+        labels: Optional[Tensor] = None,
+        *,
+        initial_states: Optional[Sequence[Optional[Tensor]]] = None,
+        return_states: bool = False,
+    ) -> QMiniLDLOutput:
+        self._validate_ids(input_ids, name="input_ids")
+        batch, time = input_ids.shape
+        if batch <= 0:
+            raise ValueError("input_ids batch dimension must be greater than zero")
+
+        if labels is not None:
+            self._validate_ids(labels, name="labels")
+            if tuple(labels.shape) != (batch, time):
+                raise ValueError("labels must have the same [batch, time] shape as input_ids")
+
+        if initial_states is None:
+            layer_states: tuple[Optional[Tensor], ...] = (None,) * self.num_layers
+        else:
+            if not isinstance(initial_states, Sequence) or len(initial_states) != self.num_layers:
+                raise ValueError(f"initial_states must contain {self.num_layers} entries")
+            layer_states = tuple(initial_states)
+
+        hidden = self.token_embedding(input_ids.to(dtype=torch.long))
+        final_states = []
+        for block, initial_state in zip(self.blocks, layer_states):
+            hidden, final_state = block(
+                hidden,
+                initial_state=initial_state,
+                return_state=True,
+            )
+            final_states.append(final_state)
+
+        hidden = self.final_norm(hidden)
+        logits = self.lm_head(hidden)
+
+        loss = None
+        if labels is not None:
+            if time < 2:
+                raise ValueError("at least two time steps are required to compute shifted next-token loss")
+            shifted_logits = logits[:, :-1, :].contiguous()
+            shifted_labels = labels[:, 1:].to(dtype=torch.long).contiguous()
+            valid_count = int((shifted_labels != self.ignore_index).sum().item())
+            if valid_count == 0:
+                loss = shifted_logits.sum() * 0.0
+            else:
+                loss = F.cross_entropy(
+                    shifted_logits.view(-1, self.vocab_size),
+                    shifted_labels.view(-1),
+                    ignore_index=self.ignore_index,
+                )
+
+        return QMiniLDLOutput(
+            logits=logits,
+            loss=loss,
+            states=tuple(final_states) if return_states else None,
+        )

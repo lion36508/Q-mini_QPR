@@ -421,3 +421,32 @@ the pairwise trainable form must be compared experimentally.
 
 See [TORCH_MODEL_LAYER.md](TORCH_MODEL_LAYER.md) for tensor contracts,
 complexity, proof conditions, training-memory caveats, and examples.
+
+
+## 16. Executable attention-free causal model graph
+
+The optional PyTorch module `QMiniLDLForCausalLM` now composes a complete
+small causal forward graph:
+
+1. token embedding;
+2. a configurable stack of `QMiniLDLBlock` recurrent-memory blocks;
+3. final normalization;
+4. a vocabulary projection, tied to the embedding matrix by default.
+
+Input token IDs have shape [batch, time]. Logits have shape
+[batch, time, vocabulary]. There are no positional embeddings in this
+initial graph; sequence order enters through the causal state transition.
+There is no self-attention, cross-attention, or GQA operator.
+
+When labels are provided, the model applies the causal shift internally:
+
+    loss = CE(logits[:, 0:T-1], labels[:, 1:T])
+
+Labels equal to -100 are ignored. An all-ignored shifted target returns a
+finite differentiable zero loss. Each layer's fast memory state is explicit
+caller-owned state; passing the returned states with a later chunk continues
+the same stream. New sessions must start from fresh state.
+
+This provides an executable training forward graph, not a tokenizer,
+dataset, optimizer loop, checkpoint manager, generation sampler, pretrained
+weights, or trained model release. See [MODEL_GRAPH.md](MODEL_GRAPH.md).
