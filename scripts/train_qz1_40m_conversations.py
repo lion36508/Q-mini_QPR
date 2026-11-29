@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Train the QZ1 40M conversational Brain+Memory model from approved JSONL."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+import torch
+
+from qz1.brain_memory_40m import QZ1BrainMemory40M
+from qz1.conversation_data import collate_conversations, iter_conversation_jsonl
+from qz1.conversation_tokenizer import ByteConversationTokenizer
+from qz1.conversation_training import (
+    ConversationTrainerConfig,
+    QZ1ConversationTrainer,
+    load_initial_checkpoint,
+)
+from qz1.v4 import QMiniLDLV4Config
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def resolve_approved_dataset(package: Path, relative_name: str) -> tuple[Path, str]:
+    data_root = (package / "data").resolve()
+    source = (data_root / relative_name).resolve()
+    try:
+        source.relative_to(data_root)
+    except ValueError as exc:
+        raise ValueError("training JSONL must be inside the package data directory") from exc
+    if not source.is_file():
+        raise FileNotFoundError(source)
+
+    digest = sha256_file(source)
+    manifest_path = data_root / "dataset_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("format") != "qz1-dataset-manifest-v1":
+        raise ValueError("unsupported dataset manifest")
+    datasets = manifest.get("datasets")
+    if not isinstance(datasets, list):
+        raise ValueError("dataset manifest must contain a datasets list")
+
+    matches = [
+        entry for entry in datasets
+        if isinstance(entry, dict) and entry.get("file") == relative_name
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            "dataset manifest must contain exactly one entry for this file"
+        )
+    entry = matches[0]
+    for key in ("source", "license", "split", "sha256"):
+        if not isinstance(entry.get(key), str) or not entry[key].strip():
+            raise ValueError(f"dataset manifest entry requires non-empty {key}")
+    if entry["split"] != "train":
+        raise ValueError("training script only accepts a dataset marked split='train'")
+    if entry["sha256"].lower() != digest:
+        raise ValueError("training JSONL SHA-256 does not match dataset manifest")
+    return source, digest
+
+
+def iter_batches(path: Path, tokenizer: ByteConversationTokenizer, batch_size: int):
+    buffer = []
+    for example in iter_conversation_jsonl(path, tokenizer):
+        buffer.append(example)
+        if len(buffer) == batch_size:
+            yield collate_conversations(buffer)
+            buffer = []
+    if buffer:
+        yield collate_conversations(buffer)
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Train the QZ1 40M Brain+Memory conversational model."
+    )
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--train-jsonl", required=True, help="path relative to PACKAGE/data")
+    parser.add_argument("--device", choices=("cpu", "cuda", "tpu"), default="cpu")
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--save-every", type=int, default=25)
+    parser.add_argument("--max-steps", type=int, default=None)
+    parser.add_argument("--chunk-size", type=int, default=128)
+    parser.add_argument("--learning-rate", type=float, default=3.0e-4)
+    parser.add_argument("--overwrite-checkpoint", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = _parse_args()
+    if args.batch_size <= 0 or args.epochs <= 0 or args.save_every <= 0 or args.chunk_size <= 0:
+        raise ValueError("batch-size, epochs, save-every and chunk-size must be positive")
+    if args.max_steps is not None and args.max_steps <= 0:
+        raise ValueError("max-steps must be positive when supplied")
+
+    package = args.package.expanduser().resolve()
+    if not package.is_dir():
+        raise FileNotFoundError(package)
+    if args.device == "tpu":
+        try:
+            import torch_tpu  # noqa: F401 - registers the native TorchTPU device
+        except ImportError as exc:
+            raise RuntimeError(
+                "device=tpu requires the current torch_tpu package in a TPU runtime"
+            ) from exc
+        device = torch.device("tpu")
+        probe = torch.randn(2, 2, device=device)
+        if probe.device.type != "tpu":
+            raise RuntimeError("TorchTPU device probe did not return a TPU tensor")
+    elif args.device == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("device=cuda requested but CUDA is unavailable")
+        device = torch.device("cuda")
+    else:
+        device = torch.device("cpu")
+
+    tokenizer = ByteConversationTokenizer.load(package / "tokenizer.json")
+    dataset_path, dataset_fingerprint = resolve_approved_dataset(
+        package, args.train_jsonl
+    )
+    config_payload = json.loads(
+        (package / "model_config.json").read_text(encoding="utf-8")
+    )
+    if config_payload.get("actual_parameters") != config_payload.get("target_parameters") and not (
+        39_900_000 <= int(config_payload.get("actual_parameters", 0)) <= 40_100_000
+    ):
+        raise ValueError("package parameter count is outside the approved 40M budget")
+    model_config = QMiniLDLV4Config(**config_payload["model_config"])
+    model = QZ1BrainMemory40M(model_config)
+    load_initial_checkpoint(
+        model,
+        package / "initial_checkpoint.pt",
+        tokenizer_fingerprint=tokenizer.fingerprint,
+    )
+    trainer = QZ1ConversationTrainer(
+        model,
+        tokenizer_fingerprint=tokenizer.fingerprint,
+        dataset_fingerprint=dataset_fingerprint,
+        config=ConversationTrainerConfig(
+            chunk_size=args.chunk_size,
+            learning_rate=args.learning_rate,
+        ),
+        device=device,
+    )
+
+    checkpoint_dir = package / "checkpoints"
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = checkpoint_dir / "latest_checkpoint.pt"
+    cursor = {"epoch": 0, "batch_index": 0}
+    if checkpoint_path.is_file() and not args.overwrite_checkpoint:
+        restored = trainer.load_checkpoint(checkpoint_path)
+        if restored is not None:
+            cursor = restored
+
+    print(json.dumps({
+        "status": "training_started",
+        "device": str(device),
+        "parameter_count": model.parameter_count(trainable_only=False),
+        "dataset": str(dataset_path),
+        "dataset_sha256": dataset_fingerprint,
+        "resume_step": trainer.step_count,
+        "resume_cursor": cursor,
+        "chunk_size": args.chunk_size,
+    }, indent=2))
+
+    stop = False
+    for epoch in range(cursor["epoch"], args.epochs):
+        skipped = cursor["batch_index"] if epoch == cursor["epoch"] else 0
+        for batch_index, raw_batch in enumerate(
+            iter_batches(dataset_path, tokenizer, args.batch_size)
+        ):
+            if batch_index < skipped:
+                continue
+            batch = {key: value.to(device) for key, value in raw_batch.items()}
+            metrics = trainer.train_batch(batch)
+            next_cursor = {"epoch": epoch, "batch_index": batch_index + 1}
+            if metrics.step % args.save_every == 0:
+                digest = trainer.save_checkpoint(
+                    checkpoint_path, data_cursor=next_cursor
+                )
+                print(json.dumps({
+                    "step": metrics.step,
+                    "loss": metrics.loss,
+                    "gradient_norm": metrics.gradient_norm,
+                    "supervised_tokens": metrics.supervised_tokens,
+                    "chunks": metrics.chunks,
+                    "checkpoint_sha256": digest,
+                }), flush=True)
+            if args.max_steps is not None and metrics.step >= args.max_steps:
+                trainer.save_checkpoint(checkpoint_path, data_cursor=next_cursor)
+                stop = True
+                break
+        if stop:
+            break
+        cursor = {"epoch": epoch + 1, "batch_index": 0}
+        trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
+
+    final_cursor = cursor if not stop else next_cursor
+    digest = trainer.save_checkpoint(checkpoint_path, data_cursor=final_cursor)
+    print(json.dumps({
+        "status": "training_stopped",
+        "global_step": trainer.step_count,
+        "checkpoint": str(checkpoint_path),
+        "checkpoint_sha256": digest,
+        "data_cursor": final_cursor,
+        "dataset_sha256": dataset_fingerprint,
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
