@@ -46,15 +46,26 @@ def verify_workspace_binding(
 
     workspace = json.loads(workspace_path.read_text(encoding="utf-8"))
     model = json.loads(model_manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(model, dict):
+        raise ValueError("model package manifest must be a JSON object")
+    training_system = model.get("training_system")
+    components = model.get("components")
+    environment = (
+        components.get("environment")
+        if isinstance(components, dict) else None
+    )
     if (
-        not isinstance(model, dict)
-        or model.get("format") != "qz1-model-package-manifest-v1"
+        model.get("format") != "qz1-model-package-manifest-v1"
         or model.get("package_name") != "QZ1-Brain-Memory-40M"
         or model.get("package_status") != "initialized_not_trained"
-        or model.get("training_system", {}).get("included") is not False
-        or model.get("components", {}).get("environment", {}).get("included") is not False
+        or not isinstance(training_system, dict)
+        or training_system.get("included") is not False
+        or not isinstance(environment, dict)
+        or environment.get("included") is not False
+        or model.get("build_device", "cpu") != "cpu"
+        or model.get("initial_weight_dtype", "float32") != "float32"
     ):
-        raise ValueError("model package is not a valid immutable QZ1 40M package")
+        raise ValueError("model package is not a valid immutable CPU FP32 QZ1 40M package")
 
     digest = sha256_file(model_manifest_path)
     if (
