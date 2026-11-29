@@ -175,6 +175,10 @@ def main() -> int:
     }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
     stage4_dir = training_dir / "stage4"
+    if stage4_dir.is_symlink():
+        raise ValueError("Stage-4 output directory cannot be a symlink")
+    if stage4_dir.exists() and not stage4_dir.is_dir():
+        raise NotADirectoryError(stage4_dir)
     stage4_dir.mkdir(parents=True, exist_ok=True)
     state_path = stage4_dir / "sleep_state.pt"
     status_path = stage4_dir / "sleep_status.json"
@@ -207,6 +211,8 @@ def main() -> int:
             if existing.get(key) != value:
                 raise ValueError(f"Stage-4 resume {key} mismatch")
         status = existing
+        if state_path.is_symlink() or weights_path.is_symlink():
+            raise ValueError("Stage-4 checkpoint and weight files cannot be symlinks")
         if state_path.is_file():
             expected_state_digest = status.get("sleep_state_sha256")
             if (
