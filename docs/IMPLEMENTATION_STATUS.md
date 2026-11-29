@@ -90,7 +90,7 @@ The Nano-10M reference configuration has a test-asserted instantiated parameter 
 
 ## Explicitly not implemented yet
 
-A small configurable attention-free causal-model graph is now implemented, but there are no trained weights, production tokenizer, verified legacy archive loader, end-to-end data pipeline, generation/sampling API, optimized CPU/GPU backend, model card, full benchmark harness, or Hugging Face demo. It is a trainable architecture prototype, not a trained general-purpose foundation model.
+A small configurable attention-free causal-model graph is now implemented, but there are no trained weights, production tokenizer, verified legacy archive loader, end-to-end data pipeline, optimized CPU/GPU backend, model card, full benchmark harness, or Hugging Face demo. It is a trainable architecture prototype, not a trained general-purpose foundation model.
 
 ## Validation command
 

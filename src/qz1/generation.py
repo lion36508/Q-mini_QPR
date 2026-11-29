@@ -1,0 +1,270 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Autoregressive inference for Q-Mini-LDL v4 with optional exact ALU dispatch."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Optional, Sequence
+
+import torch
+from torch import Tensor
+
+from .cognitive import CognitiveAction, CognitiveDecision, decode_control_decision
+from .runtime import QMiniLDLV4Runtime
+from .scratchpad import ALUError, ExecutionResult
+from .v4 import QMiniLDLV4
+
+
+@dataclass(frozen=True)
+class GenerationConfig:
+    max_new_tokens: int = 64
+    do_sample: bool = True
+    temperature: float = 1.0
+    top_k: int = 0
+    top_p: float = 1.0
+    eos_token_id: Optional[int] = None
+    pad_token_id: Optional[int] = None
+    min_action_confidence: float = 0.50
+    min_instruction_confidence: float = 0.20
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.max_new_tokens, bool)
+            or not isinstance(self.max_new_tokens, int)
+            or self.max_new_tokens <= 0
+        ):
+            raise ValueError("max_new_tokens must be a positive integer")
+        if not isinstance(self.do_sample, bool):
+            raise TypeError("do_sample must be boolean")
+        for value, name in (
+            (self.temperature, "temperature"),
+            (self.top_p, "top_p"),
+            (self.min_action_confidence, "min_action_confidence"),
+            (self.min_instruction_confidence, "min_instruction_confidence"),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(f"{name} must be finite and numeric")
+        if self.temperature <= 0:
+            raise ValueError("temperature must be positive")
+        if not 0.0 < self.top_p <= 1.0:
+            raise ValueError("top_p must be in (0, 1]")
+        if not 0.0 <= self.min_action_confidence <= 1.0:
+            raise ValueError("min_action_confidence must be in [0, 1]")
+        if not 0.0 <= self.min_instruction_confidence <= 1.0:
+            raise ValueError("min_instruction_confidence must be in [0, 1]")
+        if isinstance(self.top_k, bool) or not isinstance(self.top_k, int) or self.top_k < 0:
+            raise ValueError("top_k must be a non-negative integer")
+        for value, name in (
+            (self.eos_token_id, "eos_token_id"),
+            (self.pad_token_id, "pad_token_id"),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{name} must be a non-negative integer or None")
+
+
+@dataclass(frozen=True)
+class GenerationEvent:
+    step: int
+    decision: Optional[CognitiveDecision]
+    alu_result: Optional[ExecutionResult]
+    error: Optional[str]
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    sequences: Tensor
+    new_tokens: Tensor
+    states: tuple[Tensor, ...]
+    finished: Tensor
+    events: tuple[GenerationEvent, ...]
+
+
+def _sample_next_token(logits: Tensor, config: GenerationConfig) -> Tensor:
+    if logits.ndim != 2:
+        raise ValueError("generation logits must have shape [batch, vocab]")
+    scores = logits.float()
+    if not bool(torch.isfinite(scores).all()):
+        raise FloatingPointError("generation logits contain NaN or Inf")
+    if not config.do_sample:
+        return scores.argmax(dim=-1, keepdim=True)
+
+    scores = scores / float(config.temperature)
+    vocab_size = scores.shape[-1]
+    if config.top_k > 0 and config.top_k < vocab_size:
+        top_values = torch.topk(scores, k=config.top_k, dim=-1).values
+        threshold = top_values[:, -1].unsqueeze(-1)
+        scores = scores.masked_fill(scores < threshold, float("-inf"))
+
+    if config.top_p < 1.0:
+        sorted_scores, sorted_indices = torch.sort(scores, descending=True, dim=-1)
+        sorted_probabilities = torch.softmax(sorted_scores, dim=-1)
+        cumulative = torch.cumsum(sorted_probabilities, dim=-1)
+        remove = cumulative > float(config.top_p)
+        # Keep the first token that crosses the nucleus threshold.
+        remove[:, 1:] = remove[:, :-1].clone()
+        remove[:, 0] = False
+        remove_original = torch.zeros_like(remove).scatter(
+            dim=-1, index=sorted_indices, src=remove
+        )
+        scores = scores.masked_fill(remove_original, float("-inf"))
+
+    probabilities = torch.softmax(scores, dim=-1)
+    if (
+        not bool(torch.isfinite(probabilities).all())
+        or bool((probabilities.sum(dim=-1) <= 0).any())
+    ):
+        raise FloatingPointError("sampling distribution is invalid")
+    return torch.multinomial(probabilities, num_samples=1)
+
+
+def _freeze_finished_states(
+    previous: tuple[Tensor, ...],
+    updated: tuple[Tensor, ...],
+    already_finished: Tensor,
+) -> tuple[Tensor, ...]:
+    if len(previous) != len(updated):
+        raise ValueError("recurrent state count changed during generation")
+    mask_shape = (already_finished.shape[0], 1, 1, 1)
+    mask = already_finished.view(mask_shape)
+    return tuple(
+        torch.where(mask, old_state, new_state)
+        for old_state, new_state in zip(previous, updated)
+    )
+
+
+class QMiniLDLV4Generator:
+    """Runs cached recurrent inference; no transformer KV cache is used."""
+
+    def __init__(
+        self,
+        model: QMiniLDLV4,
+        *,
+        runtime: Optional[QMiniLDLV4Runtime] = None,
+    ) -> None:
+        if not isinstance(model, QMiniLDLV4):
+            raise TypeError("model must be a QMiniLDLV4 instance")
+        if runtime is not None and not isinstance(runtime, QMiniLDLV4Runtime):
+            raise TypeError("runtime must be a QMiniLDLV4Runtime or None")
+        self.model = model
+        self.runtime = runtime
+
+    @torch.no_grad()
+    def generate(
+        self,
+        input_ids: Tensor,
+        config: GenerationConfig = GenerationConfig(),
+        *,
+        initial_states: Optional[Sequence[Optional[Tensor]]] = None,
+    ) -> GenerationResult:
+        if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
+            raise ValueError("input_ids must have shape [batch, time]")
+        if input_ids.shape[0] <= 0 or input_ids.shape[1] <= 0:
+            raise ValueError("input_ids must have non-empty batch and prompt dimensions")
+        if input_ids.dtype not in (torch.int32, torch.int64):
+            raise TypeError("input_ids must use an integer dtype")
+        if self.runtime is not None and input_ids.shape[0] != 1:
+            raise ValueError("a single scratchpad runtime currently supports batch_size=1")
+
+        device = next(self.model.parameters()).device
+        input_ids = input_ids.to(device=device, dtype=torch.long)
+        vocab_size = self.model.config.vocab_size
+        for token, name in (
+            (config.eos_token_id, "eos_token_id"),
+            (config.pad_token_id, "pad_token_id"),
+        ):
+            if token is not None and token >= vocab_size:
+                raise ValueError(f"{name} must be smaller than vocab_size={vocab_size}")
+
+        was_training = self.model.training
+        self.model.eval()
+        try:
+            output = self.model(
+                input_ids,
+                initial_states=initial_states,
+                return_states=True,
+            )
+            if output.states is None:
+                raise RuntimeError("model did not return recurrent states")
+            states = output.states
+            finished = torch.zeros(input_ids.shape[0], device=device, dtype=torch.bool)
+            generated: list[Tensor] = []
+            events: list[GenerationEvent] = []
+
+            for step in range(config.max_new_tokens):
+                step_logits = output.logits[:, -1, :]
+                if self.runtime is not None:
+                    decision: Optional[CognitiveDecision] = None
+                    alu_result: Optional[ExecutionResult] = None
+                    error_message: Optional[str] = None
+                    try:
+                        runtime_step = self.runtime.decode_and_dispatch(
+                            output.control,
+                            batch_index=0,
+                            time_index=-1,
+                            min_action_confidence=config.min_action_confidence,
+                            min_instruction_confidence=config.min_instruction_confidence,
+                        )
+                        decision = runtime_step.decision
+                        alu_result = runtime_step.alu_result
+                        if alu_result is not None:
+                            encoded_hidden, states = self.runtime.inject_alu_results(
+                                self.model, (alu_result,), initial_states=states
+                            )
+                            step_logits = self.model.core.lm_head(encoded_hidden)
+                    except (ALUError, TypeError, ValueError, IndexError) as exc:
+                        error_message = f"{type(exc).__name__}: {exc}"
+                    events.append(
+                        GenerationEvent(step, decision, alu_result, error_message)
+                    )
+
+                previously_finished = finished.clone()
+                next_token = _sample_next_token(step_logits, config)
+                if bool(previously_finished.any()):
+                    pad_value = (
+                        config.pad_token_id
+                        if config.pad_token_id is not None
+                        else (config.eos_token_id if config.eos_token_id is not None else 0)
+                    )
+                    next_token = torch.where(
+                        previously_finished.unsqueeze(-1),
+                        torch.full_like(next_token, pad_value),
+                        next_token,
+                    )
+
+                generated.append(next_token)
+                if config.eos_token_id is not None:
+                    finished = finished | next_token.squeeze(-1).eq(config.eos_token_id)
+
+                # Process the sampled token so returned states can continue the session.
+                next_output = self.model(
+                    next_token,
+                    initial_states=states,
+                    return_states=True,
+                )
+                if next_output.states is None:
+                    raise RuntimeError("model did not return recurrent states")
+                states = _freeze_finished_states(
+                    states, next_output.states, previously_finished
+                )
+                output = next_output
+
+                if bool(finished.all()):
+                    break
+
+            new_tokens = torch.cat(generated, dim=1)
+            sequences = torch.cat((input_ids, new_tokens), dim=1)
+            return GenerationResult(
+                sequences=sequences,
+                new_tokens=new_tokens,
+                states=states,
+                finished=finished,
+                events=tuple(events),
+            )
+        finally:
+            self.model.train(was_training)

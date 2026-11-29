@@ -102,7 +102,7 @@ Not yet implemented or claimed:
 - a production tokenizer and trusted number/span extraction;
 - cognitive action/trace dataset and joint supervised training objective;
 - end-to-end tokenizer, data loader, and sampler integration;
-- autoregressive generation loop that consumes controller decisions;
+- integration with a production tokenizer and full data-driven prompt formatting;
 - a token-level numeric round-trip verifier and supervised ALU execution traces;
 - full variational Active Inference / Expected Free Energy optimization;
 - sleep consolidation with shadow weights and unbiased stochastic rounding;
@@ -118,5 +118,7 @@ Checkpoint compatibility is strict across model config, trainer config, paramete
 ## Exact ALU-to-memory bridge
 
 `qz1.exact_number.encode_exact_number` converts exact integers and Fractions into canonical sign/numerator/denominator decimal-digit records using pure Python. The optional `qz1.numeric.ExactNumberEncoder` turns those records into learned feature vectors with digit-position interactions and no attention. `QMiniLDLV4Runtime.inject_alu_results` routes exact ALU values to `QMiniLDLV4.inject_exact_result`, which projects them through each layer and updates every fast-memory state with a beta=1 exact-write update. In exact arithmetic the updated state satisfies `S_next @ k = v`; finite-precision execution is checked with tolerances. The original integer/Fraction remains in the scratchpad—the neural embedding is a learned representation, not an arithmetic substitute. The encoder has a configurable decimal digit limit (128 by default).
+
+The optional `qz1.generation.QMiniLDLV4Generator` now provides greedy or top-k/top-p autoregressive generation while carrying the explicit recurrent memory state from one token to the next. When given a `QMiniLDLV4Runtime`, it decodes controller actions, executes only typed ALU instructions, injects exact results into every recurrent layer, and then samples from the updated model state. EOS handling and returned continuation states are tested. The runtime is restricted to a single batch item when an ALU scratchpad is attached; ordinary batched generation remains available without a runtime.
 
 The current code is an executable model/runtime and training foundation, not a trained autonomous agent or a verified 10M-parameter quality model.
