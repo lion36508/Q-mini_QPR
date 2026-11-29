@@ -147,6 +147,7 @@ class ContactGaugeTests(unittest.TestCase):
         self.assertEqual(tuple(result.action.shape), (2, 5))
         self.assertTrue(torch.isfinite(result.state).all())
         self.assertTrue(torch.isfinite(result.action).all())
+        self.assertTrue(bool((result.energy_after <= result.energy_before + 1e-5).all()))
         self.assertLess(float(result.damping), 2.0)
         (result.state.square().mean() + result.action.square().mean()).backward()
         self.assertIsNotNone(refiner.gamma_raw.grad)
