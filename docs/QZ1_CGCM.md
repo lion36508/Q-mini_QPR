@@ -94,13 +94,18 @@ The final fast/slow error and variance state is passed through
 
 `checkpoint_payload()` returns a CGCM-only payload containing a strict
 configuration fingerprint and the full model state. Its extra state includes
-the exact ALU register file, reverse-SWR replay buffer and optional Fisher
-state. `load_checkpoint_payload()` rejects a different configuration or a
-legacy v4 checkpoint. To intentionally initialize only the embedded v4
-component from an old QZ1-v4 state dictionary, call
-`load_base_state_dict()`.
+the exact ALU register file, internal agenda and halting controller, reverse-
+SWR replay buffer and optional Fisher state. Exact integers and fractions are
+stored as primitive records so the checkpoint does not require untrusted
+custom Python globals to restore ALU registers. `load_checkpoint_payload()`
+rejects a different configuration or a legacy v4 checkpoint. To intentionally
+initialize only the embedded v4 component from an old QZ1-v4 state dictionary,
+call `load_base_state_dict()`.
 
-The training `joint_loss` combines next-token cross-entropy, optional
+The existing `QMiniLDLTrainer` can train this model directly. Its batch
+contract remains `input_ids`, optional `labels`, and optional
+`CognitiveTargets`; requiring controller targets remains the trainer's
+default. The training `joint_loss` combines next-token cross-entropy, optional
 supervised cognitive-controller loss, and the mean unified cognitive energy
 multiplied by `QZ1CGCMConfig.cognitive_energy_weight` (default 0.001).
 Set that weight to zero to disable the energy term explicitly.
