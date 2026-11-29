@@ -125,14 +125,26 @@ class TestQZ1BrainStandalone(unittest.TestCase):
         obs_b = obs_a.clone()
         obs_b[:, :reset_at] = torch.randn_like(obs_b[:, :reset_at]) * 50.0
         actions = torch.randn(batch, time, 3)
+        actions_b = actions.clone()
+        actions_b[:, : reset_at + 1] = torch.randn_like(
+            actions_b[:, : reset_at + 1]
+        ) * 50.0
         vitals = torch.randn(batch, time, 4)
+        vitals_b = vitals.clone()
+        vitals_b[:, :reset_at] = torch.randn_like(
+            vitals_b[:, :reset_at]
+        ) * 50.0
         reset = torch.zeros(batch, time, dtype=torch.bool)
         reset[:, reset_at] = True
 
         alu = torch.randn(batch, time, 7)
+        alu_b = alu.clone()
+        alu_b[:, : reset_at + 1] = torch.randn_like(
+            alu_b[:, : reset_at + 1]
+        ) * 50.0
         with torch.no_grad():
             out_a = brain(make_packet(obs_a, actions, vitals, reset, alu))
-            out_b = brain(make_packet(obs_b, actions, vitals, reset, alu))
+            out_b = brain(make_packet(obs_b, actions_b, vitals_b, reset, alu_b))
 
         self.assertTrue(torch.allclose(
             out_a.pred_next_obs[:, reset_at:],

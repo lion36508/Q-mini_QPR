@@ -101,6 +101,19 @@ class StateBusEncoder(nn.Module):
             raise ValueError("alu_feedback must be floating point and share the input device")
 
         model_dtype = self.obs_projection.weight.dtype
+        # A reset marks the first observation of a new episode. The current
+        # observation and vitals remain valid, but prev_action and ALU feedback
+        # are carry-over values from t-1 and must not cross that boundary.
+        if packet.episode_reset is not None:
+            reset = packet.episode_reset
+            if tuple(reset.shape) != tuple(batch_time):
+                raise ValueError("episode_reset must have shape [B,T]")
+            if reset.dtype != torch.bool or reset.device != obs.device:
+                raise TypeError("episode_reset must be boolean and share input device")
+            keep = (~reset).unsqueeze(-1)
+            action = torch.where(keep, action, torch.zeros_like(action))
+            alu = torch.where(keep, alu, torch.zeros_like(alu))
+
         components = torch.stack(
             (
                 self.obs_projection(self.obs_norm(obs).to(dtype=model_dtype)),
