@@ -195,6 +195,12 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertEqual(tuple(result.bridge_energy.shape), (2, 5))
         self.assertEqual(tuple(result.phase_edge_gates.shape), (2, 5, 5))
         self.assertEqual(tuple(result.sheaf_energy_history.shape), (2, 2, 5))
+        self.assertEqual(tuple(result.phase_binding.phases.shape), (2, 5, 4))
+        self.assertEqual(tuple(result.phase_binding.natural_frequencies.shape), (2, 5, 4))
+        self.assertEqual(tuple(result.phase_binding.coupling_matrix.shape), (2, 5, 4, 4))
+        self.assertEqual(tuple(result.phase_binding.synchrony.shape), (2, 5))
+        self.assertEqual(tuple(result.phase_binding.phase_weights.shape), (2, 5, 4, 4))
+        self.assertEqual(tuple(result.phase_binding.bound_vectors.shape), (2, 5, 4, 16))
         self.assertEqual(tuple(result.neuromodulation.alpha_effective.shape), (2, 5, 2, 2))
         self.assertEqual(tuple(result.neuromodulation.beta_effective.shape), (2, 5, 2, 2))
         self.assertTrue(torch.isfinite(result.neuromodulation.contraction_bound).all())
@@ -250,8 +256,8 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
             atol=1e-6, rtol=1e-6,
         ))
         self.assertTrue(torch.allclose(
-            left.phase_binding.phases.reshape(1, 5, 4)[:, :4],
-            right.phase_binding.phases.reshape(1, 5, 4)[:, :4],
+            left.phase_binding.phases[:, :4],
+            right.phase_binding.phases[:, :4],
             atol=1e-6, rtol=1e-6,
         ))
         self.assertTrue(torch.allclose(
