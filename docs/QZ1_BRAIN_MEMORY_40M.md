@@ -227,14 +227,14 @@ The training command requires two distinct manifest entries:
 - split: "train" for the optimizer data;
 - split: "validation" for held-out evaluation.
 
-Both entries must be approved, versioned, licensed and SHA-256 verified. Training refuses identical train/validation file content. Train examples use deterministic bounded-buffer shuffling (--seed, --shuffle-buffer-size); the seed and buffer size are part of the checkpoint dataset fingerprint. Validation remains in stable file order.
+Both entries must be approved, versioned, licensed and SHA-256 verified. Training refuses identical train/validation file content and performs a disk-backed duplicate audit: normalized conversation hashes must be unique inside each split and no normalized conversation may occur in both train and validation. The audit applies Unicode NFKC normalization and whitespace collapsing before hashing. Train examples use deterministic bounded-buffer shuffling (--seed, --shuffle-buffer-size); the seed and buffer size are part of the checkpoint dataset fingerprint. Validation remains in stable file order.
 
 At each completed epoch, evaluate_conversations computes assistant-only next-token loss and perplexity with fresh conversation state and the same chunk-boundary semantics as training. It writes:
-- reports/validation.jsonl — per-epoch validation records;
+- reports/validation.jsonl — one upserted record per epoch (retries do not append duplicate epoch records);
 - checkpoints/latest_checkpoint.pt — most recent training state and exact data cursor;
 - checkpoints/best_validation_checkpoint.pt and checkpoints/best_validation.json — the lowest validation-loss checkpoint observed so far.
 
-Resume reads the latest checkpoint's epoch/batch cursor and uses the same epoch-derived shuffle seed to reconstruct the batch order. A short run with --max-steps 1 is a training smoke test; it does not complete a training epoch and therefore does not produce a validation report.
+The epoch cursor advances only after held-out validation succeeds. If a runtime stops during validation, resume replays the uncommitted tail of that epoch and redoes its validation; it does not silently mark the epoch complete. Resume reads the latest checkpoint's epoch/batch cursor and uses the same epoch-derived shuffle seed to reconstruct the batch order. A short run with --max-steps 1 is a training smoke test; unless the dataset contains only one batch, it does not complete a training epoch and therefore does not produce a validation report.
 
 Example Colab call, after both files and their approved manifest entries have been added:
 
@@ -245,6 +245,21 @@ Example Colab call, after both files and their approved manifest entries have be
       --device tpu --max-steps 1 --save-every 1
 
 After the one-step device smoke test succeeds, omit --max-steps (or increase it deliberately) to train through epochs and obtain validation reports.
+
+## Command-line chat
+
+After at least one training checkpoint exists, launch the chat interface:
+
+    python scripts/chat_qz1_40m.py \
+      --package /content/drive/MyDrive/QZ1-40M-Model \
+      --device cpu \
+      --session-state /content/drive/MyDrive/QZ1-chat-session.pt
+
+The CLI selects the best-validation checkpoint when present, otherwise the latest checkpoint. It refuses to run on the random step-zero initialization unless --allow-untrained is explicitly supplied for an interface smoke test. /reset clears the recurrent memory; /exit closes the session. The optional session-state file stores only this conversation's portable recurrent memory, not model weights or chat transcripts. Keep it private and never reuse it for another user.
+
+Chat inference is constrained to UTF-8 byte tokens plus the assistant message-end marker. Internal protocol IDs (tool, think, ALU, pad, role markers) cannot be emitted as user-visible text. The chat wrapper intentionally does not execute cognitive controller commands or Environment actions.
+
+Trained checkpoints use PyTorch serialization. Only load a checkpoint created by this repository or another source you trust; never load arbitrary pickle-backed checkpoint files.
 
 ## What remains before this is a trained assistant
 
