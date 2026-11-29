@@ -232,8 +232,12 @@ class CayleyMultiPoleMemory(nn.Module):
             alpha_max = torch.exp(-self.rates.to(
                 device=hidden.device, dtype=torch.float32
             )).view(1, 1, self.num_poles, 1)
-            alpha_scale = (alpha_modulation.float() / alpha_max).clamp(0.0, 1.0)
-            beta_shift = (beta_modulation.float() - 1.0).clamp(-1.0, 1.0)
+            if not bool(((alpha_modulation >= 0.0) & (alpha_modulation <= alpha_max)).all()):
+                raise ValueError("alpha_modulation must be in [0, each pole's exp(-lambda)]")
+            if not bool(((beta_modulation >= 0.0) & (beta_modulation <= 2.0)).all()):
+                raise ValueError("beta_modulation must be in [0, 2]")
+            alpha_scale = alpha_modulation.float() / alpha_max
+            beta_shift = beta_modulation.float() - 1.0
 
         pole_reads, state_out = [], []
         for pole_index, (memory, initial_state) in enumerate(zip(self.pole_memories, states_in)):
