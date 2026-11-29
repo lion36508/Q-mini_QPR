@@ -175,6 +175,8 @@ class CayleyMultiPoleMemory(nn.Module):
         *,
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
         return_state: bool = False,
+        alpha_modulation: Optional[Tensor] = None,
+        beta_modulation: Optional[Tensor] = None,
     ):
         if not isinstance(hidden, Tensor) or hidden.ndim != 3 or hidden.shape[-1] != self.model_dim:
             raise ValueError(f"hidden must have shape [batch, time, {self.model_dim}]")
@@ -197,6 +199,21 @@ class CayleyMultiPoleMemory(nn.Module):
                 ):
                     raise ValueError(f"initial_states[{index}] must be a floating tensor with shape {expected}")
 
+        if (alpha_modulation is None) != (beta_modulation is None):
+            raise ValueError("alpha_modulation and beta_modulation must be supplied together")
+        if alpha_modulation is not None:
+            expected_modulation = (batch, time, self.num_poles, self.num_heads)
+            for modulation, name in (
+                (alpha_modulation, "alpha_modulation"),
+                (beta_modulation, "beta_modulation"),
+            ):
+                if not isinstance(modulation, Tensor) or tuple(modulation.shape) != expected_modulation:
+                    raise ValueError(f"{name} must have shape {expected_modulation}")
+                if modulation.device != hidden.device or not torch.is_floating_point(modulation):
+                    raise ValueError(f"{name} must be floating point and share hidden device")
+                if not bool(torch.isfinite(modulation).all()):
+                    raise ValueError(f"{name} contains NaN or Inf")
+
         normalized = self.input_norm(hidden)
         query = self.query_projection(normalized).reshape(batch, time, self.num_heads, self.key_dim)
         key = self.key_projection(normalized).reshape(batch, time, self.num_heads, self.key_dim)
@@ -210,11 +227,13 @@ class CayleyMultiPoleMemory(nn.Module):
         mixture = torch.softmax(gamma.float().unsqueeze(-1) * log_rates, dim=-1)
 
         pole_reads, state_out = [], []
-        for memory, initial_state in zip(self.pole_memories, states_in):
+        for pole_index, (memory, initial_state) in enumerate(zip(self.pole_memories, states_in)):
             read, final_state = memory(
                 query, key, value,
                 initial_state=initial_state,
                 return_state=True,
+                alpha_override=None if alpha_modulation is None else alpha_modulation[:, :, pole_index, :],
+                beta_override=None if beta_modulation is None else beta_modulation[:, :, pole_index, :],
             )
             pole_reads.append(read)
             state_out.append(final_state)
@@ -513,11 +532,15 @@ class QZ1UnifiedManifoldLM(nn.Module):
     ):
         batch, time, _ = hidden.shape
         heads = self.config.base.num_heads
-        base_alpha = hidden.new_full((batch, heads), self.config.base.alpha_init)
-        base_beta = hidden.new_ones((batch, heads))
-        state = initial_state or self.neuromodulator.initial_state(
-            batch, device=hidden.device, dtype=torch.float32
-        )
+        rates = self.cayley_multipole.rates.to(device=hidden.device, dtype=torch.float32)
+        pole_alpha = (torch.exp(-rates) * 0.95).view(1, self.config.multipole_count, 1)
+        base_alpha = pole_alpha.expand(batch, -1, heads).to(dtype=hidden.dtype)
+        base_beta = hidden.new_ones((batch, self.config.multipole_count, heads))
+        state = initial_state
+        if state is None:
+            state = self.neuromodulator.initial_state(
+                batch, device=hidden.device, dtype=torch.float32
+            )
         current_uncertainty = preliminary_control.uncertainty
         ach, ne, da, alphas, betas, gains, bounds = [], [], [], [], [], [], []
         for index in range(time):
@@ -544,7 +567,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
             torch.stack(alphas, dim=1), torch.stack(betas, dim=1),
             torch.stack(gains, dim=1), torch.stack(bounds, dim=1), state,
         )
-        residual_gate = 0.05 * torch.tanh(result.plasticity_gain.mean(dim=-1) - 1.0)
+        residual_gate = 0.05 * torch.tanh(result.plasticity_gain.mean(dim=(-1, -2)) - 1.0)
         hidden = hidden + residual_gate.unsqueeze(-1) * self.neuromod_projection(hidden)
         return hidden, result
 
@@ -580,22 +603,38 @@ class QZ1UnifiedManifoldLM(nn.Module):
         if base_output.hidden_states is None:
             raise RuntimeError("QZ1 v4 base did not return hidden states")
         base_hidden = base_output.hidden_states
+        hidden, neuromodulation = self._run_neuromodulation(
+            base_hidden, base_hidden, base_output.control,
+            initial_state=initial_neuromod_state,
+        )
 
         if return_states:
             multipole: CayleyMultiPoleOutput = self.cayley_multipole(
-                base_hidden, initial_states=initial_multipole_states, return_state=True
+                hidden,
+                initial_states=initial_multipole_states,
+                return_state=True,
+                alpha_modulation=neuromodulation.alpha_effective,
+                beta_modulation=neuromodulation.beta_effective,
             )
             multipole_states: Optional[tuple[Tensor, ...]] = multipole.states
-            hidden = base_hidden + torch.tanh(self.multipole_residual_scale) * multipole.output
+            hidden = hidden + torch.tanh(self.multipole_residual_scale) * multipole.output
         elif initial_multipole_states is not None:
             multipole = self.cayley_multipole(
-                base_hidden, initial_states=initial_multipole_states, return_state=True
+                hidden,
+                initial_states=initial_multipole_states,
+                return_state=True,
+                alpha_modulation=neuromodulation.alpha_effective,
+                beta_modulation=neuromodulation.beta_effective,
             )
-            hidden = base_hidden + torch.tanh(self.multipole_residual_scale) * multipole.output
+            hidden = hidden + torch.tanh(self.multipole_residual_scale) * multipole.output
             multipole_states = None
         else:
-            multipole_output = self.cayley_multipole(base_hidden)
-            hidden = base_hidden + torch.tanh(self.multipole_residual_scale) * multipole_output
+            multipole_output = self.cayley_multipole(
+                hidden,
+                alpha_modulation=neuromodulation.alpha_effective,
+                beta_modulation=neuromodulation.beta_effective,
+            )
+            hidden = hidden + torch.tanh(self.multipole_residual_scale) * multipole_output
             multipole_states = None
 
         batch, time, width = hidden.shape
@@ -614,10 +653,6 @@ class QZ1UnifiedManifoldLM(nn.Module):
         contact = self.contact(hidden, planner_state)
         hidden = hidden + torch.tanh(self.contact_residual_scale) * (contact.state - hidden)
 
-        preliminary_control = self.base.controller(hidden)
-        hidden, neuromodulation = self._run_neuromodulation(
-            hidden, base_hidden, preliminary_control, initial_state=initial_neuromod_state
-        )
         control = self.base.controller(hidden)
         conflict = self.conflict_monitor(
             base_hidden.reshape(batch * time, width),
@@ -627,7 +662,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         conflict_energy = conflict.energy.reshape(batch, time)
         lyapunov = torch.log(
             neuromodulation.contraction_bound.float().clamp_min(1e-8)
-        ).mean(dim=-1)
+        ).mean(dim=(-1, -2))
         cognitive_energy = self.cognitive_energy(
             uncertainty=control.uncertainty,
             residual=control.residual,
