@@ -69,6 +69,28 @@ class CayleyMultiPoleMemoryTests(unittest.TestCase):
                 beta_override=torch.ones(2, 5, 2),
             )
 
+    def test_gain_scaling_keeps_learned_local_gate_gradients(self):
+        torch.manual_seed(410)
+        memory = BlockCayleyDeltaMemory(2, 4, 3)
+        query = torch.randn(2, 5, 2, 4)
+        key = torch.randn(2, 5, 2, 4)
+        value = torch.randn(2, 5, 2, 3)
+        alpha_scale = torch.full((2, 5, 2), 0.7, requires_grad=True)
+        beta_shift = torch.full((2, 5, 2), 0.25, requires_grad=True)
+        output, state = memory(
+            query, key, value,
+            alpha_scale=alpha_scale,
+            beta_shift=beta_shift,
+            return_state=True,
+        )
+        (output.square().mean() + state.square().mean()).backward()
+        self.assertIsNotNone(memory.gate_weight.grad)
+        self.assertIsNotNone(alpha_scale.grad)
+        self.assertIsNotNone(beta_shift.grad)
+        self.assertTrue(torch.isfinite(memory.gate_weight.grad).all())
+        self.assertTrue(torch.isfinite(alpha_scale.grad).all())
+        self.assertTrue(torch.isfinite(beta_shift.grad).all())
+
     def test_recurrent_poles_continue_across_chunks(self):
         torch.manual_seed(402)
         memory = CayleyMultiPoleMemory(16, 2, 4, 4, num_poles=3).eval()
@@ -179,6 +201,9 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(model.base.core.token_embedding.weight.grad).all())
         self.assertIsNotNone(model.contact.gamma_raw.grad)
         self.assertTrue(torch.isfinite(model.contact.gamma_raw.grad))
+        pole_gate_grad = model.cayley_multipole.pole_memories[0].gate_weight.grad
+        self.assertIsNotNone(pole_gate_grad)
+        self.assertTrue(torch.isfinite(pole_gate_grad).all())
 
     def test_future_token_cannot_change_earlier_outputs(self):
         torch.manual_seed(405)
