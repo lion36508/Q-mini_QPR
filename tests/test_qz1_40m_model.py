@@ -96,7 +96,7 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
         torch.manual_seed(1701)
         first = build_qz1_40m_model(seed=88, config=config, enforce_40m_budget=False)
         actual = torch.rand(4)
-        second = build_qz1_40m_model(seed=88, config=config)
+        second = build_qz1_40m_model(seed=88, config=config, enforce_40m_budget=False)
         self.assertTrue(torch.equal(expected, actual))
         for name, value in first.state_dict().items():
             torch.testing.assert_close(value, second.state_dict()[name])
