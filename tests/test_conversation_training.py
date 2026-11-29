@@ -90,12 +90,13 @@ class QZ1ConversationTrainerTests(unittest.TestCase):
         first.train_batch(batch)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "resume.pt"
-            digest = first.save_checkpoint(path)
+            digest = first.save_checkpoint(path, data_cursor={"epoch": 0, "batch_index": 1})
             self.assertEqual(len(digest), 64)
 
             second = self.make_trainer(self.make_model(703), tokenizer)
-            second.load_checkpoint(path)
+            cursor = second.load_checkpoint(path)
             self.assertEqual(second.step_count, 1)
+            self.assertEqual(cursor, {"epoch": 0, "batch_index": 1})
 
             wrong_data = self.make_trainer(self.make_model(704), tokenizer, dataset="different")
             with self.assertRaisesRegex(ValueError, "fingerprint mismatch"):
