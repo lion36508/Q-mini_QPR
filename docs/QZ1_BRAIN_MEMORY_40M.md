@@ -33,7 +33,13 @@ The default configuration is:
 - power-law memory branch disabled in the first baseline;
 - optional topological/contact Environment extensions disabled.
 
-QZ1BrainMemory40M measures the actual instantiated parameter count and rejects a configuration outside 39,900,000–40,100,000. The CI test checks that exact instantiated count, rather than trusting a handwritten parameter estimate.
+QZ1BrainMemory40M measures the actual instantiated parameter count and rejects a configuration outside 39,900,000–40,100,000. The default architecture is pinned to exactly 39,989,240 unique parameters (the token embedding and output projection are tied and counted once). CI checks that exact instantiated count, rather than trusting a handwritten estimate.
+
+Storage estimates, excluding filesystem/container overhead:
+- FP32 initial weights: 159,956,960 bytes (about 152.5 MiB).
+- BF16/FP16 weight-only export: about 76.3 MiB; this is not the format used by the CPU builder.
+- Stage-1 AdamW optimizer state is created only when training begins. Its two FP32 moment tensors cover the trainable causal backbone; a full training checkpoint is therefore roughly 456 MiB before serialization overhead.
+- Fast recurrent state: 512 KiB per active conversation at FP32, independent of the number of generated tokens.
 
 The recurrent fast-state tensor size for one active conversation is 16 x 8 x 32 x 32 float32 values, or 524,288 bytes (512 KiB), excluding temporary activations. This state is external to the persistent weight checkpoint and must be managed per conversation/session.
 
