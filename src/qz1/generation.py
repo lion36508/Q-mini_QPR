@@ -219,6 +219,8 @@ class QMiniLDLV4Generator:
                 initial_power_law_states=initial_power_law_states,
                 return_states=True,
                 attention_mask=attention_mask,
+                validate_input_ids=False,
+                validate_attention_mask=False,
             )
             if output.states is None:
                 raise RuntimeError("model did not return recurrent states")
@@ -295,6 +297,8 @@ class QMiniLDLV4Generator:
                     initial_states=states,
                     initial_power_law_states=power_law_states,
                     return_states=True,
+                    validate_input_ids=False,
+                    validate_attention_mask=False,
                 )
                 if next_output.states is None:
                     raise RuntimeError("model did not return recurrent states")
