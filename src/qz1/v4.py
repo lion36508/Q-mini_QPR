@@ -197,6 +197,7 @@ class QMiniLDLV4(nn.Module):
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         return_states: bool = False,
         cognitive_targets: Optional[CognitiveTargets] = None,
+        attention_mask: Optional[Tensor] = None,
     ) -> QMiniLDLV4Output:
         core_output: QMiniLDLOutput = self.core(
             input_ids,
@@ -205,12 +206,13 @@ class QMiniLDLV4(nn.Module):
             initial_power_law_states=initial_power_law_states,
             return_states=return_states,
             return_hidden=True,
+            attention_mask=attention_mask,
         )
         if core_output.hidden_states is None:
             raise RuntimeError("causal core did not return hidden states")
         control = self.controller(core_output.hidden_states)
         control_loss = (
-            compute_cognitive_loss(control, cognitive_targets)
+            compute_cognitive_loss(control, cognitive_targets, token_mask=attention_mask)
             if cognitive_targets is not None else None
         )
         if core_output.loss is None:
