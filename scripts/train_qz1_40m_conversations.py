@@ -11,7 +11,11 @@ import math
 import os
 from pathlib import Path
 import random
+import re
+import sqlite3
 import sys
+import tempfile
+import unicodedata
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
@@ -79,6 +83,129 @@ def resolve_approved_dataset(package: Path, relative_name: str, *, expected_spli
     if entry["sha256"].lower() != digest:
         raise ValueError("training JSONL SHA-256 does not match dataset manifest")
     return source, digest
+
+
+def _canonical_conversation_hash(record: object, *, source: Path, line_number: int) -> str:
+    """Hash normalized role/content pairs for exact and whitespace-normalized dedup."""
+    if not isinstance(record, dict) or set(record) != {"messages"}:
+        raise ValueError(f"{source}:{line_number}: expected exactly a messages field")
+    messages = record["messages"]
+    if not isinstance(messages, list) or not messages:
+        raise ValueError(f"{source}:{line_number}: messages must be a non-empty list")
+    canonical = []
+    for index, message in enumerate(messages):
+        if (
+            not isinstance(message, dict)
+            or set(message) != {"role", "content"}
+            or not isinstance(message.get("role"), str)
+            or not isinstance(message.get("content"), str)
+        ):
+            raise ValueError(
+                f"{source}:{line_number}: message {index} requires string role and content"
+            )
+        normalized_content = unicodedata.normalize(
+            "NFKC", message["content"]
+        )
+        normalized_content = re.sub(r"\s+", " ", normalized_content).strip()
+        canonical.append({
+            "role": message["role"],
+            "content": normalized_content,
+        })
+    encoded = json.dumps(
+        canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def audit_conversation_splits(
+    train_path: Path,
+    validation_path: Path,
+) -> dict[str, int]:
+    """Reject duplicate conversations within either split and train/val leakage.
+
+    Uses a temporary SQLite index instead of keeping millions of fingerprints
+    in Python memory. Unicode compatibility normalization and whitespace
+    collapsing catch common exact/format-only duplicates.
+    """
+    with tempfile.TemporaryDirectory(prefix="qz1-split-audit-") as temporary:
+        database_path = Path(temporary) / "conversation-fingerprints.sqlite3"
+        connection = sqlite3.connect(database_path)
+        try:
+            connection.execute(
+                "CREATE TABLE train_fingerprints (digest TEXT PRIMARY KEY)"
+            )
+            connection.execute(
+                "CREATE TABLE validation_fingerprints (digest TEXT PRIMARY KEY)"
+            )
+
+            train_count = 0
+            with train_path.open("r", encoding="utf-8") as handle:
+                for line_number, raw in enumerate(handle, start=1):
+                    if not raw.strip():
+                        continue
+                    try:
+                        record = json.loads(raw)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(
+                            f"{train_path}:{line_number}: invalid JSONL record"
+                        ) from exc
+                    digest = _canonical_conversation_hash(
+                        record, source=train_path, line_number=line_number
+                    )
+                    try:
+                        connection.execute(
+                            "INSERT INTO train_fingerprints(digest) VALUES (?)",
+                            (digest,),
+                        )
+                    except sqlite3.IntegrityError as exc:
+                        raise ValueError(
+                            f"{train_path}:{line_number}: duplicate training conversation"
+                        ) from exc
+                    train_count += 1
+            connection.commit()
+
+            validation_count = 0
+            with validation_path.open("r", encoding="utf-8") as handle:
+                for line_number, raw in enumerate(handle, start=1):
+                    if not raw.strip():
+                        continue
+                    try:
+                        record = json.loads(raw)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(
+                            f"{validation_path}:{line_number}: invalid JSONL record"
+                        ) from exc
+                    digest = _canonical_conversation_hash(
+                        record, source=validation_path, line_number=line_number
+                    )
+                    overlap = connection.execute(
+                        "SELECT 1 FROM train_fingerprints WHERE digest = ?",
+                        (digest,),
+                    ).fetchone()
+                    if overlap is not None:
+                        raise ValueError(
+                            f"{validation_path}:{line_number}: conversation overlaps training split"
+                        )
+                    try:
+                        connection.execute(
+                            "INSERT INTO validation_fingerprints(digest) VALUES (?)",
+                            (digest,),
+                        )
+                    except sqlite3.IntegrityError as exc:
+                        raise ValueError(
+                            f"{validation_path}:{line_number}: duplicate validation conversation"
+                        ) from exc
+                    validation_count += 1
+            connection.commit()
+        finally:
+            connection.close()
+
+    if train_count <= 0 or validation_count <= 0:
+        raise ValueError("training and validation splits must both contain conversations")
+    return {
+        "train_conversations": train_count,
+        "validation_conversations": validation_count,
+    }
 
 
 def iter_batches(
@@ -242,6 +369,7 @@ def main() -> int:
     )
     if dataset_path == validation_path or train_fingerprint == validation_fingerprint:
         raise ValueError("training and validation data must be distinct files with distinct content")
+    split_counts = audit_conversation_splits(dataset_path, validation_path)
     dataset_fingerprint = hashlib.sha256(json.dumps({
         "train_sha256": train_fingerprint,
         "validation_sha256": validation_fingerprint,
@@ -323,6 +451,7 @@ def main() -> int:
         "dataset": str(dataset_path),
         "train_sha256": train_fingerprint,
         "validation_sha256": validation_fingerprint,
+        "split_counts": split_counts,
         "dataset_fingerprint": dataset_fingerprint,
         "shuffle_seed": args.seed,
         "shuffle_buffer_size": args.shuffle_buffer_size,
