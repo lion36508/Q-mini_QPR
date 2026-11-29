@@ -191,7 +191,7 @@ class QZ1PackageBuilderTests(unittest.TestCase):
             training_status = {
                 "format": "qz1-training-status-v1",
                 "status": "training_in_progress",
-                "model_package_manifest_sha256": manifest_hash,
+                "model_package_manifest_sha256": hashlib.sha256((folder / "manifest.json").read_bytes()).hexdigest(),
                 "tokenizer_fingerprint": loaded_tokenizer.fingerprint,
                 "device": "cpu",
                 "precision": "float32",
