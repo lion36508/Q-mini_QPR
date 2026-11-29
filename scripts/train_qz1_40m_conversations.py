@@ -23,10 +23,10 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 import torch
 
 from qz1.brain_memory_40m import QZ1BrainMemory40M
-from qz1.conversation_data import collate_conversations, iter_conversation_jsonl
+from qz1_training.conversation_data import collate_conversations, iter_conversation_jsonl
 from qz1.conversation_tokenizer import ByteConversationTokenizer
 from qz1.package_integrity import sha256_file, verify_package_integrity
-from qz1.conversation_training import (
+from qz1_training.conversation_training import (
     ConversationTrainerConfig,
     QZ1ConversationTrainer,
     evaluate_conversations,
