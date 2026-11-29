@@ -184,6 +184,91 @@ class BlockCayleyDeltaMemory(nn.Module):
             return torch.cat((paired, state[..., -1:]), dim=-1)
         return paired
 
+
+    def write_exact(
+        self,
+        key: Tensor,
+        value: Tensor,
+        *,
+        initial_state: Optional[Tensor] = None,
+        query: Optional[Tensor] = None,
+    ) -> tuple[Tensor, Tensor]:
+        """Write one vector with beta=1 and return readout plus updated state.
+
+        Shapes: key/query [B,H,K], value [B,H,V], state [B,H,V,K].
+        The update is the same bounded Cayley transport as forward, followed
+        by an exact delta overwrite. In exact arithmetic, updated_state @ k
+        equals value (up to floating-point rounding in the tensor dtype).
+        """
+        if not isinstance(key, Tensor) or not isinstance(value, Tensor):
+            raise TypeError("key and value must be tensors")
+        if key.ndim != 3 or tuple(key.shape[1:]) != (self.num_heads, self.key_dim):
+            raise ValueError(
+                f"key must have shape [batch, {self.num_heads}, {self.key_dim}]"
+            )
+        batch = key.shape[0]
+        if tuple(value.shape) != (batch, self.num_heads, self.value_dim):
+            raise ValueError(
+                f"value must have shape [batch, {self.num_heads}, {self.value_dim}]"
+            )
+        if not torch.is_floating_point(key) or not torch.is_floating_point(value):
+            raise TypeError("key and value must be floating-point tensors")
+        if key.device != value.device or key.device != self.gate_weight.device:
+            raise ValueError("key, value and memory parameters must share a device")
+        if key.dtype != value.dtype:
+            raise ValueError("key and value must have the same dtype")
+
+        read_query = key if query is None else query
+        if not isinstance(read_query, Tensor) or tuple(read_query.shape) != tuple(key.shape):
+            raise ValueError("query must have the same [batch, heads, key_dim] shape as key")
+        if read_query.device != key.device or read_query.dtype != key.dtype:
+            raise ValueError("query must share key device and dtype")
+
+        work_dtype = (
+            torch.float32 if key.dtype in (torch.float16, torch.bfloat16) else key.dtype
+        )
+        k = self._safe_unit(key.to(dtype=work_dtype), name="key")
+        q = self._safe_unit(read_query.to(dtype=work_dtype), name="query")
+        v = value.to(dtype=work_dtype)
+
+        expected = (batch, self.num_heads, self.value_dim, self.key_dim)
+        if initial_state is None:
+            state = torch.zeros(expected, device=key.device, dtype=work_dtype)
+        else:
+            if not isinstance(initial_state, Tensor):
+                raise TypeError("initial_state must be a tensor")
+            if tuple(initial_state.shape) != expected:
+                raise ValueError(f"initial_state shape must be {expected}")
+            if initial_state.device != key.device or not torch.is_floating_point(initial_state):
+                raise ValueError("initial_state must be floating point and share key device")
+            state = initial_state.to(dtype=work_dtype)
+
+        if self.debug_checks:
+            if (
+                not bool(torch.isfinite(v).all())
+                or not bool(torch.isfinite(state).all())
+            ):
+                raise ValueError("value or initial_state contains NaN or Inf")
+
+        cosine, sine = self._rotation_coefficients(k.unsqueeze(1))
+        transported = self._rotate_state(state, cosine[:, 0], sine[:, 0])
+        projected = (transported * k.unsqueeze(-2)).sum(dim=-1)
+        alpha_logits = (
+            torch.einsum(
+                "bhk,hk->bh", k, self.gate_weight[:, 0].to(dtype=work_dtype)
+            )
+            + self.gate_bias[:, 0].to(dtype=work_dtype)
+        )
+        alpha = self.alpha_max * torch.sigmoid(alpha_logits)
+        updated = (
+            alpha[..., None, None]
+            * (transported - projected.unsqueeze(-1) * k.unsqueeze(-2))
+            + v.unsqueeze(-1) * k.unsqueeze(-2)
+        )
+        read = (updated * q.unsqueeze(-2)).sum(dim=-1)
+        return read.to(dtype=key.dtype), updated
+
+
     def forward(
         self,
         query: Tensor,

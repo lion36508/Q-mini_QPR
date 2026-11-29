@@ -6,6 +6,7 @@ loader for the historical QMA archive and does not implement a full model; optio
 """
 from .cayley_delta import cayley_delta_update, cayley_rotation
 from .delta_memory import delta_update, read_memory, zero_state
+from .exact_number import ExactNumberRecord, encode_exact_number
 from .scratchpad import (
     ALUError,
     ALUInstruction,
@@ -26,6 +27,8 @@ from .quantization import (
 )
 
 __all__ = [
+    "ExactNumberRecord",
+    "encode_exact_number",
     "ALUError",
     "ALUInstruction",
     "ALUOp",

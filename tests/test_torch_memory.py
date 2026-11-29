@@ -33,6 +33,37 @@ class BlockCayleyDeltaMemoryTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(output).all())
         self.assertTrue(torch.isfinite(state).all())
 
+
+    def test_exact_write_overwrites_key_projection_to_value(self):
+        torch.manual_seed(18)
+        layer = BlockCayleyDeltaMemory(2, 6, 4).double()
+        with torch.no_grad():
+            layer.rotation_weight.normal_(std=0.4)
+            layer.rotation_bias.normal_(std=0.3)
+        key = torch.randn(3, 2, 6, dtype=torch.float64)
+        value = torch.randn(3, 2, 4, dtype=torch.float64)
+        query = torch.randn_like(key)
+        initial = torch.randn(3, 2, 4, 6, dtype=torch.float64)
+        read, state = layer.write_exact(
+            key, value, query=query, initial_state=initial
+        )
+        normalized_key = F.normalize(key, dim=-1)
+        retrieved = (state * normalized_key.unsqueeze(-2)).sum(dim=-1)
+        self.assertTrue(torch.allclose(retrieved, value, atol=2e-7, rtol=2e-7))
+        self.assertEqual(tuple(read.shape), (3, 2, 4))
+        self.assertEqual(tuple(state.shape), (3, 2, 4, 6))
+
+    def test_exact_write_has_finite_gradients(self):
+        layer = BlockCayleyDeltaMemory(1, 4, 3).double()
+        key = torch.randn(2, 1, 4, dtype=torch.float64, requires_grad=True)
+        value = torch.randn(2, 1, 3, dtype=torch.float64, requires_grad=True)
+        read, state = layer.write_exact(key, value)
+        (read.square().mean() + state.square().mean()).backward()
+        self.assertTrue(torch.isfinite(key.grad).all())
+        self.assertTrue(torch.isfinite(value.grad).all())
+        self.assertIsNotNone(layer.rotation_weight.grad)
+        self.assertTrue(torch.isfinite(layer.rotation_weight.grad).all())
+
     def test_zero_rotation_matches_gated_delta_baseline(self):
         torch.manual_seed(12)
         layer = BlockCayleyDeltaMemory(2, 4, 3).double()

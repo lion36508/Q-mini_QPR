@@ -88,13 +88,15 @@ See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](doc
 
 ## Q-Mini-LDL v4 cognitive runtime
 
-The v4 slice adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. The resumable AdamW trainer supports gradient accumulation and atomic, fingerprint-checked checkpoints; there is no hidden maximum training-step limit. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and remaining integration work.
+The v4 slice adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. Exact ALU integer/rational results can be encoded as digit features and injected into every recurrent layer using a beta=1 exact-write update. The resumable AdamW trainer supports gradient accumulation and atomic, fingerprint-checked checkpoints; there is no hidden maximum training-step limit. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and remaining integration work.
 
 ## Repository map
 
 | Path | Purpose |
 |---|---|
 | src/qz1/ | Executable mathematical reference kernels |
+| src/qz1/exact_number.py | Pure-Python canonical exact integer/rational digit records |
+| src/qz1/numeric.py | Optional learned digit encoder for exact ALU results |
 | src/qz1/scratchpad.py | Exact register scratchpad and deterministic arithmetic/logic ALU |
 | src/qz1/agenda.py | Epistemic agenda scheduler |
 | src/qz1/cognitive.py | Cognitive control heads and bounded hysteresis halting |

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import unittest
+from fractions import Fraction
 
 from qz1.agenda import AgendaItem, EpistemicAgenda
 
@@ -164,9 +165,33 @@ class CognitiveControllerTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(model.controller.opcode_head.weight.grad).all())
         self.assertTrue(torch.isfinite(model.core.blocks[0].memory.rotation_weight.grad).all())
 
+
+    def test_exact_alu_result_is_encoded_and_injected_into_all_layer_memories(self):
+        config = QMiniLDLV4Config(
+            vocab_size=37, model_dim=16, num_layers=2, num_heads=2,
+            key_dim=4, value_dim=5, ffn_multiplier=2.0, register_count=8,
+        )
+        model = QMiniLDLV4(config)
+        runtime = QMiniLDLV4Runtime(register_count=8)
+        runtime.scratchpad.execute(ALUInstruction("SET", 145, RegisterRef(0)))
+        runtime.scratchpad.execute(ALUInstruction("SET", 27, RegisterRef(1)))
+        result = runtime.scratchpad.execute(
+            ALUInstruction("ADD", RegisterRef(0), RegisterRef(2), RegisterRef(1))
+        )
+        encoded_hidden, injected_states = runtime.inject_alu_results(model, (result,))
+        self.assertEqual(tuple(encoded_hidden.shape), (1, 16))
+        self.assertEqual(len(injected_states), 2)
+        for state in injected_states:
+            self.assertTrue(bool(torch.isfinite(state).all()))
+        self.assertEqual(runtime.scratchpad.read(RegisterRef(2)), 172)
+
+        next_tokens = torch.randint(0, 37, (1, 3))
+        continuation = model(next_tokens, initial_states=injected_states, return_states=True)
+        self.assertEqual(tuple(continuation.logits.shape), (1, 3, 37))
+
     def test_nano_10m_configuration_has_exact_instantiated_parameter_count(self):
         model = QMiniLDLV4(QMiniLDLV4Config.nano_10m())
-        self.assertEqual(model.parameter_count(), 9_994_728)
+        self.assertEqual(model.parameter_count(), 9_995_572)
         self.assertEqual(model.config.register_count, 32)
         self.assertEqual(model.opcode_count, 19)
 

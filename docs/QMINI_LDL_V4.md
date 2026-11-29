@@ -103,7 +103,7 @@ Not yet implemented or claimed:
 - cognitive action/trace dataset and joint supervised training objective;
 - end-to-end tokenizer, data loader, and sampler integration;
 - autoregressive generation loop that consumes controller decisions;
-- exact-number encoder and round-trip verifier for ALU results;
+- a token-level numeric round-trip verifier and supervised ALU execution traces;
 - full variational Active Inference / Expected Free Energy optimization;
 - sleep consolidation with shadow weights and unbiased stochastic rounding;
 - 6-bit CSD scale packing and measured multiplier-free kernels;
@@ -114,5 +114,9 @@ Not yet implemented or claimed:
 The optional `qz1.training.QMiniLDLTrainer` provides AdamW, configurable gradient accumulation, optional CUDA fp16/bf16 autocast, constant/cosine scheduling, and atomic checkpoint writes. There is no hidden maximum-step setting: `max_steps=None` consumes the supplied iterable; callers may set an explicit per-run limit. By default the trainer requires cognitive trace targets so the controller cannot be silently left untrained.
 
 Checkpoint compatibility is strict across model config, trainer config, parameter count, tokenizer fingerprint, and dataset fingerprint. Checkpoints include optimizer/scheduler/scaler state, Python and Torch CPU/CUDA RNG states, progress counters, and a caller-provided JSON-safe data cursor. Exact data-order resumption still depends on the caller restoring its sampler/iterator from that cursor. Checkpoints use PyTorch pickle serialization and must only be loaded from trusted local sources.
+
+## Exact ALU-to-memory bridge
+
+`qz1.exact_number.encode_exact_number` converts exact integers and Fractions into canonical sign/numerator/denominator decimal-digit records using pure Python. The optional `qz1.numeric.ExactNumberEncoder` turns those records into learned feature vectors with digit-position interactions and no attention. `QMiniLDLV4Runtime.inject_alu_results` routes exact ALU values to `QMiniLDLV4.inject_exact_result`, which projects them through each layer and updates every fast-memory state with a beta=1 exact-write update. In exact arithmetic the updated state satisfies `S_next @ k = v`; finite-precision execution is checked with tolerances. The original integer/Fraction remains in the scratchpad—the neural embedding is a learned representation, not an arithmetic substitute. The encoder has a configurable decimal digit limit (128 by default).
 
 The current code is an executable model/runtime and training foundation, not a trained autonomous agent or a verified 10M-parameter quality model.

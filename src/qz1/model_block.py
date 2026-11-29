@@ -77,6 +77,45 @@ class QMiniLDLBlock(nn.Module):
         self.ffn_output = nn.Linear(hidden_ffn_dim, model_dim)
         self.dropout = nn.Dropout(dropout)
 
+
+    def inject_exact(
+        self,
+        feature: Tensor,
+        *,
+        initial_state: Optional[Tensor] = None,
+    ) -> tuple[Tensor, Tensor]:
+        """Inject one external feature using an exact beta=1 memory write."""
+        if not isinstance(feature, Tensor):
+            raise TypeError("feature must be a torch.Tensor")
+        if feature.ndim != 2 or feature.shape[-1] != self.model_dim:
+            raise ValueError(f"feature must have shape [batch, {self.model_dim}]")
+        if feature.device != self.memory_norm.weight.device:
+            raise ValueError("feature and block parameters must share a device")
+        if not torch.is_floating_point(feature):
+            raise TypeError("feature must use a floating-point dtype")
+
+        batch = feature.shape[0]
+        hidden = feature.unsqueeze(1)
+        normalized = self.memory_norm(hidden)
+        query = self.query_projection(normalized).reshape(
+            batch, self.num_heads, self.key_dim
+        )
+        key = self.key_projection(normalized).reshape(
+            batch, self.num_heads, self.key_dim
+        )
+        value = self.value_projection(normalized).reshape(
+            batch, self.num_heads, self.value_dim
+        )
+        memory_output, final_state = self.memory.write_exact(
+            key, value, query=query, initial_state=initial_state
+        )
+        memory_output = memory_output.reshape(batch, self.num_heads * self.value_dim)
+        hidden = feature + self.dropout(self.memory_output(memory_output))
+        gate, up = self.ffn_gate_up(self.ffn_norm(hidden)).chunk(2, dim=-1)
+        hidden = hidden + self.dropout(self.ffn_output(F.silu(gate) * up))
+        return hidden, final_state
+
+
     def forward(
         self,
         hidden: Tensor,

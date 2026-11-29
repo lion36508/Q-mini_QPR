@@ -75,6 +75,28 @@ class QMiniLDLV4Runtime:
             result = self.scratchpad.execute(decision.instruction)
         return RuntimeStep(decision, result)
 
+
+    def inject_alu_results(
+        self,
+        model,
+        results: tuple[ExecutionResult, ...] | list[ExecutionResult],
+        *,
+        initial_states=None,
+    ):
+        """Feed exact ALU results into a compatible model's recurrent memories."""
+        if not isinstance(results, (tuple, list)) or not results:
+            raise ValueError("results must be a non-empty sequence of ExecutionResult")
+        if any(not isinstance(result, ExecutionResult) for result in results):
+            raise TypeError("every result must be an ExecutionResult")
+        injector = getattr(model, "inject_exact_result", None)
+        if not callable(injector):
+            raise TypeError("model must expose inject_exact_result(values, initial_states=...)")
+        return injector(
+            tuple(result.value for result in results),
+            initial_states=initial_states,
+        )
+
+
     def observe_thinking_step(
         self, uncertainty: float, residual: float
     ) -> HaltingDecision:

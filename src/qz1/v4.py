@@ -16,6 +16,7 @@ from .cognitive_training import (
     compute_cognitive_loss,
 )
 from .language_model import QMiniLDLOutput, QMiniLDLForCausalLM
+from .numeric import ExactNumber, ExactNumberEncoder
 from .scratchpad import ALU_OPCODES
 
 
@@ -33,6 +34,7 @@ class QMiniLDLV4Config:
     alpha_init: float = 0.95
     omega_max: float = 4.0
     register_count: int = 32
+    numeric_max_digits: int = 128
     tie_embeddings: bool = True
     debug_checks: bool = False
 
@@ -45,6 +47,7 @@ class QMiniLDLV4Config:
             "key_dim",
             "value_dim",
             "register_count",
+            "numeric_max_digits",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int):
@@ -87,7 +90,7 @@ class QMiniLDLV4Config:
             num_heads=4,
             key_dim=32,
             value_dim=32,
-            ffn_multiplier=660 / 256,
+            ffn_multiplier=650 / 256,
             dropout=0.0,
             alpha_max=0.999,
             alpha_init=0.95,
@@ -141,6 +144,30 @@ class QMiniLDLV4(nn.Module):
             model_dim=config.model_dim,
             register_count=config.register_count,
         )
+        self.number_encoder = ExactNumberEncoder(
+            model_dim=config.model_dim,
+            max_digits=config.numeric_max_digits,
+        )
+
+
+    def inject_exact_result(
+        self,
+        values: Sequence[ExactNumber],
+        *,
+        initial_states: Optional[Sequence[Optional[Tensor]]] = None,
+    ) -> tuple[Tensor, tuple[Tensor, ...]]:
+        """Encode exact ALU values and write them into every layer's fast memory.
+
+        The scratchpad retains exact int/Fraction values. This method creates a
+        learned digit-structured embedding and injects it using beta=1 writes.
+        """
+        if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+            raise TypeError("values must be a sequence of exact int/Fraction values")
+        features = self.number_encoder(values)
+        return self.core.inject_exact_feature(
+            features, initial_states=initial_states
+        )
+
 
     def parameter_count(self, *, trainable_only: bool = True) -> int:
         return sum(

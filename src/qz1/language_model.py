@@ -133,6 +133,45 @@ class QMiniLDLForCausalLM(nn.Module):
                         f"or equal ignore_index={self.ignore_index}"
                     )
 
+
+    def inject_exact_feature(
+        self,
+        feature: Tensor,
+        *,
+        initial_states: Optional[Sequence[Optional[Tensor]]] = None,
+    ) -> tuple[Tensor, tuple[Tensor, ...]]:
+        """Write one external feature through every layer's fast memory.
+
+        This bypasses tokenization but not the trainable memory projections.
+        Each block performs the bounded orthogonal transport and a beta=1
+        exact-write update. State ownership remains with the caller.
+        """
+        if not isinstance(feature, Tensor):
+            raise TypeError("feature must be a torch.Tensor")
+        if feature.ndim != 2 or feature.shape[-1] != self.model_dim:
+            raise ValueError(f"feature must have shape [batch, {self.model_dim}]")
+        if feature.device != self.token_embedding.weight.device:
+            raise ValueError("feature and model parameters must share a device")
+        if not torch.is_floating_point(feature):
+            raise TypeError("feature must use a floating-point dtype")
+
+        if initial_states is None:
+            layer_states: tuple[Optional[Tensor], ...] = (None,) * self.num_layers
+        else:
+            if not isinstance(initial_states, Sequence) or len(initial_states) != self.num_layers:
+                raise ValueError(f"initial_states must contain {self.num_layers} entries")
+            layer_states = tuple(initial_states)
+
+        hidden = feature
+        final_states = []
+        for block, initial_state in zip(self.blocks, layer_states):
+            hidden, final_state = block.inject_exact(
+                hidden, initial_state=initial_state
+            )
+            final_states.append(final_state)
+        return self.final_norm(hidden), tuple(final_states)
+
+
     def forward(
         self,
         input_ids: Tensor,
