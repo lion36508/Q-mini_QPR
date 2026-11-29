@@ -100,6 +100,45 @@ class QZ1ConversationTrainerTests(unittest.TestCase):
                     restored, path, tokenizer_fingerprint="wrong-tokenizer"
                 )
 
+    def test_training_batch_rejects_invalid_ids_labels_and_mask_layout(self):
+        batch, tokenizer = self.make_batch()
+        trainer = self.make_trainer(self.make_model(715), tokenizer)
+
+        invalid_ids = {key: value.clone() for key, value in batch.items()}
+        invalid_ids["input_ids"][0, 0] = 272
+        with self.assertRaisesRegex(ValueError, "out-of-vocabulary"):
+            trainer.train_batch(invalid_ids)
+
+        invalid_labels = {key: value.clone() for key, value in batch.items()}
+        invalid_labels["labels"][0, 0] = -2
+        with self.assertRaisesRegex(ValueError, "invalid token ID"):
+            trainer.train_batch(invalid_labels)
+
+        invalid_mask = {key: value.clone() for key, value in batch.items()}
+        invalid_mask["attention_mask"][0] = torch.tensor(
+            [False] + [True] * (invalid_mask["attention_mask"].shape[1] - 1)
+        )
+        with self.assertRaisesRegex(ValueError, "contiguous right-padding"):
+            trainer.train_batch(invalid_mask)
+
+    def test_validation_rejects_invalid_token_and_supervised_padding(self):
+        model = self.make_model(716)
+        bad_ids = {
+            "input_ids": torch.tensor([[257, 259, 262, 272]]),
+            "labels": torch.tensor([[-100, -100, 262, 72]]),
+            "attention_mask": torch.ones((1, 4), dtype=torch.bool),
+        }
+        with self.assertRaisesRegex(ValueError, "out-of-vocabulary"):
+            evaluate_conversations(model, [bad_ids], chunk_size=2, device="cpu")
+
+        bad_padding = {
+            "input_ids": torch.tensor([[257, 259, 262, 256]]),
+            "labels": torch.tensor([[-100, -100, 262, 72]]),
+            "attention_mask": torch.tensor([[True, True, True, False]]),
+        }
+        with self.assertRaisesRegex(ValueError, "padded positions"):
+            evaluate_conversations(model, [bad_padding], chunk_size=2, device="cpu")
+
     def test_training_handles_short_rows_and_cross_chunk_state(self):
         batch, tokenizer = self.make_batch()
         model = self.make_model(701)
