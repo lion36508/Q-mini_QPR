@@ -62,13 +62,10 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 "initial_checkpoint.pt",
                 "model_config.json",
                 "tokenizer.json",
-                "training_config.json",
                 "manifest.json",
                 "MODEL_CARD.md",
                 "SHA256SUMS",
-                "data/dataset_manifest.json",
                 "source_snapshot/src/qz1/brain_memory_40m.py",
-                "source_snapshot/scripts/train_qz1_40m_conversations.py",
                 "source_snapshot/scripts/chat_qz1_40m.py",
                 "source_snapshot/src/qz1/package_integrity.py",
             )
@@ -82,11 +79,14 @@ class QZ1PackageBuilderTests(unittest.TestCase):
             self.assertEqual(manifest["dataset_count"], 0)
             self.assertFalse(manifest["components"]["environment"]["included"])
 
-            dataset_manifest = json.loads(
-                (folder / "data/dataset_manifest.json").read_text()
+            self.assertFalse((folder / "training_config.json").exists())
+            self.assertFalse((folder / "data").exists())
+            self.assertFalse((folder / "source_snapshot" / "src" / "qz1_training").exists())
+            self.assertFalse(
+                (folder / "source_snapshot" / "scripts" / "train_qz1_40m_conversations.py").exists()
             )
-            self.assertEqual(dataset_manifest["datasets"], [])
-            self.assertEqual(dataset_manifest["status"], "no_training_corpus_supplied")
+            self.assertFalse(manifest["training_system"]["included"])
+            self.assertEqual(manifest["training_system"]["framework"], "PyTorch")
 
             checkpoint = torch.load(
                 folder / "initial_checkpoint.pt",
@@ -143,29 +143,10 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 (folder / "manifest.json").read_bytes()
             ).hexdigest()
             self.assertIn(f"{manifest_hash}  manifest.json", checksum_lines)
-            self.assertNotIn("data/dataset_manifest.json", manifest["file_sha256"])
-            self.assertNotIn(
-                "data/dataset_manifest.json",
+            self.assertIn("manifest.json", manifest["file_sha256"])
+            self.assertIn(
+                "manifest.json",
                 [line.split("  ", 1)[1] for line in checksum_lines],
-            )
-
-            # Adding approved corpus provenance later must not invalidate the
-            # immutable build files, but the training entry point still checks
-            # each dataset file against this mutable manifest.
-            dataset_manifest["status"] = "approved"
-            dataset_manifest["datasets"] = [{
-                "file": "train.jsonl",
-                "source": "https://example.invalid/dataset",
-                "license": "CC-BY-4.0",
-                "version": "test-v1",
-                "split": "train",
-                "sha256": "0" * 64,
-            }]
-            (folder / "data/dataset_manifest.json").write_text(
-                json.dumps(dataset_manifest), encoding="utf-8"
-            )
-            self.assertEqual(
-                verify_package_integrity(folder)["status"], "verified"
             )
 
             with (folder / "model_config.json").open("a", encoding="utf-8") as handle:
