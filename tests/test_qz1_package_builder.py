@@ -87,6 +87,30 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 (folder / "manifest.json").read_bytes()
             ).hexdigest()
             self.assertIn(f"{manifest_hash}  manifest.json", checksum_lines)
+            self.assertNotIn("data/dataset_manifest.json", manifest["file_sha256"])
+            self.assertNotIn(
+                "data/dataset_manifest.json",
+                [line.split("  ", 1)[1] for line in checksum_lines],
+            )
+
+            # Adding approved corpus provenance later must not invalidate the
+            # immutable build files, but the training entry point still checks
+            # each dataset file against this mutable manifest.
+            dataset_manifest["status"] = "approved"
+            dataset_manifest["datasets"] = [{
+                "file": "train.jsonl",
+                "source": "https://example.invalid/dataset",
+                "license": "CC-BY-4.0",
+                "version": "test-v1",
+                "split": "train",
+                "sha256": "0" * 64,
+            }]
+            (folder / "data/dataset_manifest.json").write_text(
+                json.dumps(dataset_manifest), encoding="utf-8"
+            )
+            self.assertEqual(
+                verify_package_integrity(folder)["status"], "verified"
+            )
 
             with (folder / "model_config.json").open("a", encoding="utf-8") as handle:
                 handle.write(" ")
