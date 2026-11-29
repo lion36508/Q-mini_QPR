@@ -247,6 +247,7 @@ class QZ1ConversationTrainer:
                     memory_state,
                     attention_mask=chunk_mask,
                     validate_input_ids=False,
+                    validate_attention_mask=False,
                 )
                 output = run.output
                 logits = output.logits
@@ -491,6 +492,7 @@ def evaluate_conversations(
                     memory_state,
                     attention_mask=attention_mask[:, start:end],
                     validate_input_ids=False,
+                    validate_attention_mask=False,
                 )
                 logits = run.output.logits
                 chunk_loss = None
