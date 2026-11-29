@@ -666,7 +666,15 @@ class QZ1UnifiedManifoldLM(nn.Module):
         energy_history = diffusion.energy_history.reshape(
             diffusion.energy_history.shape[0], batch, time
         )
-        return manifold, binding, phase_energy.reshape(batch, time), energy_history, phase_gates
+        structured_binding = PhaseBindingOutput(
+            phases=binding.phases.reshape(batch, time, 4),
+            natural_frequencies=binding.natural_frequencies.reshape(batch, time, 4),
+            coupling_matrix=binding.coupling_matrix.reshape(batch, time, 4, 4),
+            synchrony=binding.synchrony.reshape(batch, time),
+            phase_weights=binding.phase_weights.reshape(batch, time, 4, 4),
+            bound_vectors=binding.bound_vectors.reshape(batch, time, 4, width),
+        )
+        return manifold, structured_binding, phase_energy.reshape(batch, time), energy_history, phase_gates
 
     def _run_neuromodulation(
         self,
