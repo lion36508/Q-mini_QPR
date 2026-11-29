@@ -331,13 +331,15 @@ def build_qz1_40m_model(
         raise TypeError("enforce_40m_budget must be boolean")
     # Keep deterministic initialization local to this builder; a helper
     # must not silently change the caller's global random-number stream.
-    with torch.random.fork_rng(devices=[]):
+    with torch.random.fork_rng(devices=[]), torch.device("cpu"):
         torch.manual_seed(seed)
         model = QZ1BrainMemory40M(
             config=config,
             enforce_40m_budget=enforce_40m_budget,
         )
-    return model.to(device=torch.device("cpu"))
+    if any(parameter.device.type != "cpu" for parameter in model.parameters()):
+        raise RuntimeError("CPU builder allocated a model parameter away from CPU")
+    return model
 
 
 __all__ = [
