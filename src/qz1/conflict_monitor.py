@@ -66,15 +66,21 @@ def allow_early_halt(
     *,
     uncertainty: Tensor,
     residual: Tensor,
-    residual_budget: float,
+    epistemic_budget: float,
     chaos: Tensor,
     chaos_threshold: float,
     acc_energy: Tensor,
     acc_threshold: float,
+    residual_weight: float = 1.0,
     contradiction_energy: Tensor | None = None,
     contradiction_threshold: float = math.inf,
 ) -> Tensor:
-    """Return a per-example halt mask; any unresolved guard blocks early halt."""
+    """Return a per-example halt mask after every independent guard passes.
+
+    The epistemic guard matches U_epi + gamma_res * E_res <= budget.
+    Lyapunov/chaos values may be negative; negative finite-time exponents are
+    valid stable-dynamics observations and must not be rejected.
+    """
     tensors = [uncertainty, residual, chaos, acc_energy]
     if contradiction_energy is not None:
         tensors.append(contradiction_energy)
@@ -85,24 +91,34 @@ def allow_early_halt(
     shape = uncertainty.shape
     if uncertainty.ndim != 1 or any(x.shape != shape for x in tensors):
         raise ValueError("halt metrics must share shape [batch]")
+    if any(not torch.is_floating_point(x) for x in tensors):
+        raise TypeError("halt metrics must be floating point")
     for value, name in (
-        (residual_budget, "residual_budget"),
+        (epistemic_budget, "epistemic_budget"),
+        (residual_weight, "residual_weight"),
         (chaos_threshold, "chaos_threshold"),
         (acc_threshold, "acc_threshold"),
         (contradiction_threshold, "contradiction_threshold"),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(float(value)):
             raise ValueError(f"{name} must be numeric and not NaN")
-    if residual_budget < 0 or chaos_threshold < 0 or acc_threshold < 0 or contradiction_threshold < 0:
-        raise ValueError("halt thresholds must be non-negative")
+    if epistemic_budget < 0 or residual_weight < 0 or acc_threshold < 0 or contradiction_threshold < 0:
+        raise ValueError("epistemic, residual-weight and conflict thresholds must be non-negative")
     if not all(bool(torch.isfinite(x).all()) for x in tensors):
         raise ValueError("halt metrics must be finite")
     if not bool(((uncertainty >= 0) & (uncertainty <= 1)).all()):
         raise ValueError("uncertainty must be in [0, 1]")
-    if any(not bool((metric >= 0).all()) for metric in tensors[1:]):
-        raise ValueError("residual, chaos and conflict metrics must be non-negative")
+    if not bool((residual >= 0).all()) or not bool((acc_energy >= 0).all()):
+        raise ValueError("residual and ACC conflict energy must be non-negative")
+    if contradiction_energy is not None and not bool((contradiction_energy >= 0).all()):
+        raise ValueError("contradiction_energy must be non-negative")
 
-    allow = (residual <= residual_budget) & (chaos <= chaos_threshold) & (acc_energy <= acc_threshold)
+    epistemic = uncertainty + residual_weight * residual
+    allow = (
+        (epistemic <= epistemic_budget)
+        & (chaos <= chaos_threshold)
+        & (acc_energy <= acc_threshold)
+    )
     if contradiction_energy is not None:
         allow = allow & (contradiction_energy <= contradiction_threshold)
     return allow

@@ -32,8 +32,8 @@ class ACCConflictTests(unittest.TestCase):
         base = dict(
             uncertainty=torch.tensor([0.02, 0.02]),
             residual=torch.tensor([0.01, 0.01]),
-            residual_budget=0.1,
-            chaos=torch.tensor([0.0, 0.0]),
+            epistemic_budget=0.1,
+            chaos=torch.tensor([-0.2, 0.0]),
             chaos_threshold=0.1,
             acc_energy=torch.tensor([0.1, 0.9]),
             acc_threshold=0.3,
@@ -44,6 +44,21 @@ class ACCConflictTests(unittest.TestCase):
         base["contradiction_energy"] = torch.tensor([0.0, 0.0])
         base["contradiction_threshold"] = 0.1
         self.assertTrue(bool(allow_early_halt(**base)[0]))
+
+
+    def test_epistemic_budget_combines_uncertainty_and_residual(self):
+        allow = allow_early_halt(
+            uncertainty=torch.tensor([0.05, 0.09]),
+            residual=torch.tensor([0.04, 0.02]),
+            epistemic_budget=0.1,
+            residual_weight=1.0,
+            chaos=torch.tensor([-0.3, 0.0]),
+            chaos_threshold=0.1,
+            acc_energy=torch.tensor([0.0, 0.0]),
+            acc_threshold=0.2,
+        )
+        self.assertTrue(bool(allow[0]))
+        self.assertFalse(bool(allow[1]))
 
     def test_user_belief_only_updates_on_external_input(self):
         tracker = SecondOrderUserBeliefTracker(16, alpha=0.8)
