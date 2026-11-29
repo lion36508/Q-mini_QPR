@@ -111,6 +111,16 @@ class CellularSheafConsistency(nn.Module):
         similarity = (left * right).sum(dim=-1) / math.sqrt(self.state_dim)
         return torch.sigmoid(similarity)
 
+    def _validate_edge_weights(self, weights: Tensor, batch: int) -> Tensor:
+        expected = (batch, self.edges.shape[0])
+        if not isinstance(weights, Tensor) or tuple(weights.shape) != expected:
+            raise ValueError(f"edge_weights must have shape {expected}")
+        if weights.device != self.raw_restrictions.device or not torch.is_floating_point(weights):
+            raise ValueError("edge_weights must be floating point and share the sheaf device")
+        if not bool(torch.isfinite(weights).all()) or not bool((weights >= 0).all()):
+            raise ValueError("edge_weights must be finite and non-negative")
+        return weights
+
     def _degree(self, weights: Tensor) -> tuple[Tensor, Tensor]:
         batch = weights.shape[0]
         degree = weights.new_zeros((batch, self.num_nodes))
@@ -160,12 +170,21 @@ class CellularSheafConsistency(nn.Module):
             maximum_step_size=eta_max,
         )
 
-    def forward(self, states: Tensor) -> SheafConsistencyOutput:
+    def forward(
+        self,
+        states: Tensor,
+        *,
+        edge_weights: Tensor | None = None,
+    ) -> SheafConsistencyOutput:
         self._validate_states(states)
-        # Edge weights define the local sheaf connection for this pass.
-        # Stop-gradient makes the Laplacian action exactly delta^T delta
-        # rather than adding a derivative through the state-dependent graph.
-        weights = self._edge_weights(states).detach()
+        if edge_weights is None:
+            # Stop-gradient for state-derived graph weights keeps this exact
+            # quadratic energy-gradient pair well-defined for the current pass.
+            weights = self._edge_weights(states).detach()
+        else:
+            # Explicit externally supplied connections (e.g. oscillator phase
+            # gates) remain differentiable, but are fixed for this evaluation.
+            weights = self._validate_edge_weights(edge_weights, states.shape[0])
         return self._compute_with_fixed_maps(states, weights, self.restriction_maps())
 
     def diffuse(
@@ -174,15 +193,21 @@ class CellularSheafConsistency(nn.Module):
         *,
         steps: int = 3,
         step_size: float | None = None,
+        edge_weights: Tensor | None = None,
     ) -> SheafDiffusionOutput:
         """Run fixed-Laplacian sheaf diffusion with a conservative step bound."""
         self._validate_states(states)
         if isinstance(steps, bool) or not isinstance(steps, int) or steps < 0:
             raise ValueError("steps must be a non-negative integer")
         maps = self.restriction_maps()
-        # Freeze data-dependent edge weights over this diffusion segment. This
-        # makes the energy a single quadratic form v^T L v / 2.
-        weights = self._edge_weights(states).detach()
+        # Freeze edge-weight values and restriction maps over this diffusion
+        # segment. Caller-supplied phase gates may retain gradients, but their
+        # values are not recomputed as the state is diffused.
+        weights = (
+            self._edge_weights(states).detach()
+            if edge_weights is None
+            else self._validate_edge_weights(edge_weights, states.shape[0])
+        )
         initial = self._compute_with_fixed_maps(states, weights, maps)
         safe_max = float(initial.maximum_step_size.detach())
         eta = safe_max if step_size is None else float(step_size)
