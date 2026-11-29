@@ -370,6 +370,28 @@ def main() -> int:
         raise ValueError("model package and training workspace must be separate, non-nested directories")
 
     workspace_config = _load_workspace_config(training_dir)
+    workspace_manifest_path = training_dir / "workspace.json"
+    if not workspace_manifest_path.is_file():
+        raise FileNotFoundError(
+            f"{workspace_manifest_path} is missing; reinitialize the workspace "
+            "with the model package identity"
+        )
+    workspace_manifest = json.loads(
+        workspace_manifest_path.read_text(encoding="utf-8")
+    )
+    model_manifest_path = model_package / "manifest.json"
+    if (
+        not isinstance(workspace_manifest, dict)
+        or workspace_manifest.get("format") != "qz1-training-workspace-v1"
+        or workspace_manifest.get("framework") != "PyTorch"
+        or workspace_manifest.get("device") != "cpu"
+        or workspace_manifest.get("precision") != "float32"
+        or workspace_manifest.get("model_package_manifest_sha256")
+            != sha256_file(model_manifest_path)
+        or workspace_manifest.get("tokenizer_fingerprint")
+            != json.loads(model_manifest_path.read_text(encoding="utf-8")).get("tokenizer_fingerprint")
+    ):
+        raise ValueError("training workspace is not bound to this immutable CPU model package")
     for name in (
         "cpu_threads", "batch_size", "epochs", "save_every", "chunk_size",
         "max_conversation_tokens", "learning_rate", "warmup_steps",
