@@ -11,8 +11,10 @@ SWR/Fisher are explicit training-time tools and are never run in forward().
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Callable, Optional, Sequence
 
 import torch
@@ -509,22 +511,83 @@ class QZ1UnifiedManifoldLM(nn.Module):
         )
 
     def checkpoint_metadata(self) -> dict[str, object]:
-        """Versioned CGCM metadata; it is intentionally not a v4 checkpoint manifest."""
+        """Return strict, versioned metadata that fingerprints every config field."""
+        config_data = asdict(self.config)
+        canonical = json.dumps(
+            config_data, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
         return {
             "format": self.checkpoint_format,
             "base_format": "qmini-ldl-v4",
-            "vocab_size": self.config.base.vocab_size,
-            "model_dim": self.config.base.model_dim,
-            "num_layers": self.config.base.num_layers,
-            "num_heads": self.config.base.num_heads,
-            "key_dim": self.config.base.key_dim,
-            "value_dim": self.config.base.value_dim,
-            "multipole_count": self.config.multipole_count,
-            "lambda_min": self.config.lambda_min,
-            "lambda_max": self.config.lambda_max,
-            "gamma_min": self.config.gamma_min,
-            "gamma_max": self.config.gamma_max,
+            "config": config_data,
+            "config_sha256": hashlib.sha256(canonical).hexdigest(),
+            "parameter_count": self.parameter_count(trainable_only=False),
         }
+
+    def get_extra_state(self) -> dict[str, object]:
+        """Persist non-parameter runtime state inside the CGCM state_dict."""
+        return {
+            "format": "qz1-cgcm-extra-v1",
+            "scratchpad": self.runtime.scratchpad.state_dict(),
+            "sleep_replay": self.sleep_replay.state_dict(),
+            "fisher": (
+                None if self._fisher_consolidator is None
+                else self._fisher_consolidator.state_dict()
+            ),
+        }
+
+    def set_extra_state(self, state: dict[str, object]) -> None:
+        """Restore ALU, replay and Fisher state only after complete schema checks."""
+        required = {"format", "scratchpad", "sleep_replay", "fisher"}
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("CGCM extra state has an invalid schema")
+        if state["format"] != "qz1-cgcm-extra-v1":
+            raise ValueError("unsupported CGCM extra state format")
+        # Validate non-model state in temporary components first. This avoids
+        # partially restoring the runtime if replay or Fisher data is invalid.
+        scratchpad_state = state["scratchpad"]
+        replay_state = state["sleep_replay"]
+        fisher_state = state["fisher"]
+        from .scratchpad import ExactScratchpad
+
+        staged_scratchpad = ExactScratchpad(
+            register_count=self.config.base.register_count,
+            max_integer_bits=self.config.max_integer_bits,
+        )
+        staged_scratchpad.load_state_dict(scratchpad_state)
+        staged_replay = HippocampalReverseSWRReplay(
+            capacity=self.config.sleep_capacity
+        )
+        staged_replay.load_state_dict(replay_state)
+
+        staged_fisher = None
+        if fisher_state is not None:
+            if not isinstance(fisher_state, dict):
+                raise TypeError("fisher extra state must be a dictionary or None")
+            staged_fisher = FisherSleepConsolidator(tuple(self.parameters()))
+            staged_fisher.load_state_dict(fisher_state)
+
+        self.runtime.scratchpad.load_state_dict(staged_scratchpad.state_dict())
+        self.sleep_replay.load_state_dict(staged_replay.state_dict())
+        self._fisher_consolidator = staged_fisher
+
+    def checkpoint_payload(self) -> dict[str, object]:
+        """Create a complete CGCM checkpoint payload, including runtime state."""
+        return {
+            "metadata": self.checkpoint_metadata(),
+            "model_state": self.state_dict(),
+        }
+
+    def load_checkpoint_payload(self, payload: dict[str, object]) -> None:
+        """Load only a matching CGCM checkpoint; v4 checkpoints require explicit base loading."""
+        if not isinstance(payload, dict) or set(payload) != {"metadata", "model_state"}:
+            raise ValueError("CGCM checkpoint payload has an invalid schema")
+        if payload["metadata"] != self.checkpoint_metadata():
+            raise ValueError("CGCM checkpoint configuration fingerprint mismatch")
+        model_state = payload["model_state"]
+        if not isinstance(model_state, dict):
+            raise TypeError("CGCM model_state must be a state dictionary")
+        self.load_state_dict(model_state, strict=True)
 
     def load_base_state_dict(self, state_dict: dict[str, Tensor], *, strict: bool = True):
         """Load a legacy v4 state into the embedded v4 component only."""
