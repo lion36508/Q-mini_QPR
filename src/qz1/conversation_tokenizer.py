@@ -166,6 +166,8 @@ class ByteConversationTokenizer:
     def encode_prompt(
         self,
         messages: Sequence[Mapping[str, str]],
+        *,
+        add_bos: bool = True,
     ) -> list[int]:
         """Encode a conversation history and append the fixed assistant prefix.
 
@@ -177,7 +179,9 @@ class ByteConversationTokenizer:
             raise TypeError("messages must be a sequence of message mappings")
         if not messages:
             raise ValueError("prompt requires at least one message")
-        token_ids = [self.bos_token_id]
+        if not isinstance(add_bos, bool):
+            raise TypeError("add_bos must be boolean")
+        token_ids = [self.bos_token_id] if add_bos else []
         last_role = None
         for index, message in enumerate(messages):
             if not isinstance(message, Mapping) or set(message) != {"role", "content"}:
