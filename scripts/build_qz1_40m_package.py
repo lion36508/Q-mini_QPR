@@ -73,10 +73,9 @@ def _tracked_source_files(root: Path) -> list[Path]:
     training_only_paths = {
         "scripts/train_qz1_40m_conversations.py",
         "scripts/init_qz1_40m_training_workspace.py",
-        "tests/test_conversation_data.py",
+        "scripts/chat_qz1_40m.py",
         "tests/test_conversation_training.py",
         "tests/test_training_workspace.py",
-        "tests/test_qz1_training_separation.py",
         "src/qz1/training.py",
         "src/qz1/cognitive_training.py",
         "src/qz1/conversation_data.py",
@@ -90,6 +89,8 @@ def _tracked_source_files(root: Path) -> list[Path]:
             any(part in excluded_parts for part in candidate.parts)
             or relative in training_only_paths
             or relative.startswith("src/qz1_training/")
+            or relative.startswith("src/qmini/")
+            or relative.startswith("tests/")
         ):
             continue
         source = root / candidate
