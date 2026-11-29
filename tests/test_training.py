@@ -27,7 +27,8 @@ class QMiniLDLTrainerTests(unittest.TestCase):
         )
         return QMiniLDLV4(config)
 
-    def make_trainer(self, model, *, tokenizer="tok-v1", dataset="data-v1", accumulation=1):
+    def make_trainer(self, model, *, tokenizer="tok-v1", dataset="data-v1", accumulation=1,
+                     require_cognitive_targets=True):
         return QMiniLDLTrainer(
             model,
             TrainerConfig(
@@ -35,7 +36,7 @@ class QMiniLDLTrainerTests(unittest.TestCase):
                 weight_decay=0.0,
                 gradient_accumulation_steps=accumulation,
                 scheduler="constant",
-                require_cognitive_targets=True,
+                require_cognitive_targets=require_cognitive_targets,
             ),
             tokenizer_fingerprint=tokenizer,
             dataset_fingerprint=dataset,
