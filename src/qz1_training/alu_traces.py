@@ -187,8 +187,8 @@ def verify_cognitive_trace_record(
             ))
 
     actions = record.get("actions")
-    if not isinstance(actions, list):
-        raise ValueError("actions must be a list of token-aligned trace labels")
+    if not isinstance(actions, list) or not actions:
+        raise ValueError("actions must be a non-empty list of token-aligned trace labels")
     action_targets = [IGNORE_INDEX] * len(ids)
     opcode_targets = [IGNORE_INDEX] * len(ids)
     src1_targets = [IGNORE_INDEX] * len(ids)
