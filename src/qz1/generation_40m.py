@@ -53,8 +53,20 @@ def load_qz1_model_from_package(
     config_payload = json.loads(
         (package / "model_config.json").read_text(encoding="utf-8")
     )
+    if (
+        config_payload.get("build_device", "cpu") != "cpu"
+        or config_payload.get("initial_weight_dtype", "float32") != "float32"
+    ):
+        raise ValueError("QZ1 model package must be a CPU-built FP32 artifact")
+    if (
+        manifest.get("build_device", "cpu") != "cpu"
+        or manifest.get("initial_weight_dtype", "float32") != "float32"
+    ):
+        raise ValueError("QZ1 model manifest is not CPU FP32")
     model_config = QMiniLDLV4Config(**config_payload["model_config"])
     model = QZ1BrainMemory40M(model_config)
+    if any(parameter.device.type != "cpu" for parameter in model.parameters()):
+        raise RuntimeError("model loader must instantiate model parameters on CPU")
     parameter_count = model.parameter_count(trainable_only=False)
     if config_payload.get("actual_parameters") != parameter_count:
         raise ValueError("package architecture parameter count does not match model")
@@ -107,8 +119,15 @@ def load_qz1_model_from_package(
         raise ValueError("checkpoint architecture configuration mismatch")
     if expected_count != parameter_count:
         raise ValueError("checkpoint parameter count mismatch")
-    if not isinstance(model_state, dict):
+    if not isinstance(model_state, dict) or not model_state:
         raise ValueError("checkpoint model state is missing or invalid")
+    if any(
+        isinstance(value, torch.Tensor)
+        and value.is_floating_point()
+        and value.dtype != torch.float32
+        for value in model_state.values()
+    ):
+        raise ValueError("model checkpoint floating weights must be FP32")
     model.load_state_dict(model_state, strict=True)
     model.eval()
     # Validation metadata is owned by qz1_training, never by the model loader.
