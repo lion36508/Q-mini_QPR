@@ -279,10 +279,23 @@ class BlockCayleyDeltaMemory(nn.Module):
         return_state: bool = False,
         alpha_override: Optional[Tensor] = None,
         beta_override: Optional[Tensor] = None,
+        alpha_scale: Optional[Tensor] = None,
+        beta_shift: Optional[Tensor] = None,
     ):
-        """Process a sequence in causal order; no future token is accessed."""
+        """Process a sequence causally with learned and optional gain-modulated gates.
+
+        alpha_override/beta_override replace learned gates. Alternatively,
+        alpha_scale multiplies learned alpha and beta_shift is added to learned
+        beta before it is clamped to [0, 2].
+        """
         self._check_inputs(query, key, value)
         batch, time, _, _ = query.shape
+        if (alpha_override is None) != (beta_override is None):
+            raise ValueError("alpha_override and beta_override must be supplied together")
+        if (alpha_scale is None) != (beta_shift is None):
+            raise ValueError("alpha_scale and beta_shift must be supplied together")
+        if alpha_override is not None and alpha_scale is not None:
+            raise ValueError("gate overrides cannot be combined with gate modulation")
 
         # Keep memory accumulation in fp32 for fp16/bf16 inputs. Float64 is
         # retained for gradcheck and high-precision reference comparisons.
@@ -330,16 +343,8 @@ class BlockCayleyDeltaMemory(nn.Module):
             output = output.to(dtype=query.dtype)
             return (output, state) if return_state else output
 
-        if (alpha_override is None) != (beta_override is None):
-            raise ValueError("alpha_override and beta_override must be supplied together")
-        if alpha_override is None:
-            gate_weight = self.gate_weight.to(dtype=work_dtype)
-            gate_bias = self.gate_bias.to(dtype=work_dtype)
-            gate_logits = torch.einsum("bthk,hck->bthc", k, gate_weight) + gate_bias
-            alpha = self.alpha_max * torch.sigmoid(gate_logits[..., 0])
-            beta = 2.0 * torch.sigmoid(gate_logits[..., 1])
-        else:
-            expected_gates = (batch, time, self.num_heads)
+        expected_gates = (batch, time, self.num_heads)
+        if alpha_override is not None:
             for gate, name in ((alpha_override, "alpha_override"), (beta_override, "beta_override")):
                 if not isinstance(gate, Tensor) or tuple(gate.shape) != expected_gates:
                     raise ValueError(f"{name} must have shape {expected_gates}")
@@ -353,6 +358,28 @@ class BlockCayleyDeltaMemory(nn.Module):
                 raise ValueError("alpha_override must be in [0, alpha_max]")
             if not bool(((beta >= 0.0) & (beta <= 2.0)).all()):
                 raise ValueError("beta_override must be in [0, 2]")
+        else:
+            gate_weight = self.gate_weight.to(dtype=work_dtype)
+            gate_bias = self.gate_bias.to(dtype=work_dtype)
+            gate_logits = torch.einsum("bthk,hck->bthc", k, gate_weight) + gate_bias
+            alpha = self.alpha_max * torch.sigmoid(gate_logits[..., 0])
+            beta = 2.0 * torch.sigmoid(gate_logits[..., 1])
+            if alpha_scale is not None:
+                for gate, name in ((alpha_scale, "alpha_scale"), (beta_shift, "beta_shift")):
+                    if not isinstance(gate, Tensor) or tuple(gate.shape) != expected_gates:
+                        raise ValueError(f"{name} must have shape {expected_gates}")
+                    if gate.device != query.device or not torch.is_floating_point(gate):
+                        raise ValueError(f"{name} must be floating point and share the input device")
+                    if not bool(torch.isfinite(gate).all()):
+                        raise ValueError(f"{name} contains NaN or Inf")
+                alpha_scale_work = alpha_scale.to(dtype=work_dtype)
+                beta_shift_work = beta_shift.to(dtype=work_dtype)
+                if not bool(((alpha_scale_work >= 0.0) & (alpha_scale_work <= 1.0)).all()):
+                    raise ValueError("alpha_scale must be in [0, 1]")
+                if not bool(((beta_shift_work >= -1.0) & (beta_shift_work <= 1.0)).all()):
+                    raise ValueError("beta_shift must be in [-1, 1]")
+                alpha = alpha * alpha_scale_work
+                beta = (beta + beta_shift_work).clamp(min=0.0, max=2.0)
         cosine, sine = self._rotation_coefficients(k)
 
         outputs = []
