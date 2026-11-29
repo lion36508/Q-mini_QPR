@@ -286,6 +286,53 @@ class QZ1CognitiveTraceTrainer:
         torch.set_rng_state(payload["torch_cpu_rng"].cpu())
         return cursor
 
+    @torch.no_grad()
+    def evaluate_trace(self, trace: VerifiedCognitiveTrace) -> dict[str, float | int]:
+        """Measure teacher-forced action/ALU field accuracy without updating weights."""
+        if not isinstance(trace, VerifiedCognitiveTrace):
+            raise TypeError("trace must be a VerifiedCognitiveTrace from the verifier")
+        was_training = self.model.training
+        self.model.eval()
+        try:
+            _, segments = self._forward_with_teacher_forced_results(trace)
+            action_logits = torch.cat([segment.control.action_logits for segment in segments], dim=1)
+            opcode_logits = torch.cat([segment.control.opcode_logits for segment in segments], dim=1)
+            src1_logits = torch.cat([segment.control.src1_logits for segment in segments], dim=1)
+            src2_logits = torch.cat([segment.control.src2_logits for segment in segments], dim=1)
+            dst_logits = torch.cat([segment.control.dst_logits for segment in segments], dim=1)
+            targets = {
+                "action": torch.tensor(trace.action_targets, device=self.device).unsqueeze(0),
+                "opcode": torch.tensor(trace.opcode_targets, device=self.device).unsqueeze(0),
+                "src1": torch.tensor(trace.src1_targets, device=self.device).unsqueeze(0),
+                "src2": torch.tensor(trace.src2_targets, device=self.device).unsqueeze(0),
+                "dst": torch.tensor(trace.dst_targets, device=self.device).unsqueeze(0),
+            }
+            logits = {
+                "action": action_logits,
+                "opcode": opcode_logits,
+                "src1": src1_logits,
+                "src2": src2_logits,
+                "dst": dst_logits,
+            }
+            metrics: dict[str, float | int] = {}
+            for field, values in logits.items():
+                target = targets[field]
+                valid = target.ne(IGNORE_INDEX)
+                count = int(valid.sum().item())
+                correct = int(
+                    (values.argmax(dim=-1).eq(target) & valid).sum().item()
+                ) if count else 0
+                metrics[f"{field}_correct"] = correct
+                metrics[f"{field}_count"] = count
+                metrics[f"{field}_accuracy"] = correct / count if count else 0.0
+            metrics["verified_alu_calls"] = len(trace.alu_events)
+            metrics["supervised_actions"] = sum(
+                value != IGNORE_INDEX for value in trace.action_targets
+            )
+            return metrics
+        finally:
+            self.model.train(was_training)
+
     def train_trace(self, trace: VerifiedCognitiveTrace) -> CognitiveTraceTrainMetrics:
         if not isinstance(trace, VerifiedCognitiveTrace):
             raise TypeError("trace must be a VerifiedCognitiveTrace from the verifier")
