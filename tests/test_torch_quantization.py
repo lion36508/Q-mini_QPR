@@ -67,7 +67,9 @@ class GroupLiquidLinearTests(unittest.TestCase):
     def test_backward_matches_declared_ste_in_and_out_of_range(self):
         layer = GroupLiquidLinear(2, 1, bias=False, group_size=2, use_csd_scale=False)
         with torch.no_grad():
-            layer.weight.copy_(torch.tensor([[10.0, -0.1]]))
+            # The Lloyd scale fit for this skewed group yields max(|w/s|)>1.5,
+            # while the second element remains inside the STE pass-through zone.
+            layer.weight.copy_(torch.tensor([[10.0, -3.0]]))
         x = torch.ones(1, 2)
         result = layer(x, alpha=1.0)
         result.sum().backward()
