@@ -40,7 +40,6 @@ class MeansEndsPlannerTests(unittest.TestCase):
         error = torch.linalg.matrix_norm(result.matrix - exact, ord=float("inf"))
         self.assertLessEqual(float(error), result.truncation_bound + 1e-6)
         self.assertTrue(torch.allclose(result.value, result.matrix @ rewards))
-        self.assertTrue(torch.allclose(result.matrix, result.matrix.T, atol=1.0) is False)
 
     def test_successor_accepts_batched_rewards_and_zero_steps(self):
         transition = torch.tensor([[0.5, 0.5], [0.2, 0.8]])

@@ -86,7 +86,7 @@ class CellularSheafConsistency(nn.Module):
     def restriction_maps(self) -> Tensor:
         """Return incidence maps with Frobenius and spectral norms <= 1."""
         raw = self.raw_restrictions
-        norm = torch.linalg.vector_norm(raw, ord="fro", dim=(-2, -1), keepdim=True)
+        norm = torch.linalg.matrix_norm(raw, ord="fro", dim=(-2, -1), keepdim=True)
         return raw / norm.clamp_min(1.0)
 
     def _validate_states(self, states: Tensor) -> None:
@@ -162,7 +162,10 @@ class CellularSheafConsistency(nn.Module):
 
     def forward(self, states: Tensor) -> SheafConsistencyOutput:
         self._validate_states(states)
-        weights = self._edge_weights(states)
+        # Edge weights define the local sheaf connection for this pass.
+        # Stop-gradient makes the Laplacian action exactly delta^T delta
+        # rather than adding a derivative through the state-dependent graph.
+        weights = self._edge_weights(states).detach()
         return self._compute_with_fixed_maps(states, weights, self.restriction_maps())
 
     def diffuse(
@@ -179,7 +182,7 @@ class CellularSheafConsistency(nn.Module):
         maps = self.restriction_maps()
         # Freeze data-dependent edge weights over this diffusion segment. This
         # makes the energy a single quadratic form v^T L v / 2.
-        weights = self._edge_weights(states)
+        weights = self._edge_weights(states).detach()
         initial = self._compute_with_fixed_maps(states, weights, maps)
         safe_max = float(initial.maximum_step_size.detach())
         eta = safe_max if step_size is None else float(step_size)
