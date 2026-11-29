@@ -16,6 +16,7 @@ from .brain_memory_40m import (
 )
 from .conversation_tokenizer import ByteConversationTokenizer, SPECIAL_TOKEN_IDS
 from .v4 import QMiniLDLV4Config
+from .package_integrity import verify_package_integrity
 from .generation import (
     GenerationConfig,
     QMiniLDLV4Generator,
@@ -36,6 +37,7 @@ def load_qz1_model_from_package(
     package = Path(package_dir).expanduser().resolve()
     if not package.is_dir():
         raise FileNotFoundError(package)
+    integrity = verify_package_integrity(package)
     manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
     if (
         not isinstance(manifest, dict)
@@ -119,6 +121,7 @@ def load_qz1_model_from_package(
         "trained": trained,
         "step": step,
         "parameter_count": parameter_count,
+        "integrity": integrity,
         "checkpoint": str(source),
         "package_status": (
             training_status.get("status")
