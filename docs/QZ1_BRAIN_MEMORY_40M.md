@@ -106,7 +106,7 @@ QZ1ConversationTrainer implements a first language-training path:
 - TBPTT detach at each chunk boundary;
 - cross-chunk next-token supervision counted exactly once;
 - rows whose right-padded conversations have ended are removed from later chunks, preventing all-padding rows from entering the recurrent model;
-- AdamW, gradient clipping, atomic checkpoint writes, model/tokenizer/data fingerprints and strict resume checks.
+- AdamW with linear warm-up and cosine decay to a configurable learning-rate floor, gradient clipping, atomic checkpoint writes, model/tokenizer/data fingerprints and strict resume checks. The planned total optimizer-step count, warm-up and schedule floor are part of the checkpoint fingerprint.
 
 Example:
 
@@ -183,7 +183,7 @@ After that run succeeds and the checkpoint is saved, resume without --max-steps:
       --validation-jsonl validation.jsonl \
       --device tpu --epochs 1 --save-every 25
 
-The script records its epoch/batch cursor, checks dataset SHA-256 and license provenance fields, and resumes the optimizer and model state from checkpoints/latest_checkpoint.pt. It writes checkpoints to Drive so a terminated Colab runtime can be resumed. Accelerator RNG is not captured, so this is state/data-cursor resume, not a guarantee of bitwise-identical stochastic replay.
+The script records its epoch/batch cursor, checks dataset SHA-256 and license provenance fields, and resumes the optimizer and model state from checkpoints/latest_checkpoint.pt. It derives total optimizer steps from the approved training split, batch size and epoch count, then applies linear warm-up followed by cosine decay. The warm-up and learning-rate floor can be set with --warmup-steps and --min-learning-rate-ratio; these values are checkpoint-fingerprinted and must remain unchanged for resume. It writes checkpoints to Drive so a terminated Colab runtime can be resumed. Accelerator RNG is not captured, so this is state/data-cursor resume, not a guarantee of bitwise-identical stochastic replay.
 
 TorchTPU is the current native PyTorch TPU backend. It registers device type "tpu" and uses ordinary PyTorch optimizer semantics; PyTorch/XLA is deprecated for new workloads. The device="tpu" route still requires a real TPU smoke test, a short forward/backward/update test, and a checkpoint round trip before a long run. The recurrent implementation is sequential across tokens; throughput and compile/eager behavior must be measured rather than assumed. Start with FP32 parameters and the backend's documented float32 matmul precision. Mixed precision can be enabled only after numeric parity and memory tests.
 
