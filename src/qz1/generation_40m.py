@@ -104,12 +104,27 @@ def load_qz1_model_from_package(
         raise ValueError("checkpoint model state is missing or invalid")
     model.load_state_dict(model_state, strict=True)
     model.eval()
+    training_status_path = package / "training_status.json"
+    training_status = None
+    if training_status_path.is_file():
+        training_status = json.loads(
+            training_status_path.read_text(encoding="utf-8")
+        )
+        if (
+            not isinstance(training_status, dict)
+            or training_status.get("format") != "qz1-training-status-v1"
+        ):
+            raise ValueError("unsupported training_status.json")
     metadata = {
         "trained": trained,
         "step": step,
         "parameter_count": parameter_count,
         "checkpoint": str(source),
-        "package_status": manifest.get("package_status"),
+        "package_status": (
+            training_status.get("status")
+            if training_status is not None
+            else manifest.get("package_status")
+        ),
         "tokenizer_fingerprint": tokenizer.fingerprint,
     }
     return model, tokenizer, metadata
