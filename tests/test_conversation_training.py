@@ -76,7 +76,7 @@ class QZ1ConversationTrainerTests(unittest.TestCase):
         tokenizer = ByteConversationTokenizer()
         source = self.make_model(705)
         payload = {
-            "format": "qz1-brain-memory-initial-checkpoint-v1",
+            "format": "qz1-brain-memory-initial-weights-v1",
             "architecture": "QZ1-Brain-Memory-40M",
             "model_config": asdict(source.config),
             "parameter_count": source.parameter_count(trainable_only=False),
