@@ -144,6 +144,12 @@ verified rejection sampling, and end-to-end sleep scheduling remain separate
 follow-on work. See
 [the four-stage QZ1 training plan](docs/FOUR_STAGE_TRAINING_PLAN.md).
 
+## Integrated 40M Brain + Internal Memory model
+
+The `qz1.brain_memory_40m.QZ1BrainMemory40M` target integrates the causal recurrent Brain, trainable Block-Cayley-Delta memory, language head, cognitive controller, and exact-number encoder into one approximately 40M-parameter checkpoint. The runtime fast state is explicit and caller-owned; reset it between independent conversations. The Environment remains external and is not part of this package.
+
+`scripts/build_qz1_40m_package.py` builds the model on CPU and writes a complete source/config/tokenizer/checkpoint package plus ZIP archive. The initial checkpoint is marked untrained and the dataset manifest is empty until a licensed corpus is supplied. See [the 40M Brain + Memory package guide](docs/QZ1_BRAIN_MEMORY_40M.md) for the Colab/Drive commands and Stage-1 conversation trainer.
+
 ## Phase 1 standalone non-verbal Brain
 
 The separate `qmini` package provides a numeric Sensory/Motor socket and
