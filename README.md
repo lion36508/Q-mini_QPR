@@ -88,13 +88,20 @@ See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](doc
 
 ## Q-Mini-LDL v4 cognitive runtime
 
-The v4 slice adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and unimplemented integration points.
+The v4 slice adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. The resumable AdamW trainer supports gradient accumulation and atomic, fingerprint-checked checkpoints; there is no hidden maximum training-step limit. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and remaining integration work.
 
 ## Repository map
 
 | Path | Purpose |
 |---|---|
 | src/qz1/ | Executable mathematical reference kernels |
+| src/qz1/scratchpad.py | Exact register scratchpad and deterministic arithmetic/logic ALU |
+| src/qz1/agenda.py | Epistemic agenda scheduler |
+| src/qz1/cognitive.py | Cognitive control heads and bounded hysteresis halting |
+| src/qz1/cognitive_training.py | Supervised action/opcode/register and uncertainty/residual objectives |
+| src/qz1/v4.py | Attention-free Q-Mini-LDL v4 model wrapper and Nano configuration |
+| src/qz1/runtime.py | Typed ALU dispatch and internal agenda runtime |
+| src/qz1/training.py | Gradient accumulation, optimizer/scheduler, atomic strict-resume checkpoints |
 | tests/ | Automated unit and boundary tests |
 | .github/workflows/ci.yml | Python test/install matrix |
 | docs/CAYLEY_DELTA.md | Dense Cayley-Delta equations, invariants, limits, and test protocol |

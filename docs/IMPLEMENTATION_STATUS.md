@@ -1,7 +1,7 @@
 # Implementation status and compatibility boundary
 
 **Release:** QZ1 reference foundation 0.3.0  
-**Status:** Attention-free causal core plus the first executable Q-Mini-LDL v4 cognitive-runtime slice; no trained checkpoint or production trainer yet.
+**Status:** Attention-free causal core plus executable Q-Mini-LDL v4 cognitive runtime and resumable trainer; no trained checkpoint yet.
 
 ## Implemented in this milestone
 
@@ -79,6 +79,8 @@ fp32. Training autograd retains sequence intermediates; this implementation
 does not claim O(1) backward memory.
 
 ## Q-Mini-LDL v4 cognitive-runtime slice
+
+The optional trainer (`qz1.training.QMiniLDLTrainer`) now provides AdamW, gradient accumulation, optional CUDA fp16/bf16 autocast, constant/cosine scheduling, explicit per-call `max_steps` and no implicit global step cap. It requires cognitive targets by default. Atomic checkpoints store model/optimizer/scheduler/scaler state, progress, Python/Torch RNG state, tokenizer and dataset fingerprints, and a JSON-safe data cursor. Loading rejects mismatched fingerprints. The caller still owns sampler restoration from the saved cursor; checkpoints use pickle and must be trusted.
 
 The optional PyTorch package now includes `qz1.v4.QMiniLDLV4` and `QMiniLDLV4Config`. The model wraps the existing attention-free causal core and emits controller logits for THINK, CALL_ALU, and EMIT, plus typed opcode/register selections, a bounded uncertainty estimate, and a non-negative residual estimate. The controller has a separate supervised trace objective in `qz1.cognitive_training`; `joint_loss` combines it with causal language-model loss when targets are supplied.
 

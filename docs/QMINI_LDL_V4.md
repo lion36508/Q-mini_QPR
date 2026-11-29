@@ -101,7 +101,7 @@ buffers.
 Not yet implemented or claimed:
 - a production tokenizer and trusted number/span extraction;
 - cognitive action/trace dataset and joint supervised training objective;
-- optimizer, scheduler, gradient accumulation, and resumable checkpoints;
+- end-to-end tokenizer, data loader, and sampler integration;
 - autoregressive generation loop that consumes controller decisions;
 - exact-number encoder and round-trip verifier for ALU results;
 - full variational Active Inference / Expected Free Energy optimization;
@@ -109,5 +109,10 @@ Not yet implemented or claimed:
 - 6-bit CSD scale packing and measured multiplier-free kernels;
 - parallelized recurrent kernels, mobile profiling, and hardware energy tests.
 
-The current code is an executable model/runtime foundation, not a trained
-autonomous agent or a verified 10M-parameter quality model.
+## Training engine
+
+The optional `qz1.training.QMiniLDLTrainer` provides AdamW, configurable gradient accumulation, optional CUDA fp16/bf16 autocast, constant/cosine scheduling, and atomic checkpoint writes. There is no hidden maximum-step setting: `max_steps=None` consumes the supplied iterable; callers may set an explicit per-run limit. By default the trainer requires cognitive trace targets so the controller cannot be silently left untrained.
+
+Checkpoint compatibility is strict across model config, trainer config, parameter count, tokenizer fingerprint, and dataset fingerprint. Checkpoints include optimizer/scheduler/scaler state, Python and Torch CPU/CUDA RNG states, progress counters, and a caller-provided JSON-safe data cursor. Exact data-order resumption still depends on the caller restoring its sampler/iterator from that cursor. Checkpoints use PyTorch pickle serialization and must only be loaded from trusted local sources.
+
+The current code is an executable model/runtime and training foundation, not a trained autonomous agent or a verified 10M-parameter quality model.
