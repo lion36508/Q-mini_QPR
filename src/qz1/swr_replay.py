@@ -106,8 +106,10 @@ class HippocampalReverseSWRReplay:
             raise TypeError("state must be a floating-point tensor with at least one dimension")
         if not bool(torch.isfinite(state).all()):
             raise ValueError("state contains NaN or Inf")
-        if isinstance(action, bool) or not isinstance(action, int) or action < 0:
-            raise ValueError("action must be a non-negative integer")
+        if isinstance(action, bool) or not isinstance(action, int):
+            raise TypeError("action must be an integer")
+        if action < 0:
+            raise ValueError("action must be non-negative")
         scalars = (reward, value, next_value)
         if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(float(x)) for x in scalars):
             raise ValueError("reward, value and next_value must be finite real numbers")
