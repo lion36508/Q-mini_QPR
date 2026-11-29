@@ -63,6 +63,75 @@ class ConversationValidationMetrics:
     batches: int
 
 
+def _validate_conversation_batch(
+    input_ids: Tensor,
+    labels: Tensor,
+    attention_mask: Tensor,
+    *,
+    vocab_size: int,
+    device: torch.device,
+    split_name: str,
+) -> None:
+    """Validate token ranges and right-padding once before recurrent chunks.
+
+    This function is deliberately called once per batch, before the hot
+    chunk loop. It permits the trainer/generator to skip repeated accelerator
+    min/max and mask reductions at each chunk while keeping the public
+    recurrent model's default validation strict.
+    """
+    tensors = (input_ids, labels, attention_mask)
+    if not all(isinstance(item, Tensor) and item.ndim == 2 for item in tensors):
+        raise ValueError(f"{split_name} tensors must be rank-2")
+    if input_ids.shape != labels.shape or input_ids.shape != attention_mask.shape:
+        raise ValueError(f"{split_name} tensors must have identical [batch,time] shapes")
+    batch, time = input_ids.shape
+    if batch <= 0 or time < 2:
+        raise ValueError(f"{split_name} batches need a non-empty batch and at least two tokens")
+    if input_ids.dtype not in (torch.int32, torch.int64) or labels.dtype not in (
+        torch.int32, torch.int64
+    ):
+        raise TypeError(f"{split_name} token IDs and labels must be integer tensors")
+    if attention_mask.dtype != torch.bool:
+        raise TypeError(f"{split_name} attention_mask must be boolean")
+    if any(item.device != device for item in tensors):
+        raise ValueError(f"{split_name} tensors must share the trainer/model device")
+
+    lengths = attention_mask.sum(dim=1)
+    expected_mask = (
+        torch.arange(time, device=device).unsqueeze(0)
+        < lengths.unsqueeze(1)
+    )
+    invalid_ids = ((input_ids < 0) | (input_ids >= vocab_size)).any()
+    invalid_labels = (
+        labels.ne(IGNORE_INDEX)
+        & ((labels < 0) | (labels >= vocab_size))
+    ).any()
+    invalid_rows = lengths.le(0).any()
+    invalid_padding = (
+        (~attention_mask) & labels.ne(IGNORE_INDEX)
+    ).any()
+    invalid_mask_layout = attention_mask.ne(expected_mask).any()
+    violations = torch.stack((
+        invalid_ids,
+        invalid_labels,
+        invalid_rows,
+        invalid_padding,
+        invalid_mask_layout,
+    )).any()
+    if bool(violations.item()):
+        # Additional scalar reads occur only on the error path to give a
+        # precise diagnosis without imposing multiple barriers on valid data.
+        if bool(invalid_ids.item()):
+            raise ValueError(f"{split_name} input_ids contains an out-of-vocabulary token")
+        if bool(invalid_labels.item()):
+            raise ValueError(f"{split_name} labels contain an invalid token ID")
+        if bool(invalid_rows.item()):
+            raise ValueError(f"{split_name} contains an empty conversation row")
+        if bool(invalid_padding.item()):
+            raise ValueError(f"{split_name} padded positions must use ignore_index")
+        raise ValueError(f"{split_name} attention_mask must be contiguous right-padding")
+
+
 def _cpu_tree(value):
     if isinstance(value, Tensor):
         return value.detach().cpu().clone()
@@ -218,8 +287,14 @@ class QZ1ConversationTrainer:
             raise TypeError("input_ids and labels must use integer dtypes")
         if attention_mask.dtype != torch.bool:
             raise TypeError("attention_mask must be boolean")
-        if any(item.device != self.device for item in (input_ids, labels, attention_mask)):
-            raise ValueError("batch tensors must already be on the trainer device")
+        _validate_conversation_batch(
+            input_ids,
+            labels,
+            attention_mask,
+            vocab_size=self.model.config.vocab_size,
+            device=self.device,
+            split_name="training",
+        )
 
         valid_targets = (
             attention_mask[:, :-1]
@@ -463,16 +538,14 @@ def evaluate_conversations(
             input_ids = raw_batch["input_ids"].to(target_device)
             labels = raw_batch["labels"].to(target_device)
             attention_mask = raw_batch["attention_mask"].to(target_device)
-            if (
-                input_ids.ndim != 2
-                or labels.shape != input_ids.shape
-                or attention_mask.shape != input_ids.shape
-            ):
-                raise ValueError("validation tensors must share [batch,time] shape")
-            if attention_mask.dtype != torch.bool:
-                raise TypeError("validation attention_mask must be boolean")
-            if input_ids.shape[0] <= 0 or input_ids.shape[1] < 2:
-                raise ValueError("validation batches require at least two sequence positions")
+            _validate_conversation_batch(
+                input_ids,
+                labels,
+                attention_mask,
+                vocab_size=model.config.vocab_size,
+                device=target_device,
+                split_name="validation",
+            )
             valid_targets = (
                 attention_mask[:, :-1]
                 & attention_mask[:, 1:]
