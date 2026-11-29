@@ -354,7 +354,7 @@ class ContactGaugeRefiner(nn.Module):
         )
         action = torch.zeros((*q.shape[:-1], 1), device=q.device, dtype=dtype)
         gamma = self.damping.to(dtype=dtype)
-        energy_before = self._energy(q, p, target)
+        energy_before = self._energy(q, p, target) + gamma * action.squeeze(-1)
         h = self.step_size
         for _ in range(self.steps):
             k1q, k1p, k1s = self._derivative(q, p, action, target, gamma)
@@ -370,9 +370,11 @@ class ContactGaugeRefiner(nn.Module):
             q = q + (h / 6.0) * (k1q + 2*k2q + 2*k3q + k4q)
             p = p + (h / 6.0) * (k1p + 2*k2p + 2*k3p + k4p)
             action = action + (h / 6.0) * (k1s + 2*k2s + 2*k3s + k4s)
+        contact_action = action.squeeze(-1)
+        energy_after = self._energy(q, p, target) + gamma * contact_action
         return ContactGaugeOutput(
-            q.to(state.dtype), p.to(state.dtype), action.squeeze(-1),
-            energy_before, self._energy(q, p, target), gamma,
+            q.to(state.dtype), p.to(state.dtype), contact_action,
+            energy_before, energy_after, gamma,
         )
 
 
