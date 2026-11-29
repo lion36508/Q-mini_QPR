@@ -130,6 +130,18 @@ def main() -> int:
     else:
         device = torch.device("cpu")
 
+    package_manifest = json.loads(
+        (package / "manifest.json").read_text(encoding="utf-8")
+    )
+    if (
+        not isinstance(package_manifest, dict)
+        or package_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
+        or package_manifest.get("package_status") not in (
+            "initialized_not_trained", "training_in_progress"
+        )
+        or package_manifest.get("components", {}).get("environment", {}).get("included") is not False
+    ):
+        raise ValueError("package manifest is not a valid environment-free QZ1 40M model")
     tokenizer = ByteConversationTokenizer.load(package / "tokenizer.json")
     dataset_path, dataset_fingerprint = resolve_approved_dataset(
         package, args.train_jsonl
