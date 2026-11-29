@@ -116,6 +116,19 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 loaded_model.session_fingerprint,
                 loaded_metadata["session_fingerprint"],
             )
+            expected_session_fingerprint = hashlib.sha256(
+                (
+                    hashlib.sha256(
+                        (folder / "initial_checkpoint.pt").read_bytes()
+                    ).hexdigest()
+                    + ":"
+                    + loaded_tokenizer.fingerprint
+                ).encode("ascii")
+            ).hexdigest()
+            self.assertEqual(
+                loaded_metadata["session_fingerprint"],
+                expected_session_fingerprint,
+            )
             state = loaded_model.initial_memory_state(batch_size=1)
             self.assertEqual(
                 state.model_fingerprint,
