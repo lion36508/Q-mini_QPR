@@ -55,6 +55,14 @@ class ConversationTrainStep:
     step: int
 
 
+@dataclass(frozen=True)
+class ConversationValidationMetrics:
+    loss: float
+    perplexity: float
+    supervised_tokens: int
+    batches: int
+
+
 def _cpu_tree(value):
     if isinstance(value, Tensor):
         return value.detach().cpu().clone()
@@ -411,9 +419,132 @@ class QZ1ConversationTrainer:
         return data_cursor
 
 
+@torch.no_grad()
+def evaluate_conversations(
+    model: QZ1BrainMemory40M,
+    batches,
+    *,
+    chunk_size: int = 128,
+    device: Optional[torch.device | str] = None,
+) -> ConversationValidationMetrics:
+    """Evaluate masked assistant next-token loss without updating any weights.
+
+    Validation uses a fresh recurrent state per conversation batch, carries
+    memory between chronological chunks, and scores chunk-boundary targets
+    exactly once. The caller must provide a held-out dataset with its own
+    approved manifest entry and fingerprint.
+    """
+    if not isinstance(model, QZ1BrainMemory40M):
+        raise TypeError("model must be QZ1BrainMemory40M")
+    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size <= 0:
+        raise ValueError("chunk_size must be a positive integer")
+    target_device = (
+        torch.device(device) if device is not None
+        else next(model.parameters()).device
+    )
+    model.to(target_device)
+    was_training = model.training
+    model.eval()
+    total_loss = 0.0
+    total_targets = 0
+    batch_count = 0
+    try:
+        for raw_batch in batches:
+            if not isinstance(raw_batch, dict) or not {
+                "input_ids", "labels", "attention_mask"
+            }.issubset(raw_batch):
+                raise ValueError("each validation batch needs input_ids, labels and attention_mask")
+            input_ids = raw_batch["input_ids"].to(target_device)
+            labels = raw_batch["labels"].to(target_device)
+            attention_mask = raw_batch["attention_mask"].to(target_device)
+            if (
+                input_ids.ndim != 2
+                or labels.shape != input_ids.shape
+                or attention_mask.shape != input_ids.shape
+            ):
+                raise ValueError("validation tensors must share [batch,time] shape")
+            if attention_mask.dtype != torch.bool:
+                raise TypeError("validation attention_mask must be boolean")
+            if input_ids.shape[0] <= 0 or input_ids.shape[1] < 2:
+                raise ValueError("validation batches require at least two sequence positions")
+            valid_targets = (
+                attention_mask[:, :-1]
+                & attention_mask[:, 1:]
+                & labels[:, 1:].ne(IGNORE_INDEX)
+            )
+            batch_targets = int(valid_targets.sum().item())
+            if batch_targets == 0:
+                continue
+
+            memory_state = model.initial_memory_state(batch_size=input_ids.shape[0])
+            batch_loss = 0.0
+            time = input_ids.shape[1]
+            for start in range(0, time, chunk_size):
+                end = min(time, start + chunk_size)
+                run = model.forward_with_memory_state(
+                    input_ids[:, start:end],
+                    memory_state,
+                    attention_mask=attention_mask[:, start:end],
+                )
+                logits = run.output.logits
+                chunk_loss = None
+                if end - start > 1:
+                    local_targets = labels[:, start + 1:end]
+                    local_valid = (
+                        attention_mask[:, start:end - 1]
+                        & attention_mask[:, start + 1:end]
+                        & local_targets.ne(IGNORE_INDEX)
+                    )
+                    if bool(local_valid.any()):
+                        chunk_loss = F.cross_entropy(
+                            logits[:, :-1, :][local_valid],
+                            local_targets[local_valid].to(dtype=torch.long),
+                            reduction="sum",
+                        )
+                if end < time:
+                    boundary_targets = labels[:, end]
+                    boundary_valid = (
+                        attention_mask[:, end - 1]
+                        & attention_mask[:, end]
+                        & boundary_targets.ne(IGNORE_INDEX)
+                    )
+                    if bool(boundary_valid.any()):
+                        boundary_loss = F.cross_entropy(
+                            logits[:, -1, :][boundary_valid],
+                            boundary_targets[boundary_valid].to(dtype=torch.long),
+                            reduction="sum",
+                        )
+                        chunk_loss = (
+                            boundary_loss if chunk_loss is None
+                            else chunk_loss + boundary_loss
+                        )
+                if chunk_loss is not None:
+                    batch_loss += float(chunk_loss.float().cpu().item())
+                memory_state = run.memory_state.detach()
+
+            total_loss += batch_loss
+            total_targets += batch_targets
+            batch_count += 1
+    finally:
+        model.train(was_training)
+
+    if total_targets == 0:
+        raise ValueError("validation split contains no supervised assistant tokens")
+    mean_loss = total_loss / float(total_targets)
+    perplexity = math.exp(mean_loss) if mean_loss < 700.0 else float("inf")
+    return ConversationValidationMetrics(
+        loss=mean_loss,
+        perplexity=perplexity,
+        supervised_tokens=total_targets,
+        batches=batch_count,
+    )
+
+
 __all__ = [
     "ConversationTrainStep",
     "ConversationTrainerConfig",
+    "ConversationValidationMetrics",
     "QZ1ConversationTrainer",
+    "evaluate_conversations",
     "load_initial_checkpoint",
 ]
