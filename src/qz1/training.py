@@ -144,15 +144,15 @@ class QMiniLDLTrainer:
 
         self.model = model
         self.config = config
-        self.device = torch.device(device) if device is not None else next(model.parameters()).device
-        self.model.to(self.device)
-        if self.device.type == "tpu":
+        if device is not None and str(device).split(":", 1)[0] == "tpu":
             try:
                 import torch_tpu  # noqa: F401 - registers the native PyTorch TPU backend
             except ImportError as exc:
                 raise RuntimeError(
                     "device='tpu' requires the current torch_tpu package"
                 ) from exc
+        self.device = torch.device(device) if device is not None else next(model.parameters()).device
+        self.model.to(self.device)
         if config.precision != "fp32" and self.device.type != "cuda":
             raise ValueError(
                 "fp16/bf16 autocast is currently supported only on CUDA; "
