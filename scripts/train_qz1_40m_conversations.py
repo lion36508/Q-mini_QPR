@@ -411,10 +411,7 @@ def main() -> int:
     if (
         not isinstance(package_manifest, dict)
         or package_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
-        or package_manifest.get("package_status") not in (
-            "initialized_not_trained",
-            "training_in_progress",
-        )
+        or package_manifest.get("package_status") != "initialized_not_trained"
         or package_manifest.get("components", {}).get("environment", {}).get("included") is not False
         or package_manifest.get("training_system", {}).get("included") is not False
     ):
@@ -476,6 +473,7 @@ def main() -> int:
     )
 
     training_status_path = training_dir / "training_status.json"
+    model_manifest_digest = sha256_file(model_package / "manifest.json")
     if training_status_path.is_file() and not args.overwrite_checkpoint:
         training_status = json.loads(
             training_status_path.read_text(encoding="utf-8")
@@ -485,16 +483,28 @@ def main() -> int:
             or training_status.get("format") != "qz1-training-status-v1"
         ):
             raise ValueError("unsupported training_status.json")
+        if training_status.get("model_package_manifest_sha256") != model_manifest_digest:
+            raise ValueError("training workspace is bound to a different model package")
+        if training_status.get("tokenizer_fingerprint") != tokenizer.fingerprint:
+            raise ValueError("training workspace tokenizer fingerprint mismatch")
     else:
         training_status = {
             "format": "qz1-training-status-v1",
             "status": "not_started",
+            "model_package_manifest_sha256": model_manifest_digest,
+            "model_package_revision": package_manifest.get("source_revision"),
+            "tokenizer_fingerprint": tokenizer.fingerprint,
+            "device": "cpu",
+            "precision": "float32",
+            "cpu_threads": args.cpu_threads,
         }
 
     checkpoint_dir = training_dir / "checkpoints"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = checkpoint_dir / "latest_checkpoint.pt"
     best_checkpoint_path = checkpoint_dir / "best_validation_checkpoint.pt"
+    latest_model_weights_path = checkpoint_dir / "latest_model_weights.pt"
+    best_model_weights_path = checkpoint_dir / "best_model_weights.pt"
     best_loss_path = checkpoint_dir / "best_validation.json"
     reports_dir = training_dir / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -506,6 +516,8 @@ def main() -> int:
         for stale in (
             checkpoint_path,
             best_checkpoint_path,
+            latest_model_weights_path,
+            best_model_weights_path,
             best_loss_path,
             validation_log_path,
             training_status_path,
@@ -522,18 +534,23 @@ def main() -> int:
                 raise ValueError("best validation metadata must be a JSON object")
             best_validation_loss = float(best_payload["loss"])
             recorded_digest = best_payload.get("checkpoint_sha256")
+            recorded_weights_digest = best_payload.get("model_weights_sha256")
             if (
                 not math.isfinite(best_validation_loss)
                 or not isinstance(recorded_digest, str)
                 or sha256_file(best_checkpoint_path) != recorded_digest
+                or not isinstance(recorded_weights_digest, str)
+                or not best_model_weights_path.is_file()
+                or sha256_file(best_model_weights_path) != recorded_weights_digest
             ):
-                raise ValueError("best-validation checkpoint integrity check failed")
-        elif best_loss_path.exists() or best_checkpoint_path.exists():
+                raise ValueError("best-validation checkpoint or inference weights failed integrity checks")
+        elif best_loss_path.exists() or best_checkpoint_path.exists() or best_model_weights_path.exists():
             # A crash between the best-checkpoint and best-metadata atomic
             # writes leaves an orphan. Discard the orphan and recompute it
             # from the next fully validated epoch.
             best_loss_path.unlink(missing_ok=True)
             best_checkpoint_path.unlink(missing_ok=True)
+            best_model_weights_path.unlink(missing_ok=True)
 
     if args.max_steps is None or trainer.step_count < args.max_steps:
         training_status.update({
@@ -550,6 +567,11 @@ def main() -> int:
             "warmup_steps": effective_warmup_steps,
             "total_steps": total_training_steps,
             "min_learning_rate_ratio": args.min_learning_rate_ratio,
+            "cpu_threads": args.cpu_threads,
+            "precision": "float32",
+            "device": "cpu",
+            "model_package_manifest_sha256": model_manifest_digest,
+            "tokenizer_fingerprint": tokenizer.fingerprint,
             "started_step": trainer.step_count,
             "global_step": trainer.step_count,
             "data_cursor": cursor,
@@ -582,12 +604,20 @@ def main() -> int:
     starting_step = trainer.step_count
     if args.max_steps is not None and trainer.step_count >= args.max_steps:
         digest = trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
+        model_digest = export_model_weights(
+            model, latest_model_weights_path, step=trainer.step_count,
+            tokenizer_fingerprint=tokenizer.fingerprint,
+        )
         training_status.update({
             "global_step": trainer.step_count,
             "data_cursor": cursor,
+            "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
             "latest_checkpoint_sha256": digest,
+            "latest_model_weights": "checkpoints/latest_model_weights.pt",
+            "latest_model_weights_sha256": model_digest,
+            "latest_model_weights_step": trainer.step_count,
         })
-        write_package_manifest(training_status_path, training_status)
+        write_training_status(training_status_path, training_status)
         print(json.dumps({
             "status": "already_at_max_steps",
             "global_step": trainer.step_count,
@@ -617,13 +647,21 @@ def main() -> int:
                 digest = trainer.save_checkpoint(
                     checkpoint_path, data_cursor=next_cursor
                 )
+                model_digest = export_model_weights(
+                    model, latest_model_weights_path, step=trainer.step_count,
+                    tokenizer_fingerprint=tokenizer.fingerprint,
+                )
                 training_status.update({
                     "status": "training_in_progress",
                     "global_step": trainer.step_count,
                     "data_cursor": next_cursor,
+                    "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
                     "latest_checkpoint_sha256": digest,
+                    "latest_model_weights": "checkpoints/latest_model_weights.pt",
+                    "latest_model_weights_sha256": model_digest,
+                    "latest_model_weights_step": trainer.step_count,
                 })
-                write_package_manifest(training_status_path, training_status)
+                write_training_status(training_status_path, training_status)
                 print(json.dumps({
                     "step": metrics.step,
                     "loss": metrics.loss,
@@ -645,13 +683,21 @@ def main() -> int:
                     digest = trainer.save_checkpoint(
                         checkpoint_path, data_cursor=next_cursor
                     )
+                    model_digest = export_model_weights(
+                        model, latest_model_weights_path, step=trainer.step_count,
+                        tokenizer_fingerprint=tokenizer.fingerprint,
+                    )
                     training_status.update({
                         "status": "training_in_progress",
                         "global_step": trainer.step_count,
                         "data_cursor": next_cursor,
+                        "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
                         "latest_checkpoint_sha256": digest,
+                        "latest_model_weights": "checkpoints/latest_model_weights.pt",
+                        "latest_model_weights_sha256": model_digest,
+                        "latest_model_weights_step": trainer.step_count,
                     })
-                    write_package_manifest(training_status_path, training_status)
+                    write_training_status(training_status_path, training_status)
                     stop = True
                 break
         if stop:
@@ -691,6 +737,10 @@ def main() -> int:
             best_digest = trainer.save_checkpoint(
                 best_checkpoint_path, data_cursor=cursor
             )
+            best_model_digest = export_model_weights(
+                model, best_model_weights_path, step=trainer.step_count,
+                tokenizer_fingerprint=tokenizer.fingerprint,
+            )
             best_payload = {
                 "epoch": epoch + 1,
                 "global_step": trainer.step_count,
@@ -700,6 +750,7 @@ def main() -> int:
                     if math.isfinite(validation_metrics.perplexity) else None
                 ),
                 "checkpoint_sha256": best_digest,
+                "model_weights_sha256": best_model_digest,
                 "validation_sha256": validation_fingerprint,
             }
             best_tmp = best_loss_path.with_suffix(".tmp")
@@ -716,19 +767,36 @@ def main() -> int:
         latest_digest = trainer.save_checkpoint(
             checkpoint_path, data_cursor=cursor
         )
+        latest_model_digest = export_model_weights(
+            model, latest_model_weights_path, step=trainer.step_count,
+            tokenizer_fingerprint=tokenizer.fingerprint,
+        )
         training_status.update({
             "status": "training_in_progress",
             "global_step": trainer.step_count,
             "data_cursor": cursor,
+            "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
             "latest_checkpoint_sha256": latest_digest,
+            "latest_model_weights": "checkpoints/latest_model_weights.pt",
+            "latest_model_weights_sha256": latest_model_digest,
+            "latest_model_weights_step": trainer.step_count,
             "last_validation": validation_record,
             "best_validation_loss": best_validation_loss,
             "best_checkpoint_sha256": (
                 best_payload["checkpoint_sha256"] if best_payload is not None
                 else None
             ),
+            "best_model_weights": (
+                "checkpoints/best_model_weights.pt" if best_payload is not None else None
+            ),
+            "best_model_weights_sha256": (
+                best_payload["model_weights_sha256"] if best_payload is not None else None
+            ),
+            "best_model_weights_step": (
+                best_payload["global_step"] if best_payload is not None else None
+            ),
         })
-        write_package_manifest(training_status_path, training_status)
+        write_training_status(training_status_path, training_status)
         print(json.dumps({
             "status": "epoch_validated",
             **validation_record,
@@ -741,6 +809,10 @@ def main() -> int:
         raise ValueError("the approved dataset produced no trainable conversation batches")
     final_cursor = cursor if not stop else next_cursor
     digest = trainer.save_checkpoint(checkpoint_path, data_cursor=final_cursor)
+    latest_model_digest = export_model_weights(
+        model, latest_model_weights_path, step=trainer.step_count,
+        tokenizer_fingerprint=tokenizer.fingerprint,
+    )
     training_status.update({
         "format": "qz1-training-status-v1",
         "status": (
@@ -758,6 +830,9 @@ def main() -> int:
         ),
         "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
         "latest_checkpoint_sha256": digest,
+        "latest_model_weights": "checkpoints/latest_model_weights.pt",
+        "latest_model_weights_sha256": latest_model_digest,
+        "latest_model_weights_step": trainer.step_count,
         "best_checkpoint": (
             "checkpoints/best_validation_checkpoint.pt"
             if best_checkpoint_path.is_file() else None
@@ -766,8 +841,17 @@ def main() -> int:
             best_payload["checkpoint_sha256"] if best_payload is not None
             else None
         ),
+        "best_model_weights": (
+            "checkpoints/best_model_weights.pt" if best_payload is not None else None
+        ),
+        "best_model_weights_sha256": (
+            best_payload["model_weights_sha256"] if best_payload is not None else None
+        ),
+        "best_model_weights_step": (
+            best_payload["global_step"] if best_payload is not None else None
+        ),
     })
-    write_package_manifest(training_status_path, training_status)
+    write_training_status(training_status_path, training_status)
     print(json.dumps({
         "status": "training_stopped",
         "global_step": trainer.step_count,
