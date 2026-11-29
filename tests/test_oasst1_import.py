@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: Apache-2.0
+import unittest
+
+from scripts.import_oasst1_english import (
+    SAFETY_LABELS,
+    _row_is_usable,
+    build_conversation_paths,
+)
+
+
+def row(message_id, parent_id, role, content, *, rank=None, lang="en",
+        synthetic=False, deleted=False, review_result=True, labels=None):
+    if labels is None:
+        labels = {
+            "name": list(SAFETY_LABELS) + ["quality"],
+            "value": [0, 0, 0, 0, 0, 0, 0.9],
+        }
+    return {
+        "message_id": message_id,
+        "parent_id": parent_id,
+        "message_tree_id": "tree-a",
+        "role": role,
+        "text": content,
+        "lang": lang,
+        "synthetic": synthetic,
+        "deleted": deleted,
+        "review_result": review_result,
+        "tree_state": "ready_for_export",
+        "rank": rank,
+        "labels": labels,
+        "created_date": f"2023-01-01T00:00:0{len(message_id)}+00:00",
+    }
+
+
+class OASST1EnglishImporterTests(unittest.TestCase):
+    def test_uses_only_clean_english_human_reviewed_best_answer_paths(self):
+        rows = [
+            row("u1", None, "prompter", "  Hello  "),
+            row("a1", "u1", "assistant", "Hello there.", rank=0),
+            row("a2", "u1", "assistant", "Lower ranked answer.", rank=1),
+            row("u2", "a1", "prompter", "Can you help?"),
+            row("a3", "u2", "assistant", "Yes, I can help.", rank=0),
+            row("u-hi", None, "prompter", "नमस्ते", lang="hi"),
+            row("u-synth", None, "prompter", "synthetic", synthetic=True),
+            row("u-deleted", None, "prompter", "deleted", deleted=True),
+            row("u-unreviewed", None, "prompter", "unreviewed", review_result=False),
+            row(
+                "u-pii", None, "prompter", "unsafe",
+                labels={
+                    "name": list(SAFETY_LABELS),
+                    "value": [0, 0, 0, 0, 1, 0],
+                },
+            ),
+        ]
+        conversations, report = build_conversation_paths(rows)
+        self.assertEqual(len(conversations), 1)
+        self.assertEqual(conversations[0]["messages"], [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Hello there."},
+            {"role": "user", "content": "Can you help?"},
+            {"role": "assistant", "content": "Yes, I can help."},
+        ])
+        self.assertEqual(report["exported_conversations"], 1)
+        self.assertEqual(report["eligible_english_messages"], 4)
+
+    def test_missing_safety_labels_fail_closed(self):
+        candidate = row("u1", None, "prompter", "Hi", labels={})
+        self.assertFalse(_row_is_usable(candidate))
+
+    def test_overlong_paths_are_removed_without_truncation(self):
+        rows = [
+            row("u1", None, "prompter", "Question"),
+            row("a1", "u1", "assistant", "An answer that exceeds the byte token limit.", rank=0),
+        ]
+        conversations, report = build_conversation_paths(
+            rows, max_conversation_tokens=12
+        )
+        self.assertEqual(conversations, [])
+        self.assertEqual(report["overlong_paths_removed"], 1)
+
+    def test_conversation_paths_require_alternating_roles_and_assistant_ending(self):
+        rows = [
+            row("u1", None, "prompter", "Question"),
+            row("a1", "u1", "assistant", "Answer", rank=0),
+            row("a2", "a1", "assistant", "Consecutive assistant", rank=0),
+        ]
+        conversations, report = build_conversation_paths(rows)
+        self.assertEqual(conversations, [])
+        self.assertEqual(report["invalid_paths_removed"], 1)
+
+    def test_duplicate_conversation_paths_are_deduplicated_after_normalization(self):
+        rows = [
+            row("u1", None, "prompter", "Hello"),
+            row("a1", "u1", "assistant", "Welcome", rank=0),
+            row("u2", None, "prompter", "  Hello  "),
+            row("a2", "u2", "assistant", "Welcome  ", rank=0),
+        ]
+        conversations, report = build_conversation_paths(rows)
+        self.assertEqual(len(conversations), 1)
+        self.assertEqual(report["duplicate_paths_removed"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
