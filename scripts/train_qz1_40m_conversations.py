@@ -53,8 +53,8 @@ def resolve_approved_dataset(
     if (
         not isinstance(relative_name, str)
         or not relative_name
-        or "\\\\" in relative_name
-        or "\\x00" in relative_name
+        or "\\" in relative_name
+        or "\x00" in relative_name
     ):
         raise ValueError("training dataset path must be a canonical relative path")
     relative_path = Path(relative_name)
@@ -78,8 +78,7 @@ def resolve_approved_dataset(
     if not data_root.is_dir():
         raise FileNotFoundError(data_root)
 
-    source_link = data_root / relative_path
-    source = source_link.resolve()
+    source = (data_root / relative_path).resolve()
     try:
         source.relative_to(data_root)
     except ValueError as exc:
