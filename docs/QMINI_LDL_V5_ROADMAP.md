@@ -48,7 +48,8 @@ complexity and end-to-end utility are demonstrated.
 - [x] Independent Lorentz dual-space reference module: bounded tangent radius,
   stable sinh(z)/z, float32 geometry, bounded learnable curvature, Lorentz
   distance and Euclidean/hyperbolic score.
-- [ ] Five-symbol integer packing/decode and quantization reference-kernel audit.
+- [x] Canonical base-5 byte decoder uses exact reciprocal multiply/shift for all 125 valid byte values; exhaustive test added.
+- [ ] Kurtosis-adaptive Lloyd-Max calibration and compact CSD scale encoding (current group scale remains a Python-float reference).
 - [ ] Quantized linear reference path and numerical error tests.
 - [ ] End-to-end integration after parity and performance tests.
 
