@@ -15,6 +15,7 @@ import copy
 import hashlib
 import json
 import math
+from fractions import Fraction
 from dataclasses import asdict, dataclass
 from typing import Callable, Optional, Sequence
 
@@ -444,6 +445,9 @@ class QZ1UnifiedManifoldLM(nn.Module):
         self.config = config
         base = config.base
         self.base = QMiniLDLV4(base)
+        # ExactScratchpad also returns booleans for comparisons and logic.
+        # Keep their type distinct from integer 0/1 in the neural feature bridge.
+        self.boolean_embedding = nn.Embedding(2, base.model_dim)
         self.cayley_multipole = CayleyMultiPoleMemory(
             base.model_dim, base.num_heads, base.key_dim, base.value_dim,
             num_poles=config.multipole_count,
@@ -937,8 +941,32 @@ class QZ1UnifiedManifoldLM(nn.Module):
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         initial_multipole_states: Optional[Sequence[Optional[Tensor]]] = None,
     ) -> QZ1ExactInjectionOutput:
-        core_result = self.base.inject_exact_result(
-            values,
+        """Inject exact integers, Fractions and booleans with typed neural features."""
+        if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+            raise TypeError("values must be a sequence of exact int/Fraction/bool values")
+        if not values:
+            raise ValueError("at least one exact ALU value is required")
+        features = []
+        for index, value in enumerate(values):
+            if isinstance(value, bool):
+                boolean_id = torch.tensor(
+                    [int(value)],
+                    device=self.boolean_embedding.weight.device,
+                    dtype=torch.long,
+                )
+                feature = self.boolean_embedding(boolean_id)[0]
+            elif isinstance(value, (int, Fraction)):
+                if isinstance(value, bool):
+                    raise AssertionError("boolean branch must be handled before integer branch")
+                feature = self.base.number_encoder([value])[0]
+            else:
+                raise TypeError(
+                    f"values[{index}] must be an exact int, fractions.Fraction, or bool"
+                )
+            features.append(feature)
+        exact_features = torch.stack(features, dim=0)
+        core_result = self.base.core.inject_exact_feature(
+            exact_features,
             initial_states=initial_states,
             initial_power_law_states=initial_power_law_states,
         )
