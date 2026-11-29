@@ -39,9 +39,9 @@ def verify_workspace_binding(
 
     workspace_path = training_root / "workspace.json"
     model_manifest_path = model_root / "manifest.json"
-    if not workspace_path.is_file():
+    if workspace_path.is_symlink() or not workspace_path.is_file():
         raise FileNotFoundError(workspace_path)
-    if not model_manifest_path.is_file():
+    if model_manifest_path.is_symlink() or not model_manifest_path.is_file():
         raise FileNotFoundError(model_manifest_path)
 
     workspace = json.loads(workspace_path.read_text(encoding="utf-8"))
