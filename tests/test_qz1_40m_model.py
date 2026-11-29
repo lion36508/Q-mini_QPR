@@ -61,6 +61,14 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
         self.assertEqual(len(output.states), 2)
         self.assertEqual(run.memory_state.format, model.MEMORY_STATE_FORMAT)
         self.assertEqual(run.memory_state.batch_size, 1)
+        snapshot = run.memory_state.state_dict()
+        restored_state = type(state).from_state_dict(snapshot)
+        self.assertEqual(restored_state.format, model.MEMORY_STATE_FORMAT)
+        self.assertEqual(restored_state.batch_size, 1)
+        for actual, restored in zip(
+            run.memory_state.layer_states, restored_state.layer_states
+        ):
+            torch.testing.assert_close(actual.cpu(), restored)
         for layer_state in run.memory_state.layer_states:
             self.assertEqual(tuple(layer_state.shape), (1, 2, 8, 8))
         self.assertEqual(model.memory_state_bytes_per_stream_fp32, 2 * 2 * 8 * 8 * 4)
