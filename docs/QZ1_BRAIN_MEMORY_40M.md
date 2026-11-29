@@ -74,7 +74,7 @@ The builder initializes the complete model on CPU with a deterministic seed and 
 - MODEL_CARD.md, manifest.json, SHA256SUMS;
 - a ZIP archive alongside the package directory.
 
-The package is self-contained for source and model initialization, but it does not contain a licensed conversation corpus or learned weights. Its initialized checkpoint must not be presented as a trained assistant. The builder checks the parameter count before writing and uses temporary output before replacing the destination.
+The package is self-contained for source and model initialization, but it does not contain a licensed conversation corpus or learned weights. Its initialized checkpoint must not be presented as a trained assistant. The builder checks the parameter count before writing and uses temporary output before replacing the destination. The root manifest and release checksum file cover immutable code/config/tokenizer/initial-weight files; data/dataset_manifest.json is intentionally mutable so approved corpus provenance can be added later. Training data files are checked against their own manifest SHA-256 and license/provenance fields before they are read.
 
 ### Google Colab / Drive
 
@@ -258,7 +258,7 @@ After at least one training checkpoint exists, launch the chat interface:
       --device cpu \
       --session-state /content/drive/MyDrive/QZ1-chat-session.pt
 
-The CLI selects the best-validation checkpoint when present, otherwise the latest checkpoint. It refuses to run on the random step-zero initialization unless --allow-untrained is explicitly supplied for an interface smoke test. It also refuses a trained checkpoint that has not passed held-out validation unless --allow-unvalidated is explicitly supplied for debugging. /reset clears the recurrent memory; /exit closes the session. The optional session-state file stores only this conversation's portable recurrent memory, not model weights or chat transcripts. Its fingerprint binds it to the exact checkpoint and tokenizer; switching checkpoints requires a fresh session. Keep it private and never reuse it for another user.
+The CLI selects the best-validation checkpoint when present, otherwise the latest checkpoint. It refuses to run on the random step-zero initialization unless --allow-untrained is explicitly supplied for an interface smoke test. It also refuses a trained checkpoint that has not passed held-out validation unless --allow-unvalidated is explicitly supplied for debugging. /reset clears the recurrent memory; /exit closes the session. The optional session-state file stores only this conversation's portable recurrent memory, not model weights or chat transcripts. Its fingerprint binds it to the exact checkpoint SHA-256 and tokenizer fingerprint; switching checkpoints or tokenizers requires a fresh session. Keep it private and never reuse it for another user.
 
 Chat inference is constrained to UTF-8 byte tokens plus the assistant message-end marker. Internal protocol IDs (tool, think, ALU, pad, role markers) cannot be emitted as user-visible text. The chat wrapper intentionally does not execute cognitive controller commands or Environment actions.
 
