@@ -757,3 +757,63 @@ class QZ1CognitiveBrain(nn.Module):
             F.smooth_l1_loss(output.pred_next_obs, obs_target)
             + F.smooth_l1_loss(output.pred_next_vit, vitals_target)
         )
+
+    def compute_sequence_self_supervised_loss(
+        self,
+        output: BrainOutput,
+        packet: SensoryPacket,
+        *,
+        valid_mask: Optional[Tensor] = None,
+    ) -> Tensor:
+        """Align each prediction at t with the observed state at t+1.
+
+        Transitions whose target begins a new episode are excluded. An optional
+        [B,T] boolean mask can additionally exclude padding or caller-invalid
+        observations. No rewards, task labels, or environment rules are used.
+        """
+        if not isinstance(output, BrainOutput):
+            raise TypeError("output must be a BrainOutput")
+        batch, time, reset = self._validate_packet(packet)
+        if tuple(output.pred_next_obs.shape) != tuple(packet.obs.shape):
+            raise ValueError("pred_next_obs must match packet.obs shape")
+        if tuple(output.pred_next_vit.shape) != tuple(packet.vitals.shape):
+            raise ValueError("pred_next_vit must match packet.vitals shape")
+        if output.pred_next_obs.device != packet.obs.device or output.pred_next_vit.device != packet.vitals.device:
+            raise ValueError("predictions and packet must share a device")
+        if valid_mask is None:
+            valid = torch.ones(
+                batch, time, dtype=torch.bool, device=packet.obs.device
+            )
+        else:
+            if not isinstance(valid_mask, Tensor) or tuple(valid_mask.shape) != (batch, time):
+                raise ValueError("valid_mask must have shape [B,T]")
+            if valid_mask.dtype != torch.bool or valid_mask.device != packet.obs.device:
+                raise TypeError("valid_mask must be boolean and share the packet device")
+            valid = valid_mask
+        if time < 2:
+            return (
+                output.pred_next_obs.sum() * 0.0
+                + output.pred_next_vit.sum() * 0.0
+            )
+        transitions = valid[:, :-1] & valid[:, 1:] & (~reset[:, 1:])
+        if not bool(transitions.any()):
+            return (
+                output.pred_next_obs.sum() * 0.0
+                + output.pred_next_vit.sum() * 0.0
+            )
+
+        obs_target = sanitize_signal(
+            packet.obs[:, 1:].to(dtype=output.pred_next_obs.dtype)
+        )
+        vitals_target = sanitize_signal(
+            packet.vitals[:, 1:].to(dtype=output.pred_next_vit.dtype)
+        )
+        obs_error = F.smooth_l1_loss(
+            output.pred_next_obs[:, :-1], obs_target, reduction="none"
+        ).mean(dim=-1)
+        vitals_error = F.smooth_l1_loss(
+            output.pred_next_vit[:, :-1], vitals_target, reduction="none"
+        ).mean(dim=-1)
+        per_transition = obs_error + vitals_error
+        weights = transitions.to(dtype=per_transition.dtype)
+        return (per_transition * weights).sum() / weights.sum().clamp_min(1.0)
