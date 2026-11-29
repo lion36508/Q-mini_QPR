@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
+
+if torch is not None:
+    from qz1.brain_memory_40m import QZ1BrainMemory40M
+    from qz1.conversation_data import collate_conversations
+    from qz1.conversation_tokenizer import ByteConversationTokenizer
+    from qz1.conversation_training import (
+        ConversationTrainerConfig,
+        QZ1ConversationTrainer,
+    )
+    from qz1.v4 import QMiniLDLV4Config
+
+
+@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
+class QZ1ConversationTrainerTests(unittest.TestCase):
+    def make_model(self, seed):
+        torch.manual_seed(seed)
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=32,
+            num_layers=2,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            dropout=0.0,
+            register_count=4,
+            numeric_max_digits=8,
+            power_law_poles=0,
+            tie_embeddings=True,
+        )
+        return QZ1BrainMemory40M(config, enforce_40m_budget=False)
+
+    def make_batch(self):
+        tokenizer = ByteConversationTokenizer()
+        short = tokenizer.encode_messages([
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+        ])
+        long = tokenizer.encode_messages([
+            {"role": "user", "content": "Please explain how recurrent memory helps."},
+            {"role": "assistant", "content": "It carries useful information between chunks, while each new conversation starts with a clean state. This keeps context available without making old conversations leak into new ones."},
+        ])
+        return collate_conversations([short, long]), tokenizer
+
+    def make_trainer(self, model, tokenizer, dataset="dataset-a"):
+        return QZ1ConversationTrainer(
+            model,
+            tokenizer_fingerprint=tokenizer.fingerprint,
+            dataset_fingerprint=dataset,
+            config=ConversationTrainerConfig(
+                chunk_size=8,
+                learning_rate=1e-3,
+                weight_decay=0.0,
+                max_grad_norm=1.0,
+            ),
+            device="cpu",
+        )
+
+    def test_training_handles_short_rows_and_cross_chunk_state(self):
+        batch, tokenizer = self.make_batch()
+        model = self.make_model(701)
+        trainer = self.make_trainer(model, tokenizer)
+        metrics = trainer.train_batch(batch)
+        expected_targets = int((
+            batch["attention_mask"][:, :-1]
+            & batch["attention_mask"][:, 1:]
+            & batch["labels"][:, 1:].ne(-100)
+        ).sum().item())
+        self.assertEqual(metrics.supervised_tokens, expected_targets)
+        self.assertGreater(metrics.chunks, 1)
+        self.assertEqual(metrics.step, 1)
+        self.assertTrue(torch.isfinite(torch.tensor(metrics.loss)))
+        self.assertTrue(torch.isfinite(torch.tensor(metrics.gradient_norm)))
+
+    def test_checkpoint_round_trip_and_fingerprint_guard(self):
+        batch, tokenizer = self.make_batch()
+        first_model = self.make_model(702)
+        first = self.make_trainer(first_model, tokenizer)
+        first.train_batch(batch)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "resume.pt"
+            digest = first.save_checkpoint(path)
+            self.assertEqual(len(digest), 64)
+
+            second = self.make_trainer(self.make_model(703), tokenizer)
+            second.load_checkpoint(path)
+            self.assertEqual(second.step_count, 1)
+
+            wrong_data = self.make_trainer(self.make_model(704), tokenizer, dataset="different")
+            with self.assertRaisesRegex(ValueError, "fingerprint mismatch"):
+                wrong_data.load_checkpoint(path)
+
+
+if __name__ == "__main__":
+    unittest.main()
