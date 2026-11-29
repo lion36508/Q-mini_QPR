@@ -16,6 +16,8 @@ if torch is not None:
         QZ1UnifiedManifoldLM,
     )
     from qz1.scratchpad import ALUInstruction, RegisterRef
+    from qz1.sheaf_consistency import CellularSheafConsistency
+    from qz1.torch_memory import BlockCayleyDeltaMemory
     from qz1.v4 import QMiniLDLV4Config
 
 
@@ -40,6 +42,33 @@ class CayleyMultiPoleMemoryTests(unittest.TestCase):
         ))
         self.assertTrue(torch.isfinite(result.output).all())
 
+    def test_neuromodulatory_gate_overrides_are_bounded_and_differentiable(self):
+        torch.manual_seed(407)
+        memory = BlockCayleyDeltaMemory(2, 4, 3)
+        query = torch.randn(2, 5, 2, 4)
+        key = torch.randn(2, 5, 2, 4)
+        value = torch.randn(2, 5, 2, 3)
+        alpha = torch.full((2, 5, 2), 0.6, requires_grad=True)
+        beta = torch.full((2, 5, 2), 1.2, requires_grad=True)
+        output, state = memory(
+            query, key, value,
+            alpha_override=alpha,
+            beta_override=beta,
+            return_state=True,
+        )
+        (output.square().mean() + state.square().mean()).backward()
+        self.assertTrue(torch.isfinite(output).all())
+        self.assertIsNotNone(alpha.grad)
+        self.assertIsNotNone(beta.grad)
+        self.assertTrue(torch.isfinite(alpha.grad).all())
+        self.assertTrue(torch.isfinite(beta.grad).all())
+        with self.assertRaises(ValueError):
+            memory(
+                query, key, value,
+                alpha_override=torch.full((2, 5, 2), 1.1),
+                beta_override=torch.ones(2, 5, 2),
+            )
+
     def test_recurrent_poles_continue_across_chunks(self):
         torch.manual_seed(402)
         memory = CayleyMultiPoleMemory(16, 2, 4, 4, num_poles=3).eval()
@@ -51,6 +80,33 @@ class CayleyMultiPoleMemoryTests(unittest.TestCase):
         self.assertTrue(torch.allclose(joined, full.output, atol=2e-6, rtol=2e-6))
         for left, right in zip(full.states, second.states):
             self.assertTrue(torch.allclose(left, right, atol=2e-6, rtol=2e-6))
+
+
+@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
+class PhaseGatedSheafTests(unittest.TestCase):
+    def test_explicit_phase_weights_control_sheaf_diffusion(self):
+        torch.manual_seed(408)
+        sheaf = CellularSheafConsistency(
+            4, 8, 6, edges=((0, 1), (1, 2), (2, 3), (3, 0), (0, 2))
+        )
+        states = torch.randn(3, 4, 8)
+        gates = torch.tensor(
+            [[1.0, 0.8, 0.4, 0.2, 0.6]] * 3,
+            requires_grad=True,
+        )
+        output = sheaf(states, edge_weights=gates)
+        output.energy.sum().backward()
+        self.assertIsNotNone(gates.grad)
+        self.assertTrue(torch.isfinite(gates.grad).all())
+        diffusion = sheaf.diffuse(
+            states, steps=3, edge_weights=gates.detach()
+        )
+        self.assertTrue(torch.equal(diffusion.edge_weights, gates.detach()))
+        self.assertTrue(bool((
+            diffusion.energy_history[1:] <= diffusion.energy_history[:-1] + 1e-6
+        ).all()))
+        with self.assertRaises(ValueError):
+            sheaf(states, edge_weights=torch.full((3, 5), -0.1))
 
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
@@ -107,6 +163,13 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertEqual(tuple(result.sheaf_energy.shape), (2, 5))
         self.assertEqual(tuple(result.bridge_energy.shape), (2, 5))
         self.assertEqual(tuple(result.phase_edge_gates.shape), (10, 5))
+        self.assertEqual(tuple(result.neuromodulation.alpha_effective.shape), (2, 5, 2, 2))
+        self.assertEqual(tuple(result.neuromodulation.beta_effective.shape), (2, 5, 2, 2))
+        self.assertTrue(torch.isfinite(result.neuromodulation.contraction_bound).all())
+        self.assertTrue(bool((result.neuromodulation.contraction_bound < 1.0).all()))
+        self.assertTrue(bool((
+            result.sheaf_energy_history[1:] <= result.sheaf_energy_history[:-1] + 1e-6
+        ).all()))
         self.assertEqual(len(result.states), 1)
         self.assertEqual(len(result.multipole_states), 2)
         self.assertTrue(torch.isfinite(result.loss))
