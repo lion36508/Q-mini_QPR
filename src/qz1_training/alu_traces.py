@@ -10,7 +10,6 @@ import json
 import math
 from typing import Any, Mapping, Optional, Sequence
 
-from qz1.cognitive import CognitiveAction
 from qz1.scratchpad import (
     ALU_OPCODES,
     ALUInstruction,
@@ -209,9 +208,9 @@ def verify_cognitive_trace_record(
             raise ValueError("action positions must be unique and strictly increasing")
         previous_position = position
         action_map = {
-            "THINK": int(CognitiveAction.THINK),
-            "CALL_ALU": int(CognitiveAction.CALL_ALU),
-            "EMIT": int(CognitiveAction.EMIT),
+            "THINK": 0,
+            "CALL_ALU": 1,
+            "EMIT": 2,
         }
         if action not in action_map:
             raise ValueError(f"actions[{index}] has an unsupported action")
