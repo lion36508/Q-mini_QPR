@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import random
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,7 @@ from qz1.conversation_tokenizer import ByteConversationTokenizer
 from qz1.conversation_training import (
     ConversationTrainerConfig,
     QZ1ConversationTrainer,
+    evaluate_conversations,
     load_initial_checkpoint,
 )
 from qz1.v4 import QMiniLDLV4Config
@@ -34,7 +36,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def resolve_approved_dataset(package: Path, relative_name: str) -> tuple[Path, str]:
+def resolve_approved_dataset(package: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
     data_root = (package / "data").resolve()
     source = (data_root / relative_name).resolve()
     try:
@@ -67,22 +69,60 @@ def resolve_approved_dataset(package: Path, relative_name: str) -> tuple[Path, s
     for key in ("source", "license", "version", "split", "sha256"):
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             raise ValueError(f"dataset manifest entry requires non-empty {key}")
-    if entry["split"] != "train":
-        raise ValueError("training script only accepts a dataset marked split='train'")
+    if entry["split"] != expected_split:
+        raise ValueError(
+            f"dataset manifest entry must have split={expected_split!r}, "
+            f"not {entry['split']!r}"
+        )
     if entry["sha256"].lower() != digest:
         raise ValueError("training JSONL SHA-256 does not match dataset manifest")
     return source, digest
 
 
-def iter_batches(path: Path, tokenizer: ByteConversationTokenizer, batch_size: int):
-    buffer = []
+def iter_batches(
+    path: Path,
+    tokenizer: ByteConversationTokenizer,
+    batch_size: int,
+    *,
+    shuffle_seed: int | None = None,
+    shuffle_buffer_size: int = 1024,
+):
+    """Yield deterministic batches; train uses bounded-buffer shuffle."""
+    rows = []
+    if shuffle_seed is None:
+        for example in iter_conversation_jsonl(path, tokenizer):
+            rows.append(example)
+            if len(rows) == batch_size:
+                yield collate_conversations(rows)
+                rows = []
+        if rows:
+            yield collate_conversations(rows)
+        return
+
+    if shuffle_buffer_size <= 0:
+        raise ValueError("shuffle_buffer_size must be positive")
+    rng = random.Random(shuffle_seed)
+    pending = []
+    batch = []
     for example in iter_conversation_jsonl(path, tokenizer):
-        buffer.append(example)
-        if len(buffer) == batch_size:
-            yield collate_conversations(buffer)
-            buffer = []
-    if buffer:
-        yield collate_conversations(buffer)
+        if len(pending) < shuffle_buffer_size:
+            pending.append(example)
+            continue
+        index = rng.randrange(len(pending))
+        selected = pending[index]
+        pending[index] = example
+        batch.append(selected)
+        if len(batch) == batch_size:
+            yield collate_conversations(batch)
+            batch = []
+    rng.shuffle(pending)
+    for example in pending:
+        batch.append(example)
+        if len(batch) == batch_size:
+            yield collate_conversations(batch)
+            batch = []
+    if batch:
+        yield collate_conversations(batch)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -91,6 +131,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--train-jsonl", required=True, help="path relative to PACKAGE/data")
+    parser.add_argument("--validation-jsonl", required=True, help="held-out validation file relative to PACKAGE/data")
     parser.add_argument("--device", choices=("cpu", "cuda", "tpu"), default="cpu")
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--epochs", type=int, default=1)
@@ -98,6 +139,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--chunk-size", type=int, default=128)
     parser.add_argument("--learning-rate", type=float, default=3.0e-4)
+    parser.add_argument("--seed", type=int, default=3407)
+    parser.add_argument("--shuffle-buffer-size", type=int, default=1024)
     parser.add_argument("--overwrite-checkpoint", action="store_true")
     return parser.parse_args()
 
