@@ -241,6 +241,7 @@ class QMiniLDLTrainerTests(unittest.TestCase):
         uninterrupted_model = self.make_model()
         uninterrupted = self.make_trainer(uninterrupted_model, accumulation=2)
         uninterrupted.train(batches)
+        uninterrupted_rng = torch.get_rng_state().clone()
 
         first_model = self.make_model()
         first_trainer = self.make_trainer(first_model, accumulation=2)
@@ -274,19 +275,35 @@ class QMiniLDLTrainerTests(unittest.TestCase):
                 else:
                     self.assertEqual(value_a, value_b, name_a)
 
-            self.assertEqual(
+            def assert_nested_equal(left, right):
+                if isinstance(left, torch.Tensor):
+                    self.assertIsInstance(right, torch.Tensor)
+                    self.assertTrue(torch.equal(left, right))
+                elif isinstance(left, dict):
+                    self.assertEqual(set(left), set(right))
+                    for key in left:
+                        assert_nested_equal(left[key], right[key])
+                elif isinstance(left, (tuple, list)):
+                    self.assertIsInstance(right, type(left))
+                    self.assertEqual(len(left), len(right))
+                    for left_item, right_item in zip(left, right):
+                        assert_nested_equal(left_item, right_item)
+                else:
+                    self.assertEqual(left, right)
+
+            assert_nested_equal(
                 uninterrupted.optimizer.state_dict(),
                 resumed.optimizer.state_dict(),
             )
-            self.assertEqual(
+            assert_nested_equal(
                 uninterrupted.scheduler.state_dict(),
                 resumed.scheduler.state_dict(),
             )
-            self.assertEqual(
+            assert_nested_equal(
                 uninterrupted.scaler.state_dict(),
                 resumed.scaler.state_dict(),
             )
-            self.assertEqual(torch.get_rng_state().tolist(), torch.get_rng_state().tolist())
+            self.assertTrue(torch.equal(uninterrupted_rng, torch.get_rng_state()))
 
     def test_atomic_checkpoint_and_strict_resume(self):
         model_a = self.make_model()
