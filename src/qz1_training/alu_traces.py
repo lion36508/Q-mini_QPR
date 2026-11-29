@@ -215,6 +215,10 @@ def verify_cognitive_trace_record(
         if action not in action_map:
             raise ValueError(f"actions[{index}] has an unsupported action")
         action_targets[position] = action_map[action]
+        if action == "CALL_ALU" and position >= len(ids) - 1:
+            raise ValueError(
+                "CALL_ALU must be followed by at least one token so its verified result can be teacher-forced"
+            )
         if action != "CALL_ALU":
             if set(item) != {"position", "action"}:
                 raise ValueError("THINK/EMIT entries may contain only position and action")
