@@ -51,6 +51,12 @@ No training data or training scripts are embedded in the model artifact. The mod
 
 ## Step 2 — Create a separate CPU/PyTorch training workspace
 
+Install the training extra from the repository root (it uses PyTorch, not a second framework):
+
+    python -m pip install '.[training]'
+
+Then initialize a workspace bound to the model package:
+
     python scripts/init_qz1_40m_training_workspace.py \
       --model-package ./artifacts/QZ1-40M-Model \
       --output ./artifacts/QZ1-40M-Training
