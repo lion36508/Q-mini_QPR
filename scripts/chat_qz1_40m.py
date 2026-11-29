@@ -45,6 +45,11 @@ def _parse_args() -> argparse.Namespace:
         help="allow a step-zero random initialization for interface smoke tests only",
     )
     parser.add_argument(
+        "--allow-unvalidated",
+        action="store_true",
+        help="allow a trained but not yet held-out-validated checkpoint for debugging",
+    )
+    parser.add_argument(
         "--session-state",
         type=Path,
         default=None,
@@ -111,6 +116,16 @@ def main() -> int:
             "This package has no trained checkpoint. Train it first; "
             "use --allow-untrained only for an interface smoke test."
         )
+    if (
+        metadata["trained"]
+        and not metadata["validated"]
+        and not args.allow_unvalidated
+    ):
+        raise RuntimeError(
+            "The selected checkpoint has not completed held-out validation. "
+            "Use the best-validation checkpoint or pass --allow-unvalidated "
+            "only for debugging."
+        )
     model.to(device)
     chat = QZ1BrainMemoryGenerator(model, tokenizer)
     memory_state = model.initial_memory_state(batch_size=1)
@@ -126,8 +141,8 @@ def main() -> int:
 
     print(
         f"QZ1 Brain+Memory 40M | trained={metadata['trained']} "
-        f"| step={metadata['step']} | device={device} "
-        f"| parameters={metadata['parameter_count']:,}"
+        f"| validated={metadata['validated']} | step={metadata['step']} "
+        f"| device={device} | parameters={metadata['parameter_count']:,}"
     )
     if not metadata["trained"]:
         print("WARNING: random initialization only; output is not a trained assistant.")
