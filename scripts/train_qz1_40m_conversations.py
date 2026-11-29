@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import random
 import sys
@@ -129,11 +130,43 @@ def iter_batches(
 def write_package_manifest(path: Path, payload: dict) -> None:
     """Atomically persist package lifecycle status and run provenance."""
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    with temporary.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def write_validation_record(path: Path, record: dict) -> None:
+    """Atomically upsert one epoch record; retries never duplicate an epoch."""
+    records = {}
+    if path.is_file():
+        with path.open("r", encoding="utf-8") as handle:
+            for line_number, line in enumerate(handle, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    previous = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"{path}:{line_number}: invalid validation JSONL record"
+                    ) from exc
+                epoch = previous.get("epoch") if isinstance(previous, dict) else None
+                if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch <= 0:
+                    raise ValueError(f"{path}:{line_number}: invalid validation epoch")
+                records[epoch] = previous
+    epoch = record.get("epoch")
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch <= 0:
+        raise ValueError("validation record requires a positive epoch")
+    records[epoch] = record
+
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        for key in sorted(records):
+            handle.write(json.dumps(records[key], allow_nan=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -344,8 +377,10 @@ def main() -> int:
                 break
         if stop:
             break
+        # Do not advance the durable data cursor until validation has
+        # completed. If validation is interrupted, resume from the latest
+        # mid-epoch checkpoint and replay the tail of this epoch safely.
         cursor = {"epoch": epoch + 1, "batch_index": 0}
-        latest_digest = trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
 
         validation_metrics = evaluate_conversations(
             model,
@@ -364,11 +399,7 @@ def main() -> int:
             "supervised_tokens": validation_metrics.supervised_tokens,
             "batches": validation_metrics.batches,
             "validation_sha256": validation_fingerprint,
-            "checkpoint_sha256": latest_digest,
         }
-        with validation_log_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(validation_record, allow_nan=False) + "\n")
-            handle.flush()
 
         improved = validation_metrics.loss < best_validation_loss
         if improved:
@@ -392,11 +423,23 @@ def main() -> int:
                 json.dumps(best_payload, indent=2, allow_nan=False) + "\n",
                 encoding="utf-8",
             )
-            best_tmp.replace(best_loss_path)
+            with best_tmp.open("w", encoding="utf-8") as handle:
+                handle.write(json.dumps(best_payload, indent=2, allow_nan=False) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(best_tmp, best_loss_path)
 
+        # Persist the validation report first, then advance the latest
+        # training checkpoint. A crash between these atomic writes replays
+        # validation and upserts the same epoch rather than skipping it.
+        write_validation_record(validation_log_path, validation_record)
+        latest_digest = trainer.save_checkpoint(
+            checkpoint_path, data_cursor=cursor
+        )
         print(json.dumps({
             "status": "epoch_validated",
             **validation_record,
+            "checkpoint_sha256": latest_digest,
             "best_validation_loss": best_validation_loss,
             "new_best": improved,
         }), flush=True)
