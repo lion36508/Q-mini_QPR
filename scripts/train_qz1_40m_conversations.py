@@ -49,6 +49,8 @@ def resolve_approved_dataset(package: Path, relative_name: str) -> tuple[Path, s
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("format") != "qz1-dataset-manifest-v1":
         raise ValueError("unsupported dataset manifest")
+    if manifest.get("status") != "approved":
+        raise ValueError("dataset manifest status must be 'approved' before training")
     datasets = manifest.get("datasets")
     if not isinstance(datasets, list):
         raise ValueError("dataset manifest must contain a datasets list")
@@ -62,7 +64,7 @@ def resolve_approved_dataset(package: Path, relative_name: str) -> tuple[Path, s
             "dataset manifest must contain exactly one entry for this file"
         )
     entry = matches[0]
-    for key in ("source", "license", "split", "sha256"):
+    for key in ("source", "license", "version", "split", "sha256"):
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             raise ValueError(f"dataset manifest entry requires non-empty {key}")
     if entry["split"] != "train":
