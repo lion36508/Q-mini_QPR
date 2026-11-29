@@ -964,6 +964,12 @@ class QZ1UnifiedManifoldLM(nn.Module):
     def record_wake_transition(
         self, state: Tensor, action: int, reward: float, value: float, next_value: float
     ) -> None:
+        """Store one model-width latent state and a valid controller action."""
+        if not isinstance(state, Tensor) or tuple(state.shape) != (self.model_dim,):
+            raise ValueError(f"wake replay state must have shape [{self.model_dim}]")
+        action_count = self.base.controller.action_head.out_features
+        if isinstance(action, bool) or not isinstance(action, int) or not 0 <= action < action_count:
+            raise ValueError(f"wake replay action must be in [0, {action_count - 1}]")
         self.sleep_replay.append(state, action, reward, value, next_value)
 
     def sample_sleep_replay(
