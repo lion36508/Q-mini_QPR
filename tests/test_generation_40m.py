@@ -90,6 +90,35 @@ class QZ1BrainMemoryGeneratorTests(unittest.TestCase):
             tensor is not None for tensor in next_turn.memory_state.layer_states
         ))
 
+    def test_memory_state_round_trip_continues_without_replaying_bos(self):
+        model = self.make_model()
+        tokenizer = ByteConversationTokenizer()
+        generator = QZ1BrainMemoryGenerator(model, tokenizer)
+        first = generator.generate_reply(
+            [{"role": "user", "content": "Hi"}],
+            max_new_tokens=2,
+            do_sample=False,
+        )
+        restored_state = type(first.memory_state).from_state_dict(
+            first.memory_state.state_dict()
+        )
+        second_messages = [{"role": "user", "content": "Please continue."}]
+        second = generator.generate_reply(
+            second_messages,
+            memory_state=restored_state,
+            max_new_tokens=2,
+            do_sample=False,
+        )
+        expected_prompt = tokenizer.encode_prompt(
+            second_messages,
+            add_bos=False,
+        )
+        self.assertEqual(second.prompt_token_count, len(expected_prompt))
+        self.assertEqual(second.memory_state.format, model.MEMORY_STATE_FORMAT)
+        self.assertTrue(all(
+            state is not None for state in second.memory_state.layer_states
+        ))
+
     def test_memory_state_rejects_wrong_format(self):
         model = self.make_model()
         generator = QZ1BrainMemoryGenerator(model)
