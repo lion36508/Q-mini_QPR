@@ -51,6 +51,7 @@ class QZ1CGCMConfig:
     sleep_capacity: int = 128
     max_integer_bits: int = 256
     topology_diffusion_steps: int = 1
+    cognitive_energy_weight: float = 0.001
 
     def __post_init__(self) -> None:
         if not isinstance(self.base, QMiniLDLV4Config):
@@ -75,6 +76,7 @@ class QZ1CGCMConfig:
             (self.gamma_min, "gamma_min"), (self.gamma_max, "gamma_max"),
             (self.contact_step_size, "contact_step_size"),
             (self.contact_gamma_init, "contact_gamma_init"),
+            (self.cognitive_energy_weight, "cognitive_energy_weight"),
         ):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"{name} must be numeric")
@@ -86,6 +88,8 @@ class QZ1CGCMConfig:
             raise ValueError("require 0 < gamma_min < gamma_max < 1")
         if not 0.0 < self.contact_step_size <= 0.1:
             raise ValueError("contact_step_size must be in (0, 0.1]")
+        if self.cognitive_energy_weight < 0.0:
+            raise ValueError("cognitive_energy_weight must be non-negative")
         if not 0.0 < self.contact_gamma_init < 2.0:
             raise ValueError("contact_gamma_init must be in (0, 2)")
 
@@ -764,12 +768,17 @@ class QZ1UnifiedManifoldLM(nn.Module):
             compute_cognitive_loss(control, cognitive_targets)
             if cognitive_targets is not None else None
         )
-        if loss is None:
-            joint_loss = cognitive_loss.total if cognitive_loss is not None else None
-        elif cognitive_loss is None:
-            joint_loss = loss
-        else:
-            joint_loss = loss + cognitive_loss.total
+        cognitive_energy_loss = (
+            cognitive_energy.total.mean() * self.config.cognitive_energy_weight
+        )
+        loss_terms = []
+        if loss is not None:
+            loss_terms.append(loss)
+        if cognitive_loss is not None:
+            loss_terms.append(cognitive_loss.total)
+        if self.config.cognitive_energy_weight > 0.0:
+            loss_terms.append(cognitive_energy_loss)
+        joint_loss = sum(loss_terms[1:], loss_terms[0]) if loss_terms else None
 
         return QZ1UnifiedManifoldOutput(
             logits=logits,
