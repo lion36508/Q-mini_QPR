@@ -10,6 +10,7 @@ except ModuleNotFoundError as exc:
 
 if torch is not None:
     from qz1.brain_memory_40m import (
+        EXPECTED_PARAMETER_COUNT,
         MAXIMUM_PARAMETERS,
         MINIMUM_PARAMETERS,
         QZ1BrainMemory40M,
@@ -26,6 +27,7 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
         count = model.parameter_count()
         self.assertGreaterEqual(count, MINIMUM_PARAMETERS)
         self.assertLessEqual(count, MAXIMUM_PARAMETERS)
+        self.assertEqual(count, EXPECTED_PARAMETER_COUNT)
         self.assertIs(model.core.token_embedding.weight, model.core.lm_head.weight)
         self.assertEqual(model.config.model_dim, 512)
         self.assertEqual(model.config.num_layers, 16)
