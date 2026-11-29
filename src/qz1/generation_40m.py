@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-import math
-from pathlib import Path
+import hashlib
 import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 import torch
