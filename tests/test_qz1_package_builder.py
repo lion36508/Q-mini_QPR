@@ -92,7 +92,23 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 (folder / "source_snapshot" / "scripts" / "chat_qz1_40m.py").exists()
             )
             self.assertFalse((folder / "source_snapshot" / "tests").exists())
+            self.assertFalse((folder / "source_snapshot" / "docs").exists())
+            self.assertFalse((folder / "source_snapshot" / "scripts").exists())
+            self.assertFalse((folder / "source_snapshot" / "README.md").exists())
+            self.assertFalse((folder / "source_snapshot" / "pyproject.toml").exists())
             self.assertFalse((folder / "source_snapshot" / "src" / "qmini").exists())
+            for training_source in (
+                "training.py",
+                "cognitive_training.py",
+                "data.py",
+                "tokenizer.py",
+                "conversation_data.py",
+                "conversation_training.py",
+            ):
+                self.assertFalse(
+                    (folder / "source_snapshot" / "src" / "qz1" / training_source).exists(),
+                    training_source,
+                )
             self.assertFalse(manifest["training_system"]["included"])
             self.assertEqual(manifest["training_system"]["framework"], "PyTorch")
 
