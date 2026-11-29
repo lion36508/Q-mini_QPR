@@ -67,6 +67,29 @@ class QZ1BrainMemoryGeneratorTests(unittest.TestCase):
         self.assertEqual(result.memory_state.batch_size, 1)
         self.assertEqual(len(result.memory_state.layer_states), 2)
 
+    def test_memory_state_continues_without_replaying_bos(self):
+        model = self.make_model()
+        generator = QZ1BrainMemoryGenerator(model)
+        first = generator.generate_reply(
+            [{"role": "user", "content": "First turn"}],
+            max_new_tokens=2,
+            do_sample=False,
+        )
+        next_turn = generator.generate_reply(
+            [{"role": "user", "content": "Second turn"}],
+            memory_state=first.memory_state,
+            max_new_tokens=2,
+            do_sample=False,
+        )
+        fresh_length = len(ByteConversationTokenizer().encode_prompt([
+            {"role": "user", "content": "Second turn"}
+        ]))
+        self.assertEqual(next_turn.prompt_token_count, fresh_length - 1)
+        self.assertEqual(next_turn.memory_state.batch_size, 1)
+        self.assertTrue(all(
+            tensor is not None for tensor in next_turn.memory_state.layer_states
+        ))
+
     def test_memory_state_rejects_wrong_format(self):
         model = self.make_model()
         generator = QZ1BrainMemoryGenerator(model)
