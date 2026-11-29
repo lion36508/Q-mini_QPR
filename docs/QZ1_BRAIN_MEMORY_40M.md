@@ -99,6 +99,47 @@ To calculate a real file hash:
 
 Then add the returned hashes and real provenance fields to training workspace data/dataset_manifest.json. The training program refuses unapproved manifests, missing provenance, hash mismatches, duplicated conversations and train/validation overlap.
 
+## Recommended: review-gated one-command CPU workflow
+
+The launcher below builds the model package only when it is missing, reuses an
+existing model/workspace without overwriting them, and forces CPU-only FP32
+training. It keeps the immutable model package separate from all mutable
+training files.
+
+First, import the official English OASST1 corpus. This step **does not start
+training** and leaves the data pending review:
+
+    python scripts/run_qz1_40m_cpu_stage1.py \
+      --model-package ./artifacts/QZ1-40M-Model \
+      --training-dir ./artifacts/QZ1-40M-Training \
+      --import-oasst1
+
+Review `oasst1_import_report.json`, `data/oasst1-en-train.jsonl`, and
+`data/oasst1-en-validation.jsonl` for language, filtering, provenance,
+privacy, and content before approving. The report pins the exact OASST1
+dataset commit and records Apache-2.0 provenance and file hashes.
+
+After review, explicitly approve and begin or resume Stage-1 training:
+
+    python scripts/run_qz1_40m_cpu_stage1.py \
+      --model-package ./artifacts/QZ1-40M-Model \
+      --training-dir ./artifacts/QZ1-40M-Training \
+      --approve-oasst1
+
+A one-step smoke test can be run by adding `--max-steps 1 --save-every 1`.
+It is only a software/checkpoint smoke test, not meaningful model training.
+Then rerun the same command **without** `--max-steps` to continue from the
+authenticated checkpoint. Use the same epoch/config settings when resuming.
+The launcher sets `CUDA_VISIBLE_DEVICES=""`, validates dataset hashes and
+workspace/model identity, and checks the immutable model package again after
+training. It never deletes existing checkpoints or silently reinitializes a
+workspace. The first import and approval are intentionally separate commands
+so the corpus is reviewed before it can be used.
+
+The 40M recurrent model may train slowly on CPU. This launcher prepares and
+starts training on the machine where it is run; it does not run a background
+training job or provide a pre-trained checkpoint by itself.
+
 ## Step 3 — CPU-only Stage-1 training
 
     python scripts/train_qz1_40m_conversations.py \
