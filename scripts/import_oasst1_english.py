@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Import filtered English OASST1 conversations into the separate QZ1 workspace."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import tempfile
+import unicodedata
+from typing import Any, Iterable, Mapping
+
+
+DATASET_ID = "OpenAssistant/oasst1"
+DATASET_URL = "https://huggingface.co/datasets/OpenAssistant/oasst1"
+LICENSE = "Apache-2.0"
+SAFETY_LABELS = (
+    "pii", "spam", "lang_mismatch", "not_appropriate",
+    "hate_speech", "sexual_content",
+)
+
+
+def _label_map(labels: object) -> dict[str, object]:
+    if not isinstance(labels, Mapping):
+        return {}
+    names, values = labels.get("name"), labels.get("value")
+    if not isinstance(names, (list, tuple)) or not isinstance(values, (list, tuple)):
+        return {}
+    if len(names) != len(values):
+        return {}
+    return {
+        name: value
+        for name, value in zip(names, values)
+        if isinstance(name, str)
+    }
+
+
+def _row_is_usable(row: Mapping[str, Any]) -> bool:
+    """Keep reviewed, English, non-synthetic, non-deleted, safety-clean rows."""
+    if row.get("role") not in ("prompter", "assistant"):
+        return False
+    if row.get("lang") != "en":
+        return False
+    if row.get("synthetic") not in (False, 0):
+        return False
+    if row.get("deleted") not in (False, 0):
+        return False
+    if row.get("review_result") not in (True, 1):
+        return False
+    if row.get("tree_state") != "ready_for_export":
+        return False
+    text = row.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return False
+    labels = _label_map(row.get("labels"))
+    # Fail closed: unknown/missing PII or safety flags are not used.
+    for name in SAFETY_LABELS:
+        if labels.get(name) not in (False, 0, 0.0):
+            return False
+    # OASST ranks alternatives; keep the best-ranked answer when a rank exists.
+    rank = row.get("rank")
+    if row.get("role") == "assistant" and rank not in (None, 0):
+        return False
+    return True
+
+
+def _canonical_messages(messages: list[dict[str, str]]) -> str:
+    canonical = []
+    for message in messages:
+        value = unicodedata.normalize("NFKC", message["content"])
+        value = re.sub(r"\s+", " ", value).strip()
+        canonical.append({"role": message["role"], "content": value})
+    return json.dumps(
+        canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+
+
+def build_conversation_paths(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    max_conversation_tokens: int = 32_768,
+    max_messages: int = 64,
+) -> tuple[list[dict[str, list[dict[str, str]]]], dict[str, int]]:
+    """Reconstruct alternating user/assistant paths from OASST message trees."""
+    if isinstance(max_conversation_tokens, bool) or not isinstance(max_conversation_tokens, int) or max_conversation_tokens < 2:
+        raise ValueError("max_conversation_tokens must be an integer >= 2")
+    if isinstance(max_messages, bool) or not isinstance(max_messages, int) or max_messages < 2:
+        raise ValueError("max_messages must be an integer >= 2")
+
+    by_tree: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    raw_count = 0
+    eligible_count = 0
+    for row in rows:
+        raw_count += 1
+        if not isinstance(row, Mapping):
+            continue
+        tree_id = row.get("message_tree_id")
+        if not isinstance(tree_id, str) or not tree_id:
+            continue
+        if _row_is_usable(row):
+            by_tree[tree_id].append(row)
+            eligible_count += 1
+
+    output: list[dict[str, list[dict[str, str]]]] = []
+    seen: set[str] = set()
+    candidate_paths = 0
+    duplicate_paths = 0
+    oversized_paths = 0
+    invalid_paths = 0
+    visited_trees = 0
+
+    for tree_id in sorted(by_tree):
+        tree_rows = by_tree[tree_id]
+        row_by_id: dict[str, Mapping[str, Any]] = {}
+        for row in tree_rows:
+            message_id = row.get("message_id")
+            if not isinstance(message_id, str) or not message_id:
+                continue
+            if message_id in row_by_id:
+                raise ValueError(f"duplicate OASST message_id {message_id!r}")
+            row_by_id[message_id] = row
+        if not row_by_id:
+            continue
+        children: dict[str, list[str]] = defaultdict(list)
+        roots: list[str] = []
+        for message_id, row in row_by_id.items():
+            parent = row.get("parent_id")
+            if parent is None:
+                roots.append(message_id)
+            elif isinstance(parent, str) and parent in row_by_id:
+                children[parent].append(message_id)
+
+        def order_key(message_id: str):
+            row = row_by_id[message_id]
+            rank = row.get("rank")
+            rank_key = (1, 0) if rank is None else (0, int(rank))
+            return rank_key + (str(row.get("created_date") or ""), message_id)
+
+        for parent in children:
+            children[parent].sort(key=order_key)
+        roots.sort(key=order_key)
+        if not roots:
+            continue
+        visited_trees += 1
+
+        def visit(message_id: str, ids: list[str], ancestors: frozenset[str]):
+            nonlocal candidate_paths, duplicate_paths, oversized_paths, invalid_paths
+            if message_id in ancestors or len(ids) >= max_messages:
+                invalid_paths += 1
+                return
+            next_ids = ids + [message_id]
+            next_ancestors = ancestors | {message_id}
+            descendants = children.get(message_id, [])
+            if not descendants:
+                candidate_paths += 1
+                selected = [row_by_id[item] for item in next_ids]
+                roles = [row.get("role") for row in selected]
+                if (
+                    len(selected) < 2
+                    or roles[0] != "prompter"
+                    or roles[-1] != "assistant"
+                    or any(left == right for left, right in zip(roles, roles[1:]))
+                ):
+                    invalid_paths += 1
+                    return
+                messages = [
+                    {
+                        "role": "user" if row["role"] == "prompter" else "assistant",
+                        "content": row["text"].strip(),
+                    }
+                    for row in selected
+                ]
+                # The tokenizer is byte-level: count UTF-8 bytes plus 3
+                # structural tokens per message and BOS/EOS.
+                token_count = 2 + sum(
+                    3 + len(message["content"].encode("utf-8"))
+                    for message in messages
+                )
+                if token_count > max_conversation_tokens:
+                    oversized_paths += 1
+                    return
+                key = hashlib.sha256(_canonical_messages(messages).encode("utf-8")).hexdigest()
+                if key in seen:
+                    duplicate_paths += 1
+                    return
+                seen.add(key)
+                output.append({"messages": messages})
+                return
+            for child_id in descendants:
+                visit(child_id, next_ids, next_ancestors)
+
+        for root in roots:
+            visit(root, [], frozenset())
+
+    report = {
+        "raw_messages": raw_count,
+        "eligible_english_messages": eligible_count,
+        "trees_with_eligible_roots": visited_trees,
+        "candidate_leaf_paths": candidate_paths,
+        "exported_conversations": len(output),
+        "duplicate_paths_removed": duplicate_paths,
+        "overlong_paths_removed": oversized_paths,
+        "invalid_paths_removed": invalid_paths,
+    }
+    return output, report
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _write_jsonl_atomic(path: Path, records: list[dict[str, Any]], *, overwrite: bool):
+    if path.exists() and not overwrite:
+        raise FileExistsError(f"{path} already exists; pass --overwrite to replace it")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            for record in records:
+                handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]):
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def import_oasst1(
+    training_dir: Path,
+    *,
+    revision: str = "main",
+    max_conversation_tokens: int = 32_768,
+    max_messages: int = 64,
+    approve: bool = False,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Download OASST1 at a pinned commit and prepare English train/validation JSONL."""
+    training_root = training_dir.expanduser().resolve()
+    if not training_root.is_dir():
+        raise FileNotFoundError(training_root)
+    data_dir = training_root / "data"
+    if data_dir.is_symlink() or not data_dir.is_dir():
+        raise ValueError("training workspace data/ directory must exist and cannot be a symlink")
+    # Optional heavy dependencies are imported only for an explicit data import.
+    try:
+        from datasets import load_dataset
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise RuntimeError(
+            "OASST1 import requires the optional 'data-import' extra: "
+            "pip install '.[data-import]'"
+        ) from exc
+
+    info = HfApi().dataset_info(DATASET_ID, revision=revision)
+    resolved_revision = info.sha
+    if not isinstance(resolved_revision, str) or not resolved_revision:
+        raise RuntimeError("Hugging Face did not return a pinned OASST1 commit SHA")
+    cache_dir = training_root / "cache" / "huggingface"
+    train_ds = load_dataset(
+        DATASET_ID, split="train", revision=resolved_revision,
+        cache_dir=str(cache_dir),
+    )
+    validation_ds = load_dataset(
+        DATASET_ID, split="validation", revision=resolved_revision,
+        cache_dir=str(cache_dir),
+    )
+    train_rows = list(train_ds)
+    validation_rows = list(validation_ds)
+
+    train_tree_ids = {
+        row.get("message_tree_id") for row in train_rows
+        if isinstance(row, Mapping) and isinstance(row.get("message_tree_id"), str)
+    }
+    validation_tree_ids = {
+        row.get("message_tree_id") for row in validation_rows
+        if isinstance(row, Mapping) and isinstance(row.get("message_tree_id"), str)
+    }
+    if not train_tree_ids or not validation_tree_ids:
+        raise ValueError("OASST1 train/validation splits contain no conversation tree IDs")
+    if train_tree_ids & validation_tree_ids:
+        raise ValueError("OASST1 train/validation splits share conversation tree IDs")
+
+    train_records, train_report = build_conversation_paths(
+        train_rows,
+        max_conversation_tokens=max_conversation_tokens,
+        max_messages=max_messages,
+    )
+    validation_records, validation_report = build_conversation_paths(
+        validation_rows,
+        max_conversation_tokens=max_conversation_tokens,
+        max_messages=max_messages,
+    )
+    if not train_records or not validation_records:
+        raise ValueError("English safety filtering produced an empty train or validation split")
+    train_hashes = {
+        hashlib.sha256(_canonical_messages(record["messages"]).encode("utf-8")).hexdigest()
+        for record in train_records
+    }
+    validation_hashes = {
+        hashlib.sha256(_canonical_messages(record["messages"]).encode("utf-8")).hexdigest()
+        for record in validation_records
+    }
+    if train_hashes & validation_hashes:
+        raise ValueError("converted OASST1 train/validation conversations overlap")
+
+    train_path = data_dir / "oasst1-en-train.jsonl"
+    validation_path = data_dir / "oasst1-en-validation.jsonl"
+    _write_jsonl_atomic(train_path, train_records, overwrite=overwrite)
+    _write_jsonl_atomic(validation_path, validation_records, overwrite=overwrite)
+    manifest_path = data_dir / "dataset_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("format") != "qz1-dataset-manifest-v1"
+        or not isinstance(manifest.get("datasets"), list)
+    ):
+        raise ValueError("unsupported training workspace dataset manifest")
+    replace_files = {"oasst1-en-train.jsonl", "oasst1-en-validation.jsonl"}
+    remaining = [
+        entry for entry in manifest["datasets"]
+        if not isinstance(entry, dict) or entry.get("file") not in replace_files
+    ]
+    remaining.extend([
+        {
+            "file": train_path.name,
+            "source": DATASET_URL,
+            "license": LICENSE,
+            "version": f"oasst1@{resolved_revision}",
+            "split": "train",
+            "sha256": _sha256(train_path),
+        },
+        {
+            "file": validation_path.name,
+            "source": DATASET_URL,
+            "license": LICENSE,
+            "version": f"oasst1@{resolved_revision}",
+            "split": "validation",
+            "sha256": _sha256(validation_path),
+        },
+    ])
+    manifest["datasets"] = remaining
+    manifest["status"] = "approved" if approve else "pending_review"
+    _write_json_atomic(manifest_path, manifest)
+    report = {
+        "format": "qz1-oasst1-import-report-v1",
+        "dataset": DATASET_ID,
+        "dataset_revision": resolved_revision,
+        "license": LICENSE,
+        "language_filter": "en",
+        "filters": {
+            "synthetic": False,
+            "deleted": False,
+            "review_result": True,
+            "tree_state": "ready_for_export",
+            "safety_labels_all_zero": list(SAFETY_LABELS),
+            "assistant_rank": "0 or missing",
+        },
+        "train": train_report,
+        "validation": validation_report,
+        "train_tree_count": len(train_tree_ids),
+        "validation_tree_count": len(validation_tree_ids),
+        "train_jsonl_sha256": _sha256(train_path),
+        "validation_jsonl_sha256": _sha256(validation_path),
+        "manifest_status": manifest["status"],
+    }
+    _write_json_atomic(training_root / "oasst1_import_report.json", report)
+    return report
+
+
+def _parse_args():
+    parser = argparse.ArgumentParser(
+        description="Import human-generated English OASST1 conversations into the CPU training workspace."
+    )
+    parser.add_argument("--training-dir", type=Path, required=True)
+    parser.add_argument("--revision", default="main", help="OASST1 branch or commit to resolve and pin")
+    parser.add_argument("--max-conversation-tokens", type=int, default=32768)
+    parser.add_argument("--max-messages", type=int, default=64)
+    parser.add_argument("--approve", action="store_true", help="approve this filtered dataset manifest for Stage-1 training")
+    parser.add_argument("--overwrite", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = _parse_args()
+    report = import_oasst1(
+        args.training_dir,
+        revision=args.revision,
+        max_conversation_tokens=args.max_conversation_tokens,
+        max_messages=args.max_messages,
+        approve=args.approve,
+        overwrite=args.overwrite,
+    )
+    print(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
