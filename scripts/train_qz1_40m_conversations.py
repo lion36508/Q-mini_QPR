@@ -34,6 +34,7 @@ from qz1_training.conversation_training import (
 )
 from qz1.v4 import QMiniLDLV4Config
 from qz1_training.checkpoints import export_model_weights
+from qz1_training.workspace import verify_workspace_binding
 
 
 def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
@@ -370,28 +371,7 @@ def main() -> int:
         raise ValueError("model package and training workspace must be separate, non-nested directories")
 
     workspace_config = _load_workspace_config(training_dir)
-    workspace_manifest_path = training_dir / "workspace.json"
-    if not workspace_manifest_path.is_file():
-        raise FileNotFoundError(
-            f"{workspace_manifest_path} is missing; reinitialize the workspace "
-            "with the model package identity"
-        )
-    workspace_manifest = json.loads(
-        workspace_manifest_path.read_text(encoding="utf-8")
-    )
-    model_manifest_path = model_package / "manifest.json"
-    if (
-        not isinstance(workspace_manifest, dict)
-        or workspace_manifest.get("format") != "qz1-training-workspace-v1"
-        or workspace_manifest.get("framework") != "PyTorch"
-        or workspace_manifest.get("device") != "cpu"
-        or workspace_manifest.get("precision") != "float32"
-        or workspace_manifest.get("model_package_manifest_sha256")
-            != sha256_file(model_manifest_path)
-        or workspace_manifest.get("tokenizer_fingerprint")
-            != json.loads(model_manifest_path.read_text(encoding="utf-8")).get("tokenizer_fingerprint")
-    ):
-        raise ValueError("training workspace is not bound to this immutable CPU model package")
+    workspace_binding = verify_workspace_binding(training_dir, model_package)
     for name in (
         "cpu_threads", "batch_size", "epochs", "save_every", "chunk_size",
         "max_conversation_tokens", "learning_rate", "warmup_steps",
@@ -497,7 +477,7 @@ def main() -> int:
     )
 
     training_status_path = training_dir / "training_status.json"
-    model_manifest_digest = sha256_file(model_package / "manifest.json")
+    model_manifest_digest = workspace_binding["model_package_manifest_sha256"]
     if training_status_path.is_file() and not args.overwrite_checkpoint:
         training_status = json.loads(
             training_status_path.read_text(encoding="utf-8")
