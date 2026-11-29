@@ -216,6 +216,40 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertEqual(tuple(sampled.returns.shape), (4,))
         self.assertTrue(torch.isfinite(sampled.importance_weights).all())
 
+    def test_anchor_loss_rollback_restores_all_parameters_and_fisher_state(self):
+        model = self.make_model()
+        parameters = tuple(model.parameters())
+        original = [parameter.detach().clone() for parameter in parameters]
+        gradients = []
+        for index, parameter in enumerate(parameters):
+            gradient = torch.zeros((1, *parameter.shape), dtype=parameter.dtype)
+            if index == 0:
+                gradient.fill_(1.0)
+            gradients.append(gradient)
+
+        calls = {"count": 0}
+        def anchor_loss():
+            calls["count"] += 1
+            return torch.tensor(0.0 if calls["count"] == 1 else 1.0)
+
+        report = model.consolidate_sleep(
+            gradients,
+            advantages=torch.tensor([0.001]),
+            importance_weights=torch.ones(1),
+            scales=[0.0002] * len(parameters),
+            anchor_loss_fn=anchor_loss,
+            maximum_anchor_increase=0.0,
+            rollback_attempts=3,
+            generator=torch.Generator().manual_seed(409),
+        )
+        self.assertFalse(report.accepted)
+        self.assertEqual(report.attempts, 3)
+        for parameter, saved in zip(parameters, original):
+            self.assertTrue(torch.equal(parameter, saved))
+        fisher_state = model._get_fisher_consolidator().state_dict()
+        self.assertTrue(all(torch.count_nonzero(value) == 0 for value in fisher_state["fisher"]))
+        self.assertTrue(all(torch.count_nonzero(value) == 0 for value in fisher_state["shadow_residual"]))
+
     def test_checkpoint_metadata_is_separate_from_v4(self):
         model = self.make_model()
         metadata = model.checkpoint_metadata()
