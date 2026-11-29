@@ -139,6 +139,33 @@ class QZ1ConversationTrainerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "padded positions"):
             evaluate_conversations(model, [bad_padding], chunk_size=2, device="cpu")
 
+    def test_learning_rate_warmup_and_cosine_decay_are_step_deterministic(self):
+        batch, tokenizer = self.make_batch()
+        model = self.make_model(717)
+        trainer = QZ1ConversationTrainer(
+            model,
+            tokenizer_fingerprint=tokenizer.fingerprint,
+            dataset_fingerprint="schedule-test",
+            config=ConversationTrainerConfig(
+                chunk_size=8,
+                learning_rate=1.0,
+                weight_decay=0.0,
+                max_grad_norm=1.0,
+                warmup_steps=2,
+                total_steps=4,
+                min_learning_rate_ratio=0.1,
+            ),
+            device="cpu",
+        )
+        self.assertAlmostEqual(trainer.learning_rate_for_step(1), 0.5)
+        self.assertAlmostEqual(trainer.learning_rate_for_step(2), 1.0)
+        self.assertAlmostEqual(trainer.learning_rate_for_step(3), 0.55)
+        self.assertAlmostEqual(trainer.learning_rate_for_step(4), 0.1)
+        self.assertAlmostEqual(trainer.learning_rate_for_step(50), 0.1)
+        metrics = trainer.train_batch(batch)
+        self.assertEqual(metrics.step, 1)
+        self.assertAlmostEqual(metrics.learning_rate, 0.5)
+
     def test_training_handles_short_rows_and_cross_chunk_state(self):
         batch, tokenizer = self.make_batch()
         model = self.make_model(701)
