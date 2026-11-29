@@ -38,6 +38,20 @@ from qz1_training.workspace import verify_workspace_binding
 
 
 def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
+    if (
+        not isinstance(relative_name, str)
+        or not relative_name
+        or "\\" in relative_name
+        or "\x00" in relative_name
+    ):
+        raise ValueError("dataset filename must be a canonical relative path")
+    relative_path = Path(relative_name)
+    if (
+        relative_path.is_absolute()
+        or any(part in ("", ".", "..") for part in relative_path.parts)
+        or relative_path.as_posix() != relative_name
+    ):
+        raise ValueError("dataset filename must be a canonical relative path")
     data_root = (training_dir / "data").resolve()
     source = (data_root / relative_name).resolve()
     try:
@@ -75,7 +89,7 @@ def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected
             f"dataset manifest entry must have split={expected_split!r}, "
             f"not {entry['split']!r}"
         )
-    if entry["sha256"].lower() != digest:
+    if entry["sha256"] != digest:
         raise ValueError("training JSONL SHA-256 does not match dataset manifest")
     return source, digest
 
@@ -213,6 +227,18 @@ def iter_batches(
     max_conversation_tokens: int = 32_768,
 ):
     """Yield deterministic batches; train uses bounded-buffer shuffle."""
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer")
+    if shuffle_seed is not None and (
+        isinstance(shuffle_seed, bool) or not isinstance(shuffle_seed, int)
+    ):
+        raise TypeError("shuffle_seed must be an integer or None")
+    if (
+        isinstance(shuffle_buffer_size, bool)
+        or not isinstance(shuffle_buffer_size, int)
+        or shuffle_buffer_size <= 0
+    ):
+        raise ValueError("shuffle_buffer_size must be a positive integer")
     if (
         isinstance(max_conversation_tokens, bool)
         or not isinstance(max_conversation_tokens, int)
@@ -232,8 +258,6 @@ def iter_batches(
             yield collate_conversations(rows)
         return
 
-    if shuffle_buffer_size <= 0:
-        raise ValueError("shuffle_buffer_size must be positive")
     rng = random.Random(shuffle_seed)
     pending = []
     batch = []
