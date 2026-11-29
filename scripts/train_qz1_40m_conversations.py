@@ -355,7 +355,11 @@ def main() -> int:
     if (
         not isinstance(package_manifest, dict)
         or package_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
-        or package_manifest.get("package_status") != "initialized_not_trained"
+        or package_manifest.get("package_status") not in (
+            "initialized_not_trained",
+            "training_in_progress",
+            "stage1_language_training_complete",
+        )
         or package_manifest.get("components", {}).get("environment", {}).get("included") is not False
     ):
         raise ValueError("package manifest is not a valid environment-free QZ1 40M model")
@@ -429,6 +433,7 @@ def main() -> int:
     validation_log_path = reports_dir / "validation.jsonl"
     cursor = {"epoch": 0, "batch_index": 0}
     best_validation_loss = float("inf")
+    best_payload = None
     if args.overwrite_checkpoint:
         for stale in (
             checkpoint_path,
@@ -443,9 +448,24 @@ def main() -> int:
         restored = trainer.load_checkpoint(checkpoint_path)
         if restored is not None:
             cursor = restored
-        if best_loss_path.is_file():
+        if best_loss_path.is_file() and best_checkpoint_path.is_file():
             best_payload = json.loads(best_loss_path.read_text(encoding="utf-8"))
+            if not isinstance(best_payload, dict):
+                raise ValueError("best validation metadata must be a JSON object")
             best_validation_loss = float(best_payload["loss"])
+            recorded_digest = best_payload.get("checkpoint_sha256")
+            if (
+                not math.isfinite(best_validation_loss)
+                or not isinstance(recorded_digest, str)
+                or sha256_file(best_checkpoint_path) != recorded_digest
+            ):
+                raise ValueError("best-validation checkpoint integrity check failed")
+        elif best_loss_path.exists() or best_checkpoint_path.exists():
+            # A crash between the best-checkpoint and best-metadata atomic
+            # writes leaves an orphan. Discard the orphan and recompute it
+            # from the next fully validated epoch.
+            best_loss_path.unlink(missing_ok=True)
+            best_checkpoint_path.unlink(missing_ok=True)
 
     if args.max_steps is None or trainer.step_count < args.max_steps:
         training_status.update({
@@ -618,7 +638,7 @@ def main() -> int:
             "last_validation": validation_record,
             "best_validation_loss": best_validation_loss,
             "best_checkpoint_sha256": (
-                best_payload["checkpoint_sha256"] if best_checkpoint_path.is_file()
+                best_payload["checkpoint_sha256"] if best_payload is not None
                 else None
             ),
         })
@@ -657,7 +677,7 @@ def main() -> int:
             if best_checkpoint_path.is_file() else None
         ),
         "best_checkpoint_sha256": (
-            best_payload["checkpoint_sha256"] if best_checkpoint_path.is_file()
+            best_payload["checkpoint_sha256"] if best_payload is not None
             else None
         ),
     })
