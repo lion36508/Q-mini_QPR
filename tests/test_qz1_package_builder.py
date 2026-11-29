@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
+
+if torch is not None:
+    from scripts.build_qz1_40m_package import build_package
+    from qz1.brain_memory_40m import MAXIMUM_PARAMETERS, MINIMUM_PARAMETERS
+
+
+@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
+class QZ1PackageBuilderTests(unittest.TestCase):
+    def test_cpu_builder_writes_complete_untrained_model_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "QZ1-40M-Model"
+            folder, archive, parameter_count = build_package(
+                output, seed=9081, overwrite=False
+            )
+
+            self.assertTrue(folder.is_dir())
+            self.assertTrue(archive.is_file())
+            self.assertGreaterEqual(parameter_count, MINIMUM_PARAMETERS)
+            self.assertLessEqual(parameter_count, MAXIMUM_PARAMETERS)
+
+            required = (
+                "initial_checkpoint.pt",
+                "model_config.json",
+                "tokenizer.json",
+                "training_config.json",
+                "manifest.json",
+                "MODEL_CARD.md",
+                "SHA256SUMS",
+                "data/dataset_manifest.json",
+                "source_snapshot/src/qz1/brain_memory_40m.py",
+                "source_snapshot/scripts/train_qz1_40m_conversations.py",
+            )
+            for relative in required:
+                with self.subTest(path=relative):
+                    self.assertTrue((folder / relative).is_file())
+
+            manifest = json.loads((folder / "manifest.json").read_text())
+            self.assertEqual(manifest["package_status"], "initialized_not_trained")
+            self.assertEqual(manifest["parameter_count"], parameter_count)
+            self.assertEqual(manifest["dataset_count"], 0)
+            self.assertFalse(manifest["components"]["environment"]["included"])
+
+            dataset_manifest = json.loads(
+                (folder / "data/dataset_manifest.json").read_text()
+            )
+            self.assertEqual(dataset_manifest["datasets"], [])
+            self.assertEqual(dataset_manifest["status"], "no_training_corpus_supplied")
+
+            checkpoint = torch.load(
+                folder / "initial_checkpoint.pt",
+                map_location="cpu",
+                weights_only=True,
+            )
+            self.assertIs(checkpoint["trained"], False)
+            self.assertEqual(checkpoint["global_step"], 0)
+            self.assertEqual(checkpoint["parameter_count"], parameter_count)
+            self.assertIsNone(checkpoint["optimizer_state"])
+            self.assertEqual(
+                checkpoint["tokenizer_fingerprint"],
+                manifest["tokenizer_fingerprint"],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
