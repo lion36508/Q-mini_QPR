@@ -297,6 +297,11 @@ def build_package(
         file_hashes = {}
         for path in sorted(item for item in package.rglob("*") if item.is_file()):
             relative = path.relative_to(package).as_posix()
+            # Dataset manifests are deliberately mutable: users add
+            # provenance entries when they supply licensed train/validation
+            # corpora. Their data files are verified by the training CLI.
+            if relative == "data/dataset_manifest.json":
+                continue
             file_hashes[relative] = _sha256(path)
 
         manifest = {
@@ -319,7 +324,9 @@ def build_package(
 
         checksum_files = sorted(
             path for path in package.rglob("*")
-            if path.is_file() and path.name != "SHA256SUMS"
+            if path.is_file()
+            and path.name != "SHA256SUMS"
+            and path.relative_to(package).as_posix() != "data/dataset_manifest.json"
         )
         sums = "".join(
             f"{_sha256(path)}  {path.relative_to(package).as_posix()}\n"
