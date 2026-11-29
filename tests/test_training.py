@@ -233,6 +233,61 @@ class QMiniLDLTrainerTests(unittest.TestCase):
                 "labels": torch.randint(0, 41, (1, 4)),
             }])
 
+    def test_interrupted_resume_matches_uninterrupted_training_exactly(self):
+        # The input stream is deterministic and the checkpoint cursor is owned
+        # by the caller. No sampler/RNG variation is introduced by this fixture.
+        batches = [self.make_batch(seed) for seed in (21, 22, 23, 24)]
+
+        uninterrupted_model = self.make_model()
+        uninterrupted = self.make_trainer(uninterrupted_model, accumulation=2)
+        uninterrupted.train(batches)
+
+        first_model = self.make_model()
+        first_trainer = self.make_trainer(first_model, accumulation=2)
+        first_summary = first_trainer.train(batches[:2])
+        self.assertEqual(first_summary.final_step, 1)
+
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "resume.pt"
+            first_trainer.save_checkpoint(
+                checkpoint, data_cursor={"next_batch": 2}
+            )
+
+            resumed_model = self.make_model()
+            resumed = self.make_trainer(resumed_model, accumulation=2)
+            cursor = resumed.load_checkpoint(checkpoint)
+            self.assertEqual(cursor, {"next_batch": 2})
+            resumed.train(batches[cursor["next_batch"]:])
+
+            self.assertEqual(resumed.global_step, uninterrupted.global_step)
+            self.assertEqual(resumed.micro_step, uninterrupted.micro_step)
+            self.assertEqual(resumed.batches_seen, uninterrupted.batches_seen)
+            self.assertEqual(resumed.tokens_seen, uninterrupted.tokens_seen)
+
+            for (name_a, value_a), (name_b, value_b) in zip(
+                uninterrupted.model.state_dict().items(),
+                resumed.model.state_dict().items(),
+            ):
+                self.assertEqual(name_a, name_b)
+                if isinstance(value_a, torch.Tensor):
+                    self.assertTrue(torch.equal(value_a, value_b), name_a)
+                else:
+                    self.assertEqual(value_a, value_b, name_a)
+
+            self.assertEqual(
+                uninterrupted.optimizer.state_dict(),
+                resumed.optimizer.state_dict(),
+            )
+            self.assertEqual(
+                uninterrupted.scheduler.state_dict(),
+                resumed.scheduler.state_dict(),
+            )
+            self.assertEqual(
+                uninterrupted.scaler.state_dict(),
+                resumed.scaler.state_dict(),
+            )
+            self.assertEqual(torch.get_rng_state().tolist(), torch.get_rng_state().tolist())
+
     def test_atomic_checkpoint_and_strict_resume(self):
         model_a = self.make_model()
         trainer_a = self.make_trainer(model_a)
