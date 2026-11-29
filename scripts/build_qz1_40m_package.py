@@ -132,6 +132,14 @@ def _copy_source_snapshot(package: Path) -> list[Path]:
     return copied
 
 
+def _remove_path(path: Path) -> None:
+    """Remove a directory tree or file without following symlinks."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    elif path.exists() or path.is_symlink():
+        path.unlink()
+
+
 def build_package(
     output: Path,
     *,
@@ -139,14 +147,21 @@ def build_package(
     overwrite: bool,
 ) -> tuple[Path, Path, int]:
     output = output.expanduser().resolve()
-    archive = output.with_suffix(".zip")
+    archive = output.parent / f"{output.name}.zip"
     if (output.exists() or archive.exists()) and not overwrite:
         raise FileExistsError(
             f"{output} or {archive} already exists; pass --overwrite to replace it"
         )
     output.parent.mkdir(parents=True, exist_ok=True)
+    if output == archive:
+        raise ValueError("package directory and ZIP archive paths must be different")
 
-    temporary_root = Path(tempfile.mkdtemp(prefix="qz1-40m-build-"))
+    # Stage on the destination filesystem so final publication uses atomic
+    # rename rather than a potentially interrupted multi-hundred-MiB copy.
+    temporary_root = Path(tempfile.mkdtemp(
+        prefix=f".{output.name}.build-",
+        dir=str(output.parent),
+    ))
     package = temporary_root / output.name
     package.mkdir(parents=True)
     try:
@@ -341,12 +356,34 @@ def build_package(
             for path in sorted(item for item in package.rglob("*") if item.is_file()):
                 bundle.write(path, Path(output.name) / path.relative_to(package))
 
-        if output.exists():
-            shutil.rmtree(output)
-        if archive.exists():
-            archive.unlink()
-        shutil.copytree(package, output)
-        shutil.copy2(temporary_archive, archive)
+        backup_output = temporary_root / "previous-package"
+        backup_archive = temporary_root / "previous-archive.zip"
+        output_backed_up = False
+        archive_backed_up = False
+        try:
+            if output.exists() or output.is_symlink():
+                if not overwrite:
+                    raise FileExistsError(output)
+                os.replace(output, backup_output)
+                output_backed_up = True
+            if archive.exists() or archive.is_symlink():
+                if not overwrite:
+                    raise FileExistsError(archive)
+                os.replace(archive, backup_archive)
+                archive_backed_up = True
+
+            os.replace(package, output)
+            os.replace(temporary_archive, archive)
+        except BaseException:
+            # Roll back both publication targets if either atomic rename fails.
+            _remove_path(output)
+            _remove_path(archive)
+            if output_backed_up and backup_output.exists():
+                os.replace(backup_output, output)
+            if archive_backed_up and backup_archive.exists():
+                os.replace(backup_archive, archive)
+            raise
+
         return output, archive, parameter_count
     finally:
         shutil.rmtree(temporary_root, ignore_errors=True)
