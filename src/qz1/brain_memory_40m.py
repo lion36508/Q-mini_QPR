@@ -224,6 +224,8 @@ class QZ1BrainMemory40M(QMiniLDLV4):
                 raise ValueError(f"memory state layer {index} is on the wrong device")
             if not torch.is_floating_point(tensor):
                 raise TypeError(f"memory state layer {index} must be floating point")
+            if not bool(torch.isfinite(tensor).all()):
+                raise ValueError(f"memory state layer {index} contains NaN or Inf")
 
         output = super().forward(
             input_ids,
@@ -294,8 +296,11 @@ def build_qz1_40m_model(
 
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise TypeError("seed must be an integer")
-    torch.manual_seed(seed)
-    model = QZ1BrainMemory40M(config=config)
+    # Keep deterministic initialization local to this builder; a helper
+    # must not silently change the caller's global random-number stream.
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(seed)
+        model = QZ1BrainMemory40M(config=config)
     return model.to(device=torch.device("cpu"))
 
 
