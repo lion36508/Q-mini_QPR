@@ -79,7 +79,13 @@ class QZ1BrainMemoryGenerator:
             raise ValueError("unsupported Brain+Memory state format")
         if memory_state.batch_size not in (None, 1):
             raise ValueError("chat generation supports exactly one conversation per state")
-        prompt_ids = self.tokenizer.encode_prompt(messages)
+        continuing_stream = any(
+            state is not None for state in memory_state.layer_states
+        )
+        prompt_ids = self.tokenizer.encode_prompt(
+            messages,
+            add_bos=not continuing_stream,
+        )
         device = next(self.model.parameters()).device
         input_ids = torch.tensor(
             [prompt_ids], dtype=torch.long, device=device
