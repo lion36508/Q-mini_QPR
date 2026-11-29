@@ -232,7 +232,10 @@ Both entries must be approved, versioned, licensed and SHA-256 verified. Trainin
 At each completed epoch, evaluate_conversations computes assistant-only next-token loss and perplexity with fresh conversation state and the same chunk-boundary semantics as training. It writes:
 - reports/validation.jsonl — one upserted record per epoch (retries do not append duplicate epoch records);
 - checkpoints/latest_checkpoint.pt — most recent training state and exact data cursor;
-- checkpoints/best_validation_checkpoint.pt and checkpoints/best_validation.json — the lowest validation-loss checkpoint observed so far.
+- checkpoints/best_validation_checkpoint.pt and checkpoints/best_validation.json — the lowest validation-loss checkpoint observed so far;
+- training_status.json — mutable progress, data cursor, dataset hashes, global step and latest/best checkpoint SHA-256.
+
+The root manifest.json and SHA256SUMS remain immutable build-time provenance. Training progress is written to training_status.json so a checkpoint update does not invalidate the original build checksums. Dataset and checkpoint hashes are recorded in the mutable status file.
 
 The epoch cursor advances only after held-out validation succeeds. If a runtime stops during validation, resume replays the uncommitted tail of that epoch and redoes its validation; it does not silently mark the epoch complete. Resume reads the latest checkpoint's epoch/batch cursor and uses the same epoch-derived shuffle seed to reconstruct the batch order. A short run with --max-steps 1 is a training smoke test; unless the dataset contains only one batch, it does not complete a training epoch and therefore does not produce a validation report.
 
