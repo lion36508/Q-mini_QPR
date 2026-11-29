@@ -367,6 +367,7 @@ class CGCMNeuromodulationSequence:
     plasticity_gain: Tensor
     contraction_bound: Tensor
     final_state: NeuromodulatorState
+    final_previous_uncertainty: Tensor
 
 
 @dataclass(frozen=True)
@@ -561,6 +562,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         preliminary_control: CognitiveControlOutput,
         *,
         initial_state: Optional[NeuromodulatorState],
+        initial_previous_uncertainty: Optional[Tensor],
     ):
         batch, time, _ = hidden.shape
         heads = self.config.base.num_heads
@@ -574,10 +576,26 @@ class QZ1UnifiedManifoldLM(nn.Module):
                 batch, device=hidden.device, dtype=torch.float32
             )
         current_uncertainty = preliminary_control.uncertainty
+        if initial_previous_uncertainty is not None:
+            if (
+                not isinstance(initial_previous_uncertainty, Tensor)
+                or tuple(initial_previous_uncertainty.shape) != (batch,)
+                or initial_previous_uncertainty.device != hidden.device
+                or not torch.is_floating_point(initial_previous_uncertainty)
+            ):
+                raise ValueError("initial_previous_uncertainty must be floating [batch] on the model device")
+            if not bool(torch.isfinite(initial_previous_uncertainty).all()) or not bool(
+                ((initial_previous_uncertainty >= 0.0) & (initial_previous_uncertainty <= 1.0)).all()
+            ):
+                raise ValueError("initial_previous_uncertainty must be finite and in [0, 1]")
         ach, ne, da, alphas, betas, gains, bounds = [], [], [], [], [], [], []
         for index in range(time):
             current = current_uncertainty[:, index]
-            previous = current if index == 0 else current_uncertainty[:, index - 1]
+            previous = (
+                current if index == 0 and initial_previous_uncertainty is None
+                else initial_previous_uncertainty if index == 0
+                else current_uncertainty[:, index - 1]
+            )
             prediction_error = (
                 preliminary_control.residual[:, index]
                 + (hidden[:, index] - base_hidden[:, index]).square().mean(dim=-1)
@@ -590,14 +608,27 @@ class QZ1UnifiedManifoldLM(nn.Module):
             ach.append(modulated.acetylcholine)
             ne.append(modulated.norepinephrine)
             da.append(modulated.dopamine)
-            alphas.append(modulated.alpha_effective)
-            betas.append(modulated.beta_effective)
+            # ACh controls attention/retention by scaling (never increasing)
+            # the already bounded alpha ceiling. NE and DA retain their
+            # established soft-reset and plasticity roles.
+            ach_scale = 0.9 + 0.1 * modulated.acetylcholine
+            alpha_effective = modulated.alpha_effective * ach_scale[:, None, None]
+            beta_effective = modulated.beta_effective
+            contraction_bound = alpha_effective * torch.maximum(
+                torch.ones_like(beta_effective),
+                torch.abs(1.0 - beta_effective),
+            )
+            if not bool((contraction_bound < 1.0).all()):
+                raise RuntimeError("ACh-modulated memory gates lost strict contraction")
+            alphas.append(alpha_effective)
+            betas.append(beta_effective)
             gains.append(modulated.plasticity_gain)
-            bounds.append(modulated.contraction_bound)
+            bounds.append(contraction_bound)
         result = CGCMNeuromodulationSequence(
             torch.stack(ach, dim=1), torch.stack(ne, dim=1), torch.stack(da, dim=1),
             torch.stack(alphas, dim=1), torch.stack(betas, dim=1),
             torch.stack(gains, dim=1), torch.stack(bounds, dim=1), state,
+            current_uncertainty[:, -1],
         )
         residual_gate = 0.05 * torch.tanh(result.plasticity_gain.mean(dim=(-1, -2)) - 1.0)
         hidden = hidden + residual_gate.unsqueeze(-1) * self.neuromod_projection(hidden)
@@ -612,6 +643,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         initial_multipole_states: Optional[Sequence[Optional[Tensor]]] = None,
         initial_neuromod_state: Optional[NeuromodulatorState] = None,
+        initial_previous_uncertainty: Optional[Tensor] = None,
         return_states: bool = False,
         cognitive_targets: Optional[CognitiveTargets] = None,
     ) -> QZ1UnifiedManifoldOutput:
@@ -638,6 +670,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         hidden, neuromodulation = self._run_neuromodulation(
             base_hidden, base_hidden, base_output.control,
             initial_state=initial_neuromod_state,
+            initial_previous_uncertainty=initial_previous_uncertainty,
         )
 
         if return_states:
