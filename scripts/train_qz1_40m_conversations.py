@@ -22,7 +22,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 import torch
 
-from qz1.brain_memory_40m import QZ1BrainMemory40M
+from qz1.brain_memory_40m import QZ1BrainMemory40M, build_qz1_40m_model
 from qz1_training.conversation_data import collate_conversations, iter_conversation_jsonl
 from qz1.conversation_tokenizer import ByteConversationTokenizer
 from qz1.package_integrity import sha256_file, verify_package_integrity
@@ -538,7 +538,7 @@ def main() -> int:
     ):
         raise ValueError("package parameter count is outside the approved 40M budget")
     model_config = QMiniLDLV4Config(**config_payload["model_config"])
-    model = QZ1BrainMemory40M(model_config)
+    model = build_qz1_40m_model(config=model_config)
     if any(parameter.device.type != "cpu" for parameter in model.parameters()):
         raise RuntimeError("Stage-1 model construction must remain CPU-only")
     load_initial_checkpoint(
