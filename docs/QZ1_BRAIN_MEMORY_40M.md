@@ -167,6 +167,65 @@ The script records its epoch/batch cursor, checks dataset SHA-256 and license pr
 
 TorchTPU is the current native PyTorch TPU backend. It registers device type "tpu" and uses ordinary PyTorch optimizer semantics; PyTorch/XLA is deprecated for new workloads. The device="tpu" route still requires a real TPU smoke test, a short forward/backward/update test, and a checkpoint round trip before a long run. The recurrent implementation is sequential across tokens; throughput and compile/eager behavior must be measured rather than assumed. Start with FP32 parameters and the backend's documented float32 matmul precision. Mixed precision can be enabled only after numeric parity and memory tests.
 
+## Chat inference and memory continuation
+
+The qz1.generation_40m.QZ1BrainMemoryGenerator wrapper formats chat prompts and returns both generated text and a versioned QZ1BrainMemoryState.
+
+Fresh conversation (the prompt may contain the full available history):
+
+    from qz1.brain_memory_40m import QZ1BrainMemory40M
+    from qz1.conversation_tokenizer import ByteConversationTokenizer
+    from qz1.generation_40m import QZ1BrainMemoryGenerator
+
+    model = QZ1BrainMemory40M()
+    tokenizer = ByteConversationTokenizer()
+    chat = QZ1BrainMemoryGenerator(model, tokenizer)
+
+    reply = chat.generate_reply(
+        [
+            {"role": "system", "content": "Be a helpful assistant."},
+            {"role": "user", "content": "Hi"},
+        ],
+        max_new_tokens=64,
+        do_sample=False,
+    )
+    print(reply.text)
+
+Continue one conversation by passing the returned memory state and only the new user turn. The wrapper omits BOS on a continuing memory stream, so it does not replay the entire prior context into the same recurrent state:
+
+    next_reply = chat.generate_reply(
+        [{"role": "user", "content": "Can you explain that more simply?"}],
+        memory_state=reply.memory_state,
+        max_new_tokens=64,
+    )
+
+For a completely new conversation, omit memory_state or call model.reset_memory_state(batch_size=1). Never share a user's fast memory state with another user/session. The controller/ALU dispatch is intentionally not enabled in this chat wrapper; it must remain disabled until independently verified Stage-2 targets train those heads.
+
+## Held-out validation and best checkpoint
+
+The training command requires two distinct manifest entries:
+- split: "train" for the optimizer data;
+- split: "validation" for held-out evaluation.
+
+Both entries must be approved, versioned, licensed and SHA-256 verified. Training refuses identical train/validation file content. Train examples use deterministic bounded-buffer shuffling (--seed, --shuffle-buffer-size); the seed and buffer size are part of the checkpoint dataset fingerprint. Validation remains in stable file order.
+
+At each completed epoch, evaluate_conversations computes assistant-only next-token loss and perplexity with fresh conversation state and the same chunk-boundary semantics as training. It writes:
+- reports/validation.jsonl — per-epoch validation records;
+- checkpoints/latest_checkpoint.pt — most recent training state and exact data cursor;
+- checkpoints/best_validation_checkpoint.pt and checkpoints/best_validation.json — the lowest validation-loss checkpoint observed so far.
+
+Resume reads the latest checkpoint's epoch/batch cursor and uses the same epoch-derived shuffle seed to reconstruct the batch order. A short run with --max-steps 1 is a training smoke test; it does not complete a training epoch and therefore does not produce a validation report.
+
+Example Colab call, after both files and their approved manifest entries have been added:
+
+    !python scripts/train_qz1_40m_conversations.py \
+      --package /content/drive/MyDrive/QZ1-40M-Model \
+      --train-jsonl train.jsonl \
+      --validation-jsonl validation.jsonl \
+      --device tpu --max-steps 1 --save-every 1
+
+After the one-step device smoke test succeeds, omit --max-steps (or increase it deliberately) to train through epochs and obtain validation reports.
+
 ## What remains before this is a trained assistant
 
 The initial package is a complete model/code/config container, not a complete learned capability. Before a quality claim:
