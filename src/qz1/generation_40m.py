@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
+import json
 from typing import Mapping, Optional, Sequence
 
 import torch
@@ -13,10 +15,104 @@ from .brain_memory_40m import (
     QZ1BrainMemoryState,
 )
 from .conversation_tokenizer import ByteConversationTokenizer, SPECIAL_TOKEN_IDS
+from .v4 import QMiniLDLV4Config
 from .generation import (
     GenerationConfig,
     QMiniLDLV4Generator,
 )
+
+
+def load_qz1_model_from_package(
+    package_dir: str | Path,
+    *,
+    checkpoint_path: Optional[str | Path] = None,
+) -> tuple[QZ1BrainMemory40M, ByteConversationTokenizer, dict[str, object]]:
+    """Load a verified QZ1 package and its trusted initial or trained weights.
+
+    A trained checkpoint is a pickle-backed PyTorch artifact; only load
+    checkpoints from a trusted package or training run. With no explicit
+    checkpoint, this returns the step-zero model marked as untrained.
+    """
+    package = Path(package_dir).expanduser().resolve()
+    if not package.is_dir():
+        raise FileNotFoundError(package)
+    manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("package_name") != "QZ1-Brain-Memory-40M"
+        or manifest.get("components", {}).get("environment", {}).get("included") is not False
+    ):
+        raise ValueError("invalid or non-environment-free QZ1 model package")
+    tokenizer = ByteConversationTokenizer.load(package / "tokenizer.json")
+    config_payload = json.loads(
+        (package / "model_config.json").read_text(encoding="utf-8")
+    )
+    model_config = QMiniLDLV4Config(**config_payload["model_config"])
+    model = QZ1BrainMemory40M(model_config)
+    parameter_count = model.parameter_count(trainable_only=False)
+    if config_payload.get("actual_parameters") != parameter_count:
+        raise ValueError("package architecture parameter count does not match model")
+    if parameter_count != config_payload.get("target_parameters") and not (
+        39_900_000 <= parameter_count <= 40_100_000
+    ):
+        raise ValueError("model parameter count is outside the approved 40M budget")
+
+    if checkpoint_path is None:
+        source = package / "initial_checkpoint.pt"
+        payload = torch.load(source, map_location="cpu", weights_only=True)
+        if (
+            not isinstance(payload, dict)
+            or payload.get("format") != "qz1-brain-memory-initial-checkpoint-v1"
+            or payload.get("trained") is not False
+            or payload.get("global_step") != 0
+        ):
+            raise ValueError("package initial checkpoint is not a clean step-zero model")
+        trained = False
+        step = 0
+        expected_fingerprint = payload.get("tokenizer_fingerprint")
+        model_state = payload.get("model_state")
+        expected_config = payload.get("model_config")
+        expected_count = payload.get("parameter_count")
+    else:
+        source = Path(checkpoint_path).expanduser().resolve()
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        # weights_only=False is necessary for the saved Python RNG tuple.
+        # Never load checkpoint files received from an untrusted source.
+        payload = torch.load(source, map_location="cpu", weights_only=False)
+        if (
+            not isinstance(payload, dict)
+            or payload.get("format") != "qz1-conversation-training-checkpoint-v1"
+        ):
+            raise ValueError("unsupported trained conversation checkpoint")
+        trained = True
+        step = payload.get("step")
+        expected_fingerprint = payload.get("tokenizer_fingerprint")
+        model_state = payload.get("model_state")
+        expected_config = payload.get("model_config")
+        expected_count = payload.get("parameter_count")
+        if isinstance(step, bool) or not isinstance(step, int) or step <= 0:
+            raise ValueError("trained checkpoint must have a positive optimizer step")
+
+    if expected_fingerprint != tokenizer.fingerprint:
+        raise ValueError("checkpoint tokenizer fingerprint mismatch")
+    if expected_config != asdict(model.config):
+        raise ValueError("checkpoint architecture configuration mismatch")
+    if expected_count != parameter_count:
+        raise ValueError("checkpoint parameter count mismatch")
+    if not isinstance(model_state, dict):
+        raise ValueError("checkpoint model state is missing or invalid")
+    model.load_state_dict(model_state, strict=True)
+    model.eval()
+    metadata = {
+        "trained": trained,
+        "step": step,
+        "parameter_count": parameter_count,
+        "checkpoint": str(source),
+        "package_status": manifest.get("package_status"),
+        "tokenizer_fingerprint": tokenizer.fingerprint,
+    }
+    return model, tokenizer, metadata
 
 
 @dataclass(frozen=True)
@@ -143,6 +239,7 @@ class QZ1BrainMemoryGenerator:
 
 
 __all__ = [
+    "load_qz1_model_from_package",
     "QZ1BrainMemoryGenerator",
     "QZ1ChatResult",
 ]
