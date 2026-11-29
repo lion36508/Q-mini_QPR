@@ -163,6 +163,48 @@ class ByteConversationTokenizer:
             "labels": labels,
         }
 
+    def encode_prompt(
+        self,
+        messages: Sequence[Mapping[str, str]],
+    ) -> list[int]:
+        """Encode a conversation history and append the fixed assistant prefix.
+
+        The last message must be a user message. The assistant prefix is part
+        of the input prompt; generation predicts the first assistant content
+        byte. The model does not have to invent protocol delimiters.
+        """
+        if isinstance(messages, (str, bytes)) or not isinstance(messages, Sequence):
+            raise TypeError("messages must be a sequence of message mappings")
+        if not messages:
+            raise ValueError("prompt requires at least one message")
+        token_ids = [self.bos_token_id]
+        last_role = None
+        for index, message in enumerate(messages):
+            if not isinstance(message, Mapping) or set(message) != {"role", "content"}:
+                raise ValueError(
+                    f"messages[{index}] must contain exactly role and content"
+                )
+            role = message["role"]
+            content = message["content"]
+            if not isinstance(role, str) or role not in ROLE_TOKEN_IDS:
+                raise ValueError(f"messages[{index}].role is unsupported")
+            if not isinstance(content, str):
+                raise TypeError(f"messages[{index}].content must be a string")
+            token_ids.extend((
+                SPECIAL_TOKEN_IDS["message_start"],
+                ROLE_TOKEN_IDS[role],
+            ))
+            token_ids.extend(content.encode("utf-8"))
+            token_ids.append(SPECIAL_TOKEN_IDS["message_end"])
+            last_role = role
+        if last_role != "user":
+            raise ValueError("the final prompt message must have role='user'")
+        token_ids.extend((
+            SPECIAL_TOKEN_IDS["message_start"],
+            ROLE_TOKEN_IDS["assistant"],
+        ))
+        return token_ids
+
     def decode(
         self,
         token_ids: Sequence[int],
