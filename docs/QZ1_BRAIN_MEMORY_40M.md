@@ -80,11 +80,15 @@ Run these commands in a Colab notebook cell (Drive mounting belongs in the noteb
     !git clone --depth 1 --branch feat/qz1-40m-brain-memory-package \
       https://github.com/lion36508/Q-mini_QPR.git
     %cd Q-mini_QPR
-    !python -m pip install '.[torch]'
+
+    import torch
+    print("CPU builder PyTorch:", torch.__version__)
+    assert torch.cuda.is_available() is False  # this build step is CPU-only
+
     !python scripts/build_qz1_40m_package.py \
       --output /content/drive/MyDrive/QZ1-40M-Model
 
-This writes both the folder and QZ1-40M-Model.zip into Google Drive. The builder explicitly creates model tensors on CPU even when the Colab runtime has TPU selected. The TPU is reserved for a later training run. The free Colab tier does not guarantee that a TPU is available for every session, and runtime lifetime/usage limits are dynamic. Save periodic checkpoints to Drive and treat a TPU run as interruptible. The initial model package can still be built on CPU if no TPU is offered.
+This writes both the folder and QZ1-40M-Model.zip into Google Drive. Colab already includes PyTorch in its standard notebook runtimes; do not reinstall or replace the accelerator's PyTorch stack merely to build the CPU package. If PyTorch is genuinely missing in a non-Colab environment, install the repository's optional torch extra there. The builder explicitly creates model tensors on CPU even when the Colab runtime has TPU selected. The TPU is reserved for a later training run. The free Colab tier does not guarantee that a TPU is available for every session, and runtime lifetime/usage limits are dynamic. Save periodic checkpoints to Drive and treat a TPU run as interruptible. The initial model package can still be built on CPU if no TPU is offered.
 
 ## Stage-1 conversation training
 
