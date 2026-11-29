@@ -18,6 +18,8 @@ if torch is not None:
         QZ1UnifiedManifoldLM,
     )
     from qz1.scratchpad import ALUInstruction, RegisterRef
+    from qz1.cognitive_training import CognitiveTargets
+    from qz1.training import QMiniLDLTrainer, TrainerConfig
     from qz1.sheaf_consistency import CellularSheafConsistency
     from qz1.torch_memory import BlockCayleyDeltaMemory
     from qz1.v4 import QMiniLDLV4Config
@@ -294,6 +296,30 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
             second.neuromodulation.final_previous_uncertainty,
             atol=2e-6, rtol=2e-6,
         ))
+
+    def test_existing_trainer_runs_one_cgcm_optimizer_step(self):
+        torch.manual_seed(413)
+        model = self.make_model()
+        trainer = QMiniLDLTrainer(
+            model,
+            TrainerConfig(
+                learning_rate=1e-3,
+                weight_decay=0.0,
+                scheduler="constant",
+                require_cognitive_targets=True,
+            ),
+            tokenizer_fingerprint="cgcm-test-tokenizer",
+            dataset_fingerprint="cgcm-test-data",
+        )
+        tokens = torch.randint(0, model.vocab_size, (2, 5))
+        targets = CognitiveTargets(actions=torch.zeros((2, 5), dtype=torch.long))
+        summary = trainer.train(
+            [{"input_ids": tokens, "labels": tokens, "cognitive_targets": targets}],
+            max_steps=1,
+        )
+        self.assertEqual(summary.final_step, 1)
+        self.assertEqual(summary.batches_processed, 1)
+        self.assertTrue(torch.isfinite(torch.tensor(summary.last_metrics.loss)))
 
     def test_runtime_exact_result_reaches_base_and_multipole_memory(self):
         model = self.make_model()
