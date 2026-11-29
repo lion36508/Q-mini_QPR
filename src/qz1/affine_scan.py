@@ -101,7 +101,7 @@ def sequential_affine_scan(
     if outputs:
         states = torch.stack(outputs, dim=-2)
     else:
-        states = biases.new_empty(tuple(biases.shape[:-1]))
+        states = biases.new_empty(biases.shape)
     return states, state
 
 
