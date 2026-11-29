@@ -25,8 +25,8 @@ def sha256_file(path: str | Path) -> str:
 
 
 def _resolve_payload_path(root: Path, relative: str) -> Path:
-    if not isinstance(relative, str) or not relative:
-        raise ValueError("package checksum path must be a non-empty string")
+    if not isinstance(relative, str) or not relative or "\\" in relative or "\x00" in relative:
+        raise ValueError("package checksum path must be a canonical relative string")
     candidate = Path(relative)
     if candidate.is_absolute() or any(part in ("", ".", "..") for part in candidate.parts):
         raise ValueError(f"unsafe package checksum path: {relative!r}")
@@ -78,12 +78,20 @@ def verify_package_integrity(
         or manifest.get("package_status") != "initialized_not_trained"
     ):
         raise ValueError("unsupported or mutable QZ1 build manifest")
-    if manifest.get("components", {}).get("environment", {}).get("included") is not False:
+    components = manifest.get("components")
+    if not isinstance(components, dict):
+        raise ValueError("build manifest components are missing or invalid")
+    environment = components.get("environment")
+    if not isinstance(environment, dict) or environment.get("included") is not False:
         raise ValueError("QZ1 model package must not contain an Environment")
 
     file_hashes = manifest.get("file_sha256")
-    if not isinstance(file_hashes, dict) or not file_hashes:
-        raise ValueError("build manifest has no payload checksum map")
+    if (
+        not isinstance(file_hashes, dict)
+        or not file_hashes
+        or any(not isinstance(path, str) for path in file_hashes)
+    ):
+        raise ValueError("build manifest has no valid payload checksum map")
     if "manifest.json" in file_hashes or "SHA256SUMS" in file_hashes:
         raise ValueError("manifest payload map must exclude manifest.json and SHA256SUMS")
 
