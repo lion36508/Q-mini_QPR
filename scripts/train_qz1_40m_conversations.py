@@ -25,6 +25,7 @@ import torch
 from qz1.brain_memory_40m import QZ1BrainMemory40M
 from qz1.conversation_data import collate_conversations, iter_conversation_jsonl
 from qz1.conversation_tokenizer import ByteConversationTokenizer
+from qz1.package_integrity import sha256_file, verify_package_integrity
 from qz1.conversation_training import (
     ConversationTrainerConfig,
     QZ1ConversationTrainer,
@@ -32,14 +33,6 @@ from qz1.conversation_training import (
     load_initial_checkpoint,
 )
 from qz1.v4 import QMiniLDLV4Config
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def resolve_approved_dataset(package: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
@@ -329,6 +322,7 @@ def main() -> int:
     package = args.package.expanduser().resolve()
     if not package.is_dir():
         raise FileNotFoundError(package)
+    package_integrity = verify_package_integrity(package)
     if args.device == "tpu":
         try:
             import torch_tpu  # noqa: F401 - registers the native TorchTPU device
@@ -488,6 +482,7 @@ def main() -> int:
         "status": "training_started",
         "device": str(device),
         "parameter_count": model.parameter_count(trainable_only=False),
+        "package_integrity": package_integrity,
         "dataset": str(dataset_path),
         "train_sha256": train_fingerprint,
         "validation_sha256": validation_fingerprint,
