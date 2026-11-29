@@ -46,6 +46,51 @@ class QMiniLDLV4Runtime:
         self.halting = halting or EpistemicHaltController()
         self.agenda = agenda or EpistemicAgenda()
 
+    def state_dict(self) -> dict[str, object]:
+        """Capture the deterministic ALU, agenda and halting runtime state."""
+        return {
+            "format": "qz1-runtime-v1",
+            "scratchpad": self.scratchpad.state_dict(),
+            "agenda": self.agenda.state_dict(),
+            "halting": self.halting.state_dict(),
+        }
+
+    def load_state_dict(self, state: dict[str, object]) -> None:
+        """Validate runtime components in isolation, then replace them together."""
+        required = {"format", "scratchpad", "agenda", "halting"}
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("runtime state has an invalid schema")
+        if state["format"] != "qz1-runtime-v1":
+            raise ValueError("unsupported runtime state format")
+
+        staged_scratchpad = ExactScratchpad(
+            register_count=self.scratchpad.register_count,
+            max_integer_bits=self.scratchpad.max_integer_bits,
+            max_program_steps=self.scratchpad.max_program_steps,
+        )
+        staged_scratchpad.load_state_dict(state["scratchpad"])
+
+        agenda_weights = self.agenda._weights
+        staged_agenda = EpistemicAgenda(
+            uncertainty_weight=agenda_weights[0],
+            contradiction_weight=agenda_weights[1],
+            information_gain_weight=agenda_weights[2],
+        )
+        staged_agenda.load_state_dict(state["agenda"])
+
+        staged_halting = EpistemicHaltController(
+            uncertainty_threshold=self.halting.uncertainty_threshold,
+            residual_threshold=self.halting.residual_threshold,
+            patience=self.halting.patience,
+            min_steps=self.halting.min_steps,
+            max_steps=self.halting.max_steps,
+        )
+        staged_halting.load_state_dict(state["halting"])
+
+        self.scratchpad = staged_scratchpad
+        self.agenda = staged_agenda
+        self.halting = staged_halting
+
     def enqueue_internal_task(self, item: AgendaItem) -> float:
         """Add a caller-verified unresolved item to the internal agenda."""
         return self.agenda.add(item)
