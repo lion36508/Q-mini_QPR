@@ -198,6 +198,7 @@ class QMiniLDLV4(nn.Module):
         return_states: bool = False,
         cognitive_targets: Optional[CognitiveTargets] = None,
         attention_mask: Optional[Tensor] = None,
+        validate_input_ids: bool = True,
     ) -> QMiniLDLV4Output:
         core_output: QMiniLDLOutput = self.core(
             input_ids,
@@ -207,6 +208,7 @@ class QMiniLDLV4(nn.Module):
             return_states=return_states,
             return_hidden=True,
             attention_mask=attention_mask,
+            validate_input_ids=validate_input_ids,
         )
         if core_output.hidden_states is None:
             raise RuntimeError("causal core did not return hidden states")
