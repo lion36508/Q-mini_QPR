@@ -60,6 +60,139 @@ def quantize_symbol(value: float) -> int:
     return 4
 
 
+# Version 2 uses the tie convention explicitly required by Issue #4.
+# Keep version 1 unchanged: old quantized checkpoints may depend on its ties.
+CODEBOOK_ID_V2 = "qz1-five-level-v2"
+CSD_SCALE_MIN = 2.0 ** -12
+CSD_SCALE_MAX = 16.0
+CSD_EXPONENT_MIN = -12
+CSD_EXPONENT_MAX = 3
+CSD_MANTISSAS: tuple[float, ...] = (1.0, 1.25, 1.5, 1.75)
+
+
+def quantize_symbol_v2(value: float) -> int:
+    """Version-2 threshold map with new tie ownership.
+
+    code 0: u <= -1.0
+    code 1: -1.0 < u <= -0.25
+    code 2: -0.25 < u <= +0.25
+    code 3: +0.25 < u <= +1.0
+    code 4: u > +1.0
+
+    This deliberately does not change quantize_symbol (the v1 API).
+    """
+    u = _finite_real(value, name="value")
+    if u <= -1.0:
+        return 0
+    if u <= -0.25:
+        return 1
+    if u <= 0.25:
+        return 2
+    if u <= 1.0:
+        return 3
+    return 4
+
+
+def encode_csd_scale(scale: float) -> int:
+    """Encode a positive scale using Issue #4's six-bit dyadic/CSD format.
+
+    The scale is first clamped to [2^-12, 16]. The representable maximum is
+    1.75 * 2^3 = 14; values above 14 saturate to that maximum. The return
+    value packs (exponent + 12) in the upper four bits and mantissa code in
+    the lower two bits.
+    """
+    value = _finite_real(scale, name="scale")
+    if value <= 0.0:
+        raise ValueError("scale must be positive")
+    value = min(max(value, CSD_SCALE_MIN), CSD_SCALE_MAX)
+    value = min(value, CSD_MANTISSAS[3] * (2.0 ** CSD_EXPONENT_MAX))
+
+    exponent = math.floor(math.log2(value))
+    exponent = min(max(exponent, CSD_EXPONENT_MIN), CSD_EXPONENT_MAX)
+    ratio = value / (2.0 ** exponent)
+
+    if ratio >= 1.8708 and exponent < CSD_EXPONENT_MAX:
+        exponent += 1
+        mantissa_code = 0
+    elif ratio < 1.1180:
+        mantissa_code = 0
+    elif ratio < 1.3693:
+        mantissa_code = 1
+    elif ratio < 1.6202:
+        mantissa_code = 2
+    else:
+        mantissa_code = 3
+
+    return ((exponent - CSD_EXPONENT_MIN) << 2) | mantissa_code
+
+
+def decode_csd_scale(code: int) -> float:
+    """Decode one six-bit CSD scale code to its exact dyadic float value."""
+    if isinstance(code, bool) or not isinstance(code, int):
+        raise TypeError("scale code must be an integer")
+    if not 0 <= code <= 63:
+        raise ValueError("scale code must be in [0, 63]")
+    exponent = (code >> 2) + CSD_EXPONENT_MIN
+    mantissa_code = code & 0x03
+    return CSD_MANTISSAS[mantissa_code] * (2.0 ** exponent)
+
+
+def pack_scale6bit(scale_codes: Iterable[int]) -> bytes:
+    """Pack four six-bit scale codes into three bytes (MSB-first).
+
+    A final partial quartet is padded with code zero. The original number of
+    scales must be stored externally so the decoder can validate padding.
+    """
+    codes: list[int] = []
+    for index, code in enumerate(scale_codes):
+        if isinstance(code, bool) or not isinstance(code, int):
+            raise TypeError(f"scale_codes[{index}] must be an integer")
+        if not 0 <= code <= 63:
+            raise ValueError(f"scale_codes[{index}] must be in [0, 63]")
+        codes.append(code)
+
+    packed = bytearray()
+    for start in range(0, len(codes), 4):
+        quartet = codes[start:start + 4]
+        quartet.extend([0] * (4 - len(quartet)))
+        s0, s1, s2, s3 = quartet
+        packed.extend((
+            (s0 << 2) | (s1 >> 4),
+            ((s1 & 0x0F) << 4) | (s2 >> 2),
+            ((s2 & 0x03) << 6) | s3,
+        ))
+    return bytes(packed)
+
+
+def unpack_scale6bit(payload: bytes | bytearray | memoryview, scale_count: int) -> tuple[int, ...]:
+    """Decode canonical six-bit scales and reject non-zero final padding."""
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise TypeError("payload must be bytes, bytearray, or memoryview")
+    if isinstance(scale_count, bool) or not isinstance(scale_count, int):
+        raise TypeError("scale_count must be an integer")
+    if scale_count < 0:
+        raise ValueError("scale_count cannot be negative")
+    raw = bytes(payload)
+    expected_bytes = ((scale_count + 3) // 4) * 3
+    if len(raw) != expected_bytes:
+        raise ValueError(
+            f"payload length mismatch: expected {expected_bytes} bytes, got {len(raw)}"
+        )
+
+    decoded: list[int] = []
+    for offset in range(0, len(raw), 3):
+        b0, b1, b2 = raw[offset:offset + 3]
+        decoded.extend((
+            (b0 >> 2) & 0x3F,
+            ((b0 & 0x03) << 4) | (b1 >> 4),
+            ((b1 & 0x0F) << 2) | (b2 >> 6),
+            b2 & 0x3F,
+        ))
+    if any(decoded[scale_count:]):
+        raise ValueError("payload has non-zero padding scale codes")
+    return tuple(decoded[:scale_count])
+
+
 @dataclass(frozen=True, slots=True)
 class QuantizedTensor:
     """Immutable flattened Group-N representation.
