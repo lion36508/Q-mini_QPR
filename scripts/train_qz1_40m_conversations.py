@@ -35,9 +35,51 @@ from qz1.conversation_training import (
 from qz1.v4 import QMiniLDLV4Config
 
 
-def resolve_approved_dataset(package: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
-    data_root = (package / "data").resolve()
-    source = (data_root / relative_name).resolve()
+def resolve_approved_dataset(
+    package: Path,
+    relative_name: str,
+    *,
+    expected_split: str = "train",
+) -> tuple[Path, str]:
+    """Resolve one approved dataset without following paths outside the package.
+
+    The data directory itself, the manifest, and every dataset path are
+    containment-checked after symlink resolution. The manifest is the trust
+    root for corpus provenance, so it cannot be supplied through a symlink.
+    """
+    package_root = package.expanduser().resolve()
+    if not package_root.is_dir():
+        raise FileNotFoundError(package_root)
+    if (
+        not isinstance(relative_name, str)
+        or not relative_name
+        or "\\\\" in relative_name
+        or "\\x00" in relative_name
+    ):
+        raise ValueError("training dataset path must be a canonical relative path")
+    relative_path = Path(relative_name)
+    if (
+        relative_path.is_absolute()
+        or relative_path.as_posix() != relative_name
+        or any(part in ("", ".", "..") for part in relative_path.parts)
+    ):
+        raise ValueError("training dataset path must be a canonical relative path")
+    if expected_split not in ("train", "validation"):
+        raise ValueError("expected_split must be 'train' or 'validation'")
+
+    data_link = package_root / "data"
+    if data_link.is_symlink():
+        raise ValueError("package data directory must not be a symlink")
+    data_root = data_link.resolve()
+    try:
+        data_root.relative_to(package_root)
+    except ValueError as exc:
+        raise ValueError("package data directory must remain inside the package root") from exc
+    if not data_root.is_dir():
+        raise FileNotFoundError(data_root)
+
+    source_link = data_root / relative_path
+    source = source_link.resolve()
     try:
         source.relative_to(data_root)
     except ValueError as exc:
@@ -45,8 +87,18 @@ def resolve_approved_dataset(package: Path, relative_name: str, *, expected_spli
     if not source.is_file():
         raise FileNotFoundError(source)
 
+    manifest_link = data_root / "dataset_manifest.json"
+    if manifest_link.is_symlink():
+        raise ValueError("dataset manifest must not be a symlink")
+    manifest_path = manifest_link.resolve()
+    try:
+        manifest_path.relative_to(data_root)
+    except ValueError as exc:
+        raise ValueError("dataset manifest must remain inside the package data directory") from exc
+    if not manifest_path.is_file():
+        raise FileNotFoundError(manifest_path)
+
     digest = sha256_file(source)
-    manifest_path = data_root / "dataset_manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("format") != "qz1-dataset-manifest-v1":
         raise ValueError("unsupported dataset manifest")
