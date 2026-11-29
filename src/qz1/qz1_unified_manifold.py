@@ -610,7 +610,20 @@ class QZ1UnifiedManifoldLM(nn.Module):
         model_state = payload["model_state"]
         if not isinstance(model_state, dict):
             raise TypeError("CGCM model_state must be a state dictionary")
-        self.load_state_dict(model_state, strict=True)
+        # Strict load_state_dict can fail after partially copying parameters
+        # (for example, a corrupt late tensor or invalid extra runtime state).
+        # Snapshot everything first so a rejected checkpoint cannot leave a
+        # partially restored model or runtime behind.
+        current_state = self.state_dict()
+        rollback_state = {
+            key: value.detach().clone() if isinstance(value, Tensor) else copy.deepcopy(value)
+            for key, value in current_state.items()
+        }
+        try:
+            self.load_state_dict(model_state, strict=True)
+        except Exception:
+            self.load_state_dict(rollback_state, strict=True)
+            raise
 
     def load_base_state_dict(self, state_dict: dict[str, Tensor], *, strict: bool = True):
         """Load a legacy v4 state into the embedded v4 component only."""
