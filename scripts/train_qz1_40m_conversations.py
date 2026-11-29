@@ -303,6 +303,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--chunk-size", type=int, default=128)
     parser.add_argument("--learning-rate", type=float, default=3.0e-4)
+    parser.add_argument("--warmup-steps", type=int, default=100)
+    parser.add_argument("--min-learning-rate-ratio", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=3407)
     parser.add_argument("--shuffle-buffer-size", type=int, default=1024)
     parser.add_argument("--overwrite-checkpoint", action="store_true")
@@ -318,6 +320,13 @@ def main() -> int:
         raise ValueError("batch-size, epochs, save-every, chunk-size and shuffle-buffer-size must be positive")
     if args.max_steps is not None and args.max_steps <= 0:
         raise ValueError("max-steps must be positive when supplied")
+    if args.warmup_steps < 0:
+        raise ValueError("warmup-steps must be non-negative")
+    if (
+        not math.isfinite(args.min_learning_rate_ratio)
+        or not 0.0 <= args.min_learning_rate_ratio <= 1.0
+    ):
+        raise ValueError("min-learning-rate-ratio must be finite and in [0, 1]")
 
     package = args.package.expanduser().resolve()
     if not package.is_dir():
@@ -367,6 +376,14 @@ def main() -> int:
     if dataset_path == validation_path or train_fingerprint == validation_fingerprint:
         raise ValueError("training and validation data must be distinct files with distinct content")
     split_counts = audit_conversation_splits(dataset_path, validation_path)
+    steps_per_epoch = (
+        split_counts["train_conversations"] + args.batch_size - 1
+    ) // args.batch_size
+    total_training_steps = max(1, steps_per_epoch * args.epochs)
+    effective_warmup_steps = min(
+        args.warmup_steps,
+        max(0, total_training_steps - 1),
+    )
     dataset_fingerprint = hashlib.sha256(json.dumps({
         "train_sha256": train_fingerprint,
         "validation_sha256": validation_fingerprint,
@@ -397,6 +414,9 @@ def main() -> int:
         config=ConversationTrainerConfig(
             chunk_size=args.chunk_size,
             learning_rate=args.learning_rate,
+            warmup_steps=effective_warmup_steps,
+            total_steps=total_training_steps,
+            min_learning_rate_ratio=args.min_learning_rate_ratio,
         ),
         device=device,
     )
@@ -471,6 +491,10 @@ def main() -> int:
             "split_counts": split_counts,
             "shuffle_seed": args.seed,
             "shuffle_buffer_size": args.shuffle_buffer_size,
+            "learning_rate": args.learning_rate,
+            "warmup_steps": effective_warmup_steps,
+            "total_steps": total_training_steps,
+            "min_learning_rate_ratio": args.min_learning_rate_ratio,
             "started_step": trainer.step_count,
             "global_step": trainer.step_count,
             "data_cursor": cursor,
@@ -493,6 +517,10 @@ def main() -> int:
         "resume_step": trainer.step_count,
         "resume_cursor": cursor,
         "chunk_size": args.chunk_size,
+        "learning_rate": args.learning_rate,
+        "warmup_steps": effective_warmup_steps,
+        "total_steps": total_training_steps,
+        "min_learning_rate_ratio": args.min_learning_rate_ratio,
     }, indent=2))
 
     starting_step = trainer.step_count
@@ -543,6 +571,7 @@ def main() -> int:
                     "step": metrics.step,
                     "loss": metrics.loss,
                     "gradient_norm": metrics.gradient_norm,
+                    "learning_rate": metrics.learning_rate,
                     "supervised_tokens": metrics.supervised_tokens,
                     "chunks": metrics.chunks,
                     "checkpoint_sha256": digest,
