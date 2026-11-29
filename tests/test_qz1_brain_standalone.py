@@ -243,14 +243,24 @@ class TestQZ1BrainStandalone(unittest.TestCase):
             if parameter.requires_grad
         ]
         count = 2
+        for index in range(4):
+            hook.record_transition(
+                torch.randn(6),
+                action=index % 3,
+                reward=float(index % 2),
+                value=0.1,
+                next_value=0.2,
+            )
+        replay_batch = hook.sample_replay(
+            count, generator=torch.Generator().manual_seed(7)
+        )
         experience = {
             "log_probability_gradients": [
                 torch.zeros(count, *parameter.shape)
                 for parameter in parameters
             ],
-            "advantages": torch.zeros(count),
-            "importance_weights": torch.ones(count),
             "scales": [1.0 for _ in parameters],
+            "replay_batch": replay_batch,
         }
         anchor_packet = make_packet(
             torch.randn(2, 1, 5),

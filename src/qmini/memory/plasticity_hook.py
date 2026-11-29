@@ -13,6 +13,7 @@ from qz1.swr_replay import (
     FisherCommitResult,
     FisherSleepConsolidator,
     HippocampalReverseSWRReplay,
+    ReverseReplayBatch,
 )
 
 from qmini.core.interface import SensoryPacket
@@ -26,6 +27,7 @@ class PlasticitySleepReport:
     anchor_loss_before: float
     anchor_loss_after: float
     result: Optional[FisherCommitResult]
+    replay_batch: Optional[ReverseReplayBatch] = None
 
 
 class PlasticityHook:
@@ -78,8 +80,12 @@ class PlasticityHook:
         generator: Optional[torch.Generator] = None,
         device: Optional[torch.device | str] = None,
     ):
+        target_device = (
+            next(self.brain.parameters()).device
+            if device is None else device
+        )
         return self.replay.sample(
-            batch_size, generator=generator, device=device
+            batch_size, generator=generator, device=target_device
         )
 
     def _get_consolidator(self) -> FisherSleepConsolidator:
@@ -149,22 +155,43 @@ class PlasticityHook:
     ) -> PlasticitySleepReport:
         """Apply PR #10 Fisher/Q5 consolidation under an anchor rollback gate.
 
-        experience_batch supplies three items from an external trainer:
-        log_probability_gradients, advantages, importance_weights and scales.
-        Their leading batch dimension is supplied by advantages. This method
-        does not invent rewards, labels or training trajectories.
+        experience_batch supplies log-probability gradients and quantization
+        scales from an external trainer. It may also supply a ReverseReplayBatch
+        returned by sample_replay(); in that case reverse lambda returns provide
+        advantages and prioritized-sampling weights provide importance weights.
+        Alternatively, callers may supply advantages and importance_weights
+        directly. This method invents no rewards or training trajectories.
         """
         if not isinstance(experience_batch, dict):
             raise TypeError("experience_batch must be a mapping")
-        required = {
-            "log_probability_gradients", "advantages",
-            "importance_weights", "scales",
+        base_required = {"log_probability_gradients", "scales"}
+        allowed = base_required | {
+            "advantages", "importance_weights", "replay_batch"
         }
-        if set(experience_batch) != required:
+        keys = set(experience_batch)
+        has_direct_targets = {
+            "advantages", "importance_weights"
+        }.issubset(keys)
+        has_replay_batch = "replay_batch" in keys
+        if (
+            not base_required.issubset(keys)
+            or not keys.issubset(allowed)
+            or has_direct_targets == has_replay_batch
+            or (("advantages" in keys) != ("importance_weights" in keys))
+        ):
             raise ValueError(
-                "experience_batch must contain exactly "
-                "log_probability_gradients, advantages, importance_weights, scales"
+                "experience_batch must contain log_probability_gradients and scales, "
+                "plus either (advantages and importance_weights) or replay_batch"
             )
+        replay_batch = experience_batch.get("replay_batch")
+        if has_replay_batch:
+            if not isinstance(replay_batch, ReverseReplayBatch):
+                raise TypeError("replay_batch must be a ReverseReplayBatch")
+            advantages = replay_batch.returns - replay_batch.values
+            importance_weights = replay_batch.importance_weights
+        else:
+            advantages = experience_batch["advantages"]
+            importance_weights = experience_batch["importance_weights"]
         if (
             isinstance(rollback_attempts, bool)
             or not isinstance(rollback_attempts, int)
@@ -224,8 +251,8 @@ class PlasticityHook:
                     restore()
                 result = consolidator.consolidate(
                     experience_batch["log_probability_gradients"],
-                    experience_batch["advantages"],
-                    experience_batch["importance_weights"],
+                    advantages,
+                    importance_weights,
                     experience_batch["scales"],
                     learning_rate=float(base_lr) / (2 ** (attempt - 1)),
                     generator=generator,
@@ -233,11 +260,11 @@ class PlasticityHook:
                 after = anchor_value()
                 if after <= before + float(maximum_anchor_increase):
                     return PlasticitySleepReport(
-                        True, attempt, before, after, result
+                        True, attempt, before, after, result, replay_batch
                     )
             restore()
             return PlasticitySleepReport(
-                False, rollback_attempts, before, after, result
+                False, rollback_attempts, before, after, result, replay_batch
             )
         except Exception:
             restore()
