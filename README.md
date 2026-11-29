@@ -152,7 +152,7 @@ The `qz1.brain_memory_40m.QZ1BrainMemory40M` target integrates the causal recurr
 
 ## 40M chat inference and training
 
-The opt-in `qz1.generation_40m.QZ1BrainMemoryGenerator` provides a conversation prompt format and autoregressive text generation with a versioned recurrent-memory state. Carry that state only within the same conversation; reset it for each new user/session. The training entry point requires distinct, approved train and validation JSONL files and writes both latest and best-validation checkpoints. See [the 40M model guide](docs/QZ1_BRAIN_MEMORY_40M.md) for the chat API, Colab Drive builder, native TorchTPU smoke test and validation workflow.
+The opt-in `qz1.generation_40m.QZ1BrainMemoryGenerator` provides a conversation prompt format and autoregressive text generation with a versioned recurrent-memory state. Carry that state only within the same conversation; reset it for each new user/session. The `scripts/chat_qz1_40m.py` CLI loads only trusted trained checkpoints (unless an explicit untrained smoke-test flag is supplied). The training entry point requires distinct, approved train and validation JSONL files, audits duplicate/overlapping conversations, and writes latest and best-validation checkpoints. See [the 40M model guide](docs/QZ1_BRAIN_MEMORY_40M.md) for the chat API, CLI, Colab Drive builder, native TorchTPU smoke test and validation workflow.
 
 The default 40M checkpoint is an initialization, not a trained assistant. The chat API can exercise the runtime contract before training, but its output is not meaningful until real licensed conversation training and held-out evaluation are complete.
 ## Phase 1 standalone non-verbal Brain
