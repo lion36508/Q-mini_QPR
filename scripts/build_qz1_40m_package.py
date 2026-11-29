@@ -305,6 +305,8 @@ def build_package(
             "seed": seed,
             "parameter_count": parameter_count,
             "target_parameter_count": TARGET_PARAMETERS,
+            "build_device": "cpu",
+            "initial_weight_dtype": "float32",
             "tokenizer_fingerprint": tokenizer.fingerprint,
             "source_snapshot_file_count": len(copied),
             "training_system": {
