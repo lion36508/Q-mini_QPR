@@ -138,6 +138,9 @@ class HopfieldCache:
     def _validate_state(self, state: HopfieldCacheState) -> int:
         if not isinstance(state, HopfieldCacheState):
             raise TypeError("state must be a HopfieldCacheState")
+        for name in ("keys", "values", "valid", "last_access_step"):
+            if not isinstance(getattr(state, name, None), Tensor):
+                raise TypeError(f"state.{name} must be a tensor")
         if state.keys.ndim != 3 or tuple(state.keys.shape[1:]) != (self.capacity, self.key_dim):
             raise ValueError(f"state.keys must have shape [batch, {self.capacity}, {self.key_dim}]")
         batch = state.keys.shape[0]
@@ -224,6 +227,8 @@ class HopfieldCache:
             self._validate_monotonic_step(step, state)
         if not isinstance(query, Tensor) or tuple(query.shape) != (batch, self.key_dim):
             raise ValueError(f"query must have shape [batch, {self.key_dim}]")
+        if not torch.is_floating_point(query):
+            raise TypeError("query must be floating point")
         if query.device != state.keys.device:
             raise ValueError("query and cache state must share a device")
         query = self._normalize(query.to(dtype=state.keys.dtype), name="query")
@@ -306,6 +311,10 @@ class HopfieldCache:
             raise ValueError(f"key must have shape [batch, {self.key_dim}]")
         if not isinstance(value, Tensor) or tuple(value.shape) != (batch, self.value_dim):
             raise ValueError(f"value must have shape [batch, {self.value_dim}]")
+        if not torch.is_floating_point(key):
+            raise TypeError("key must be floating point")
+        if not torch.is_floating_point(value):
+            raise TypeError("value must be floating point")
         if key.device != state.keys.device or value.device != state.values.device:
             raise ValueError("key, value and cache state must share a device")
 
