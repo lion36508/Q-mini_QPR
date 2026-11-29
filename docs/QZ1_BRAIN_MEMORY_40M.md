@@ -48,7 +48,7 @@ Conversation JSONL uses one record per conversation:
       {"role":"assistant","content":"Hello."}
     ]}
 
-By default, user/system/developer/tool content is context and assistant role/content/message-end tokens are supervised. The EOS marker is supervised when the conversation ends with an assistant message. Dataset manifests must record the source, license, version, split policy and SHA-256. No dataset is bundled until a real licensed corpus is supplied.
+By default, user/system/developer/tool content is context and assistant role/content/message-end tokens are supervised. The EOS marker is supervised when the conversation ends with an assistant message. Dataset manifests must record the source, license, version, split and SHA-256. No dataset is bundled until a real licensed corpus is supplied. The training entry point refuses to run unless the manifest status is approved and the dataset file hash matches exactly.
 
 ## CPU package builder
 
@@ -125,7 +125,36 @@ For TPU, install the current native PyTorch TPU backend in a TPU runtime and ver
     model = model.to("tpu")
     trainer = QZ1ConversationTrainer(..., device="tpu")
 
-The trainer uses regular PyTorch optimizer semantics on the native TorchTPU device. The device="tpu" route still requires a real TPU smoke test, a short forward/backward/update test, and a checkpoint round trip before a long run. The recurrent implementation is sequential across tokens; throughput and compile/eager behavior must be measured rather than assumed. Start with FP32 parameters and the backend's documented float32 matmul precision. Mixed precision can be enabled only after numeric parity and memory tests.
+Before the first training run, add the licensed JSONL file to PACKAGE/data and register it in data/dataset_manifest.json. Example manifest entry (replace every value with the actual provenance and SHA-256):
+
+    {
+      "format": "qz1-dataset-manifest-v1",
+      "status": "approved",
+      "datasets": [{
+        "file": "train.jsonl",
+        "source": "publisher or dataset URL",
+        "license": "actual license identifier",
+        "version": "dataset release/version",
+        "split": "train",
+        "sha256": "SHA-256 of train.jsonl"
+      }]
+    }
+
+Run a one-step smoke test before a longer TPU run:
+
+    !python scripts/train_qz1_40m_conversations.py \
+      --package /content/drive/MyDrive/QZ1-40M-Model \
+      --train-jsonl train.jsonl --device tpu --max-steps 1 --save-every 1
+
+After that run succeeds and the checkpoint is saved, resume without --max-steps:
+
+    !python scripts/train_qz1_40m_conversations.py \
+      --package /content/drive/MyDrive/QZ1-40M-Model \
+      --train-jsonl train.jsonl --device tpu --epochs 1 --save-every 25
+
+The script records its epoch/batch cursor, checks dataset SHA-256 and license provenance fields, and resumes the optimizer and model state from checkpoints/latest_checkpoint.pt. It writes checkpoints to Drive so a terminated Colab runtime can be resumed. Accelerator RNG is not captured, so this is state/data-cursor resume, not a guarantee of bitwise-identical stochastic replay.
+
+TorchTPU is the current native PyTorch TPU backend. It registers device type "tpu" and uses ordinary PyTorch optimizer semantics; PyTorch/XLA is deprecated for new workloads. The device="tpu" route still requires a real TPU smoke test, a short forward/backward/update test, and a checkpoint round trip before a long run. The recurrent implementation is sequential across tokens; throughput and compile/eager behavior must be measured rather than assumed. Start with FP32 parameters and the backend's documented float32 matmul precision. Mixed precision can be enabled only after numeric parity and memory tests.
 
 ## What remains before this is a trained assistant
 
