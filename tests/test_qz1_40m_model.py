@@ -78,6 +78,61 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
                 type(state)(format='old-state', batch_size=1, layer_states=(None, None)),
             )
 
+    def test_builder_is_deterministic_without_mutating_global_rng(self):
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=32,
+            num_layers=1,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            register_count=4,
+            numeric_max_digits=8,
+            tie_embeddings=True,
+        )
+        torch.manual_seed(1701)
+        expected = torch.rand(4)
+        torch.manual_seed(1701)
+        first = build_qz1_40m_model(seed=88, config=config)
+        actual = torch.rand(4)
+        second = build_qz1_40m_model(seed=88, config=config)
+        self.assertTrue(torch.equal(expected, actual))
+        for name, value in first.state_dict().items():
+            torch.testing.assert_close(value, second.state_dict()[name])
+
+    def test_memory_state_snapshot_round_trip_and_rejects_non_finite_values(self):
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=32,
+            num_layers=2,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            register_count=4,
+            numeric_max_digits=8,
+            tie_embeddings=True,
+        )
+        model = QZ1BrainMemory40M(config, enforce_40m_budget=False)
+        token_ids = torch.tensor([[257, 259, 262, 72]], dtype=torch.long)
+        first = model.forward_with_memory_state(
+            token_ids, model.initial_memory_state(batch_size=1)
+        )
+        payload = first.memory_state.state_dict()
+        restored = type(first.memory_state).from_state_dict(payload)
+        self.assertEqual(restored.format, model.MEMORY_STATE_FORMAT)
+        second = model.forward_with_memory_state(token_ids, restored)
+        self.assertEqual(tuple(second.output.logits.shape), (1, 4, 272))
+
+        corrupt = dict(payload)
+        corrupt["layer_states"] = list(payload["layer_states"])
+        corrupt["layer_states"][0] = torch.full_like(
+            corrupt["layer_states"][0], float("nan")
+        )
+        with self.assertRaisesRegex(ValueError, "contains NaN or Inf"):
+            type(first.memory_state).from_state_dict(corrupt)
+
     def test_config_has_no_optional_power_law_or_environment_component(self):
         config = qz1_40m_config()
         self.assertEqual(config.power_law_poles, 0)
