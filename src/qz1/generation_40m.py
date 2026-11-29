@@ -87,6 +87,7 @@ class QZ1BrainMemoryGenerator:
             add_bos=not continuing_stream,
         )
         device = next(self.model.parameters()).device
+        memory_state = memory_state.to(device)
         input_ids = torch.tensor(
             [prompt_ids], dtype=torch.long, device=device
         )
@@ -112,12 +113,26 @@ class QZ1BrainMemoryGenerator:
             self.model.train(was_training)
 
         ids = tuple(int(value) for value in result.new_tokens[0].detach().cpu().tolist())
-        text = self.tokenizer.decode(ids, skip_special_tokens=True)
         next_state = QZ1BrainMemoryState(
             format=self.model.MEMORY_STATE_FORMAT,
             batch_size=1,
             layer_states=tuple(result.states),
         )
+        if not bool(result.finished[0].item()):
+            # Max-token truncation must not leave the recurrent stream inside
+            # an unfinished assistant message. Close the message in memory;
+            # the forced delimiter is not shown as generated natural text.
+            closing = torch.tensor(
+                [[SPECIAL_TOKEN_IDS["message_end"]]],
+                dtype=torch.long,
+                device=device,
+            )
+            closed = self.model.forward_with_memory_state(
+                closing,
+                next_state,
+            )
+            next_state = closed.memory_state
+        text = self.tokenizer.decode(ids, skip_special_tokens=True)
         return QZ1ChatResult(
             text=text,
             generated_token_ids=ids,
