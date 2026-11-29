@@ -61,7 +61,7 @@ class LanguageBridgeTrainerTests(unittest.TestCase):
         embedding_before = bridge.token_embedding.weight.detach().clone()
         memory_before = brain.blocks[0].memory.rotation_bias.detach().clone()
         motor_before = brain.motor_head.weight.detach().clone()
-        policy_before = brain.executive_policy.action_head.weight.detach().clone()
+        policy_before = brain.executive_policy.controller.weight.detach().clone()
 
         report = trainer.train_sequence(tokens, episode_reset=reset)
 
@@ -73,7 +73,7 @@ class LanguageBridgeTrainerTests(unittest.TestCase):
         self.assertFalse(torch.equal(embedding_before, bridge.token_embedding.weight))
         self.assertFalse(torch.equal(memory_before, brain.blocks[0].memory.rotation_bias))
         self.assertTrue(torch.equal(motor_before, brain.motor_head.weight))
-        self.assertTrue(torch.equal(policy_before, brain.executive_policy.action_head.weight))
+        self.assertTrue(torch.equal(policy_before, brain.executive_policy.controller.weight))
         self.assertFalse(brain.motor_head.weight.requires_grad)
         self.assertFalse(brain.cognitive_controller.action_head.weight.requires_grad)
 
