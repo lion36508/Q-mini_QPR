@@ -270,17 +270,18 @@ def main() -> int:
             best_payload = json.loads(best_loss_path.read_text(encoding="utf-8"))
             best_validation_loss = float(best_payload["loss"])
 
-    package_manifest["package_status"] = "training_in_progress"
-    package_manifest["stage1_training"] = {
-        "status": "in_progress",
-        "train_sha256": train_fingerprint,
-        "validation_sha256": validation_fingerprint,
-        "dataset_fingerprint": dataset_fingerprint,
-        "shuffle_seed": args.seed,
-        "shuffle_buffer_size": args.shuffle_buffer_size,
-        "started_step": trainer.step_count,
-    }
-    write_package_manifest(package / "manifest.json", package_manifest)
+    if args.max_steps is None or trainer.step_count < args.max_steps:
+        package_manifest["package_status"] = "training_in_progress"
+        package_manifest["stage1_training"] = {
+            "status": "in_progress",
+            "train_sha256": train_fingerprint,
+            "validation_sha256": validation_fingerprint,
+            "dataset_fingerprint": dataset_fingerprint,
+            "shuffle_seed": args.seed,
+            "shuffle_buffer_size": args.shuffle_buffer_size,
+            "started_step": trainer.step_count,
+        }
+        write_package_manifest(package / "manifest.json", package_manifest)
 
     print(json.dumps({
         "status": "training_started",
