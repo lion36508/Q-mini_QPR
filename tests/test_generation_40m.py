@@ -62,6 +62,10 @@ class QZ1BrainMemoryGeneratorTests(unittest.TestCase):
         ))
         self.assertGreater(len(result.generated_token_ids), 0)
         self.assertLessEqual(len(result.generated_token_ids), 3)
+        self.assertTrue(all(
+            token < 256 or token == SPECIAL_TOKEN_IDS["message_end"]
+            for token in result.generated_token_ids
+        ))
         self.assertIsInstance(result.text, str)
         self.assertEqual(result.memory_state.format, model.MEMORY_STATE_FORMAT)
         self.assertEqual(result.memory_state.batch_size, 1)
