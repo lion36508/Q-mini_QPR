@@ -89,8 +89,8 @@ class QZ1CGCMConfig:
                 raise TypeError(f"{name} must be numeric")
             if not math.isfinite(float(value)):
                 raise ValueError(f"{name} must be finite")
-        if not 0.0 < self.lambda_min <= self.lambda_max <= 20.0:
-            raise ValueError("require 0 < lambda_min <= lambda_max <= 20")
+        if not 1e-6 <= self.lambda_min <= self.lambda_max <= 20.0:
+            raise ValueError("require 1e-6 <= lambda_min <= lambda_max <= 20")
         if not 0.0 < self.gamma_min < self.gamma_max < 1.0:
             raise ValueError("require 0 < gamma_min < gamma_max < 1")
         if not 0.0 < self.contact_step_size <= 0.1:
@@ -139,8 +139,8 @@ class CayleyMultiPoleMemory(nn.Module):
             raise ValueError("model dimensions and num_poles must be positive integers")
         if num_poles > 32:
             raise ValueError("num_poles is bounded to at most 32")
-        if not 0.0 < lambda_min <= lambda_max <= 20.0:
-            raise ValueError("require 0 < lambda_min <= lambda_max <= 20")
+        if not 1e-6 <= lambda_min <= lambda_max <= 20.0:
+            raise ValueError("require 1e-6 <= lambda_min <= lambda_max <= 20")
         if not 0.0 < gamma_min < gamma_max < 1.0:
             raise ValueError("require 0 < gamma_min < gamma_max < 1")
         if not 0.0 < alpha_fraction < 1.0:
