@@ -277,6 +277,8 @@ class BlockCayleyDeltaMemory(nn.Module):
         *,
         initial_state: Optional[Tensor] = None,
         return_state: bool = False,
+        alpha_override: Optional[Tensor] = None,
+        beta_override: Optional[Tensor] = None,
     ):
         """Process a sequence in causal order; no future token is accessed."""
         self._check_inputs(query, key, value)
@@ -328,11 +330,29 @@ class BlockCayleyDeltaMemory(nn.Module):
             output = output.to(dtype=query.dtype)
             return (output, state) if return_state else output
 
-        gate_weight = self.gate_weight.to(dtype=work_dtype)
-        gate_bias = self.gate_bias.to(dtype=work_dtype)
-        gate_logits = torch.einsum("bthk,hck->bthc", k, gate_weight) + gate_bias
-        alpha = self.alpha_max * torch.sigmoid(gate_logits[..., 0])
-        beta = 2.0 * torch.sigmoid(gate_logits[..., 1])
+        if (alpha_override is None) != (beta_override is None):
+            raise ValueError("alpha_override and beta_override must be supplied together")
+        if alpha_override is None:
+            gate_weight = self.gate_weight.to(dtype=work_dtype)
+            gate_bias = self.gate_bias.to(dtype=work_dtype)
+            gate_logits = torch.einsum("bthk,hck->bthc", k, gate_weight) + gate_bias
+            alpha = self.alpha_max * torch.sigmoid(gate_logits[..., 0])
+            beta = 2.0 * torch.sigmoid(gate_logits[..., 1])
+        else:
+            expected_gates = (batch, time, self.num_heads)
+            for gate, name in ((alpha_override, "alpha_override"), (beta_override, "beta_override")):
+                if not isinstance(gate, Tensor) or tuple(gate.shape) != expected_gates:
+                    raise ValueError(f"{name} must have shape {expected_gates}")
+                if gate.device != query.device or not torch.is_floating_point(gate):
+                    raise ValueError(f"{name} must be floating point and share the input device")
+                if not bool(torch.isfinite(gate).all()):
+                    raise ValueError(f"{name} contains NaN or Inf")
+            alpha = alpha_override.to(dtype=work_dtype)
+            beta = beta_override.to(dtype=work_dtype)
+            if not bool(((alpha >= 0.0) & (alpha <= self.alpha_max)).all()):
+                raise ValueError("alpha_override must be in [0, alpha_max]")
+            if not bool(((beta >= 0.0) & (beta <= 2.0)).all()):
+                raise ValueError("beta_override must be in [0, 2]")
         cosine, sine = self._rotation_coefficients(k)
 
         outputs = []
