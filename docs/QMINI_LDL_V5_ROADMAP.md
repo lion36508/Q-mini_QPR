@@ -11,7 +11,7 @@ complexity and end-to-end utility are demonstrated.
 - Exact arithmetic belongs to the deterministic scratchpad/ALU, not a lossy
   distributed neural representation.
 - Recurrent state is explicit and caller-owned. Memory cost must be reported
-  from actual tensor shapes; it is not O(1) in model width or pole count.
+  from actual tensor shapes; it is not O(1) in model width or bank/pole count.
 - "Multiplier-free", "zero-multiplier", exact power-law memory and hardware
   speedup are not claims without matching kernels and measured hardware evidence.
 - Optional research modules must not silently alter baseline checkpoints.
@@ -34,6 +34,9 @@ complexity and end-to-end utility are demonstrated.
    and hardware measurement.
 7. Lorentz distance clamps -c<p,q>_L to at least 1, not 1+eps, preserving
    zero distance for identical points.
+8. A fixed-size recurrent state is O(1) only with respect to sequence length.
+   Its actual storage still scales with banks, heads, key/value widths and
+   the number of recurrent layers.
 
 ## Status
 
@@ -44,14 +47,32 @@ complexity and end-to-end utility are demonstrated.
 - Exact scratchpad/ALU and cognitive controller.
 - Resumable training, trace dataset, tokenizer and generation path.
 
-### v5 Phase 1
+### v5 Phase 1 — representation and geometry
 - [x] Independent Lorentz dual-space reference module: bounded tangent radius,
-  stable sinh(z)/z, float32 geometry, bounded learnable curvature, Lorentz
+  stable sinh(z)/z, float32 geometry for low-precision inputs and float64
+  preservation for double inputs, bounded learnable curvature, Lorentz
   distance and Euclidean/hyperbolic score.
 - [x] Canonical base-5 byte decoder uses exact reciprocal multiply/shift for all 125 valid byte values; exhaustive test added.
 - [ ] Kurtosis-adaptive Lloyd-Max calibration and compact CSD scale encoding (current group scale remains a Python-float reference).
 - [ ] Quantized linear reference path and numerical error tests.
 - [ ] End-to-end integration after parity and performance tests.
+
+### v5 Phase 2 — sparse recurrent memory
+- [x] Added an isolated top-k event-frozen sparse-bank delta-memory reference:
+  fixed state [B, M, H, V, K], learned top-k routing, active-bank delta
+  writes, and exact no-decay/no-write preservation for inactive banks.
+- [ ] Re-run the full PyTorch CI after the mixed-precision repair and sparse-bank addition.
+- [ ] Add MQAR and changing-fact overwrite benchmark generators and held-out
+  evaluation with matched baselines.
+- [ ] Measure router load balance, bank collision/interference, selected-bank
+  write error, per-step active FLOPs and real backend memory traffic.
+- [ ] Add pinned-anchor/dual-clock policy, Hopfield retrieval, induction-copy
+  path and nonlinear fast-weight branch only as separate ablations with tests.
+
+The sparse-bank module is a research primitive, not the full ZAME-6 design.
+Top-k routing does not guarantee balanced bank utilization or a 16x increase
+in usable information capacity. It also does not yet implement pinned anchors,
+Hopfield slots, induction copying, or the nonlinear micro-brain.
 
 The Lorentz module is not wired into language-model blocks: no hierarchy-labelled
 training objective currently justifies enabling it in the baseline.
@@ -60,4 +81,6 @@ training objective currently justifies enabling it in the baseline.
 
 Unit tests establish local invariants, not production readiness. CPU speed,
 memory use, quantization error, language-model quality and training stability
-require separate benchmarks.
+require separate benchmarks. Benchmark results must include seeds, data
+generation rules, baseline configurations, hardware, warm-up, and measurement
+methodology; synthetic task accuracy must not be presented as general reasoning.
