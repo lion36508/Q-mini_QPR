@@ -28,13 +28,14 @@ from .generation import (
 def load_qz1_model_from_package(
     package_dir: str | Path,
     *,
-    checkpoint_path: Optional[str | Path] = None,
+    weights_path: Optional[str | Path] = None,
 ) -> tuple[QZ1BrainMemory40M, ByteConversationTokenizer, dict[str, object]]:
-    """Load a verified QZ1 package and its trusted initial or trained weights.
+    """Load the immutable model package plus optional exported model weights.
 
-    A trained checkpoint is a pickle-backed PyTorch artifact; only load
-    checkpoints from a trusted package or training run. With no explicit
-    checkpoint, this returns the step-zero model marked as untrained.
+    Training checkpoints (optimizer, scheduler, RNG and data cursor) are owned
+    by the separate qz1_training package and are never loaded by this runtime.
+    weights_path accepts only a safe weights-only qz1-model-weights-v1 artifact.
+    With no weights path, this returns the CPU-built step-zero initialization.
     """
     package = Path(package_dir).expanduser().resolve()
     if not package.is_dir():
@@ -61,7 +62,7 @@ def load_qz1_model_from_package(
     ):
         raise ValueError("model parameter count is outside the approved 40M budget")
 
-    if checkpoint_path is None:
+    if weights_path is None:
         source = package / "initial_checkpoint.pt"
         payload = torch.load(source, map_location="cpu", weights_only=True)
         if (
@@ -78,25 +79,26 @@ def load_qz1_model_from_package(
         expected_config = payload.get("model_config")
         expected_count = payload.get("parameter_count")
     else:
-        source = Path(checkpoint_path).expanduser().resolve()
+        source = Path(weights_path).expanduser().resolve()
         if not source.is_file():
             raise FileNotFoundError(source)
-        # weights_only=False is necessary for the saved Python RNG tuple.
-        # Never load checkpoint files received from an untrusted source.
-        payload = torch.load(source, map_location="cpu", weights_only=False)
+        # Load only the inference weights bundle, never the trainer's optimizer
+        # checkpoint or its pickle-backed Python/RNG state.
+        payload = torch.load(source, map_location="cpu", weights_only=True)
         if (
             not isinstance(payload, dict)
-            or payload.get("format") != "qz1-conversation-training-checkpoint-v1"
+            or payload.get("format") != "qz1-model-weights-v1"
+            or payload.get("architecture") != "QZ1-Brain-Memory-40M"
         ):
-            raise ValueError("unsupported trained conversation checkpoint")
+            raise ValueError("unsupported QZ1 model-weights artifact")
         trained = True
         step = payload.get("step")
+        if isinstance(step, bool) or not isinstance(step, int) or step <= 0:
+            raise ValueError("trained model weights must have a positive optimizer step")
         expected_fingerprint = payload.get("tokenizer_fingerprint")
         model_state = payload.get("model_state")
         expected_config = payload.get("model_config")
         expected_count = payload.get("parameter_count")
-        if isinstance(step, bool) or not isinstance(step, int) or step <= 0:
-            raise ValueError("trained checkpoint must have a positive optimizer step")
 
     if expected_fingerprint != tokenizer.fingerprint:
         raise ValueError("checkpoint tokenizer fingerprint mismatch")
@@ -108,17 +110,7 @@ def load_qz1_model_from_package(
         raise ValueError("checkpoint model state is missing or invalid")
     model.load_state_dict(model_state, strict=True)
     model.eval()
-    training_status_path = package / "training_status.json"
-    training_status = None
-    if training_status_path.is_file():
-        training_status = json.loads(
-            training_status_path.read_text(encoding="utf-8")
-        )
-        if (
-            not isinstance(training_status, dict)
-            or training_status.get("format") != "qz1-training-status-v1"
-        ):
-            raise ValueError("unsupported training_status.json")
+    # Validation metadata is owned by qz1_training, never by the model loader.
     checkpoint_digest = sha256_file(source)
     session_fingerprint = hashlib.sha256(
         (checkpoint_digest + ":" + tokenizer.fingerprint).encode("ascii")
@@ -126,54 +118,6 @@ def load_qz1_model_from_package(
     model.session_fingerprint = session_fingerprint
     validated = False
     validation_loss = None
-    if trained and training_status is not None:
-        best_relative = training_status.get("best_checkpoint")
-        best_digest = training_status.get("best_checkpoint_sha256")
-        latest_digest = training_status.get("latest_checkpoint_sha256")
-        latest_relative = training_status.get("latest_checkpoint")
-        source_is_best = (
-            isinstance(best_relative, str)
-            and source == (package / best_relative).resolve()
-        )
-        source_is_latest = (
-            isinstance(latest_relative, str)
-            and source == (package / latest_relative).resolve()
-        )
-        if source_is_best:
-            if (
-                not isinstance(best_digest, str)
-                or checkpoint_digest != best_digest
-            ):
-                raise ValueError("best-validation checkpoint SHA-256 mismatch")
-            validated = True
-            candidate_loss = training_status.get("best_validation_loss")
-            validation_loss = (
-                float(candidate_loss)
-                if isinstance(candidate_loss, (int, float))
-                and not isinstance(candidate_loss, bool)
-                and math.isfinite(float(candidate_loss))
-                else None
-            )
-        elif source_is_latest:
-            if (
-                not isinstance(latest_digest, str)
-                or checkpoint_digest != latest_digest
-            ):
-                raise ValueError("latest training checkpoint SHA-256 mismatch")
-            last_validation = training_status.get("last_validation")
-            validated = (
-                isinstance(last_validation, dict)
-                and last_validation.get("global_step") == step
-            )
-            if validated:
-                candidate_loss = last_validation.get("loss")
-                validation_loss = (
-                    float(candidate_loss)
-                    if isinstance(candidate_loss, (int, float))
-                    and not isinstance(candidate_loss, bool)
-                    and math.isfinite(float(candidate_loss))
-                    else None
-                )
     metadata = {
         "trained": trained,
         "validated": validated,
@@ -184,11 +128,7 @@ def load_qz1_model_from_package(
         "checkpoint_sha256": checkpoint_digest,
         "session_fingerprint": session_fingerprint,
         "checkpoint": str(source),
-        "package_status": (
-            training_status.get("status")
-            if training_status is not None
-            else manifest.get("package_status")
-        ),
+        "package_status": manifest.get("package_status"),
         "tokenizer_fingerprint": tokenizer.fingerprint,
     }
     return model, tokenizer, metadata
