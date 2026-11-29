@@ -156,7 +156,9 @@ The model/runtime code lives in `src/qz1/`. Its one-way-separated Stage-1 traini
 
 The `scripts/chat_qz1_40m.py` CLI loads only a weights-only model export from the training workspace, not the optimizer/RNG checkpoint. It prefers validated weights and blocks the step-zero random initialization unless an explicit smoke-test flag is supplied.
 
-The default 40M checkpoint is an initialization, not a trained assistant. No approved conversation corpus or completed training run is currently included; model quality must be established with real licensed English data and held-out evaluation.
+The separate training package also contains the next stages: `qz1_training.alu_traces` verifies each Stage-2 ALU event with both ExactScratchpad and a Python integer/Fraction oracle; `QZ1CognitiveTraceTrainer` trains controller heads and teacher-forces the verified numeric result into memory; `bounded_verified_rejection_sample` enforces a 4–8 candidate budget and an independent verifier; and `QZ1SleepConsolidator` performs explicit CPU replay updates with disjoint anchors and full rollback. Stage 3 still needs a model-native structured trajectory generator, and Stage 4 requires a caller-managed replay/anchor schedule.
+
+The default 40M checkpoint is an initialization, not a trained assistant. No approved conversation or cognitive-trace corpus or completed training run is currently included; model quality must be established with real licensed English data and held-out evaluation. See [the 40M four-stage training gates](docs/FOUR_STAGE_TRAINING_PLAN.md).
 ## Phase 1 standalone non-verbal Brain
 
 The separate `qmini` package provides a numeric Sensory/Motor socket and
