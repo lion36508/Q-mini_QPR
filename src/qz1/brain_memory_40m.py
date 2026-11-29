@@ -68,12 +68,15 @@ class QZ1BrainMemoryState:
         if not isinstance(layers, (tuple, list)):
             raise TypeError("Brain+Memory state snapshot layers must be a sequence")
         for index, tensor in enumerate(layers):
-            if tensor is not None and (
-                not isinstance(tensor, Tensor) or not torch.is_floating_point(tensor)
-            ):
-                raise TypeError(
-                    f"Brain+Memory state snapshot layer {index} must be a floating tensor or None"
-                )
+            if tensor is not None:
+                if not isinstance(tensor, Tensor) or not torch.is_floating_point(tensor):
+                    raise TypeError(
+                        f"Brain+Memory state snapshot layer {index} must be a floating tensor or None"
+                    )
+                if not bool(torch.isfinite(tensor).all()):
+                    raise ValueError(
+                        f"Brain+Memory state snapshot layer {index} contains NaN or Inf"
+                    )
         return cls(
             format=format_id,
             batch_size=batch_size,
@@ -224,8 +227,6 @@ class QZ1BrainMemory40M(QMiniLDLV4):
                 raise ValueError(f"memory state layer {index} is on the wrong device")
             if not torch.is_floating_point(tensor):
                 raise TypeError(f"memory state layer {index} must be floating point")
-            if not bool(torch.isfinite(tensor).all()):
-                raise ValueError(f"memory state layer {index} contains NaN or Inf")
 
         output = super().forward(
             input_ids,
