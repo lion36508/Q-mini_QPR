@@ -99,6 +99,48 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(runtime.scratchpad.read(RegisterRef(2)), 172)
         self.assertTrue(all(bool(torch.isfinite(state).all()) for state in result.states))
 
+
+    def test_power_law_generation_carries_extra_recurrent_states(self):
+        model = QMiniLDLV4(QMiniLDLV4Config(
+            vocab_size=37, model_dim=16, num_layers=2, num_heads=2,
+            key_dim=4, value_dim=5, ffn_multiplier=2.0, register_count=8,
+            power_law_poles=4,
+        ))
+        generator = QMiniLDLV4Generator(model)
+        prompt = torch.tensor([[1, 2, 3]], dtype=torch.long)
+        result = generator.generate(
+            prompt, GenerationConfig(max_new_tokens=3, do_sample=False)
+        )
+        self.assertEqual(len(result.states), 2)
+        self.assertEqual(len(result.power_law_states), 2)
+        self.assertEqual(tuple(result.power_law_states[0].shape), (1, 4, 2, 5, 4))
+        next_output = model(
+            torch.tensor([[4]], dtype=torch.long),
+            initial_states=result.states,
+            initial_power_law_states=result.power_law_states,
+            return_states=True,
+        )
+        self.assertEqual(tuple(next_output.logits.shape), (1, 1, 37))
+        self.assertEqual(len(next_output.power_law_states), 2)
+
+    def test_power_law_runtime_injects_alu_result_into_both_memory_banks(self):
+        model = QMiniLDLV4(QMiniLDLV4Config(
+            vocab_size=37, model_dim=16, num_layers=1, num_heads=2,
+            key_dim=4, value_dim=5, ffn_multiplier=2.0, register_count=8,
+            power_law_poles=4,
+        ))
+        runtime = QMiniLDLV4Runtime(register_count=8)
+        runtime.scratchpad.execute(ALUInstruction("SET", 145, RegisterRef(0)))
+        runtime.scratchpad.execute(ALUInstruction("SET", 27, RegisterRef(1)))
+        result = runtime.scratchpad.execute(
+            ALUInstruction("ADD", RegisterRef(0), RegisterRef(2), RegisterRef(1))
+        )
+        injected = runtime.inject_alu_results(model, (result,))
+        self.assertEqual(len(injected), 3)
+        self.assertEqual(len(injected[1]), 1)
+        self.assertEqual(len(injected[2]), 1)
+        self.assertEqual(tuple(injected[2][0].shape), (1, 4, 2, 5, 4))
+
     def test_runtime_generation_requires_single_item_batch(self):
         generator = QMiniLDLV4Generator(self.make_model(), runtime=QMiniLDLV4Runtime())
         with self.assertRaises(ValueError):

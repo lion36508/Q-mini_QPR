@@ -83,6 +83,7 @@ class GenerationResult:
     states: tuple[Tensor, ...]
     finished: Tensor
     events: tuple[GenerationEvent, ...]
+    power_law_states: Optional[tuple[Tensor, ...]] = None
 
 
 def _sample_next_token(logits: Tensor, config: GenerationConfig) -> Tensor:
@@ -130,7 +131,7 @@ def _freeze_finished_states(
 ) -> tuple[Tensor, ...]:
     if len(previous) != len(updated):
         raise ValueError("recurrent state count changed during generation")
-    mask_shape = (already_finished.shape[0], 1, 1, 1)
+    mask_shape = (already_finished.shape[0],) + (1,) * (previous[0].ndim - 1)
     mask = already_finished.view(mask_shape)
     return tuple(
         torch.where(mask, old_state, new_state)
@@ -161,6 +162,7 @@ class QMiniLDLV4Generator:
         config: GenerationConfig = GenerationConfig(),
         *,
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
+        initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
     ) -> GenerationResult:
         if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
             raise ValueError("input_ids must have shape [batch, time]")
@@ -187,11 +189,13 @@ class QMiniLDLV4Generator:
             output = self.model(
                 input_ids,
                 initial_states=initial_states,
+                initial_power_law_states=initial_power_law_states,
                 return_states=True,
             )
             if output.states is None:
                 raise RuntimeError("model did not return recurrent states")
             states = output.states
+            power_law_states = output.power_law_states
             finished = torch.zeros(input_ids.shape[0], device=device, dtype=torch.bool)
             generated: list[Tensor] = []
             events: list[GenerationEvent] = []
@@ -213,9 +217,16 @@ class QMiniLDLV4Generator:
                         decision = runtime_step.decision
                         alu_result = runtime_step.alu_result
                         if alu_result is not None:
-                            encoded_hidden, states = self.runtime.inject_alu_results(
-                                self.model, (alu_result,), initial_states=states
+                            injected = self.runtime.inject_alu_results(
+                                self.model,
+                                (alu_result,),
+                                initial_states=states,
+                                initial_power_law_states=power_law_states,
                             )
+                            if self.model.config.power_law_poles > 0:
+                                encoded_hidden, states, power_law_states = injected
+                            else:
+                                encoded_hidden, states = injected
                             step_logits = self.model.core.lm_head(encoded_hidden)
                     except (ALUError, TypeError, ValueError, IndexError) as exc:
                         error_message = f"{type(exc).__name__}: {exc}"
@@ -245,6 +256,7 @@ class QMiniLDLV4Generator:
                 next_output = self.model(
                     next_token,
                     initial_states=states,
+                    initial_power_law_states=power_law_states,
                     return_states=True,
                 )
                 if next_output.states is None:
@@ -252,6 +264,14 @@ class QMiniLDLV4Generator:
                 states = _freeze_finished_states(
                     states, next_output.states, previously_finished
                 )
+                if power_law_states is not None:
+                    if next_output.power_law_states is None:
+                        raise RuntimeError("model did not return power-law recurrent states")
+                    power_law_states = _freeze_finished_states(
+                        power_law_states,
+                        next_output.power_law_states,
+                        previously_finished,
+                    )
                 output = next_output
 
                 if bool(finished.all()):
@@ -265,6 +285,7 @@ class QMiniLDLV4Generator:
                 states=states,
                 finished=finished,
                 events=tuple(events),
+                power_law_states=power_law_states,
             )
         finally:
             self.model.train(was_training)

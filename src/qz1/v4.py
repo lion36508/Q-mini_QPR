@@ -35,6 +35,7 @@ class QMiniLDLV4Config:
     omega_max: float = 4.0
     register_count: int = 32
     numeric_max_digits: int = 128
+    power_law_poles: int = 0
     tie_embeddings: bool = True
     debug_checks: bool = False
 
@@ -54,6 +55,8 @@ class QMiniLDLV4Config:
                 raise TypeError(f"{name} must be an integer")
             if value <= 0:
                 raise ValueError(f"{name} must be positive")
+        if isinstance(self.power_law_poles, bool) or not isinstance(self.power_law_poles, int) or self.power_law_poles < 0:
+            raise ValueError("power_law_poles must be a non-negative integer")
         if self.register_count < 2:
             raise ValueError("register_count must be at least 2")
         if isinstance(self.ffn_multiplier, bool) or not isinstance(
@@ -107,6 +110,7 @@ class QMiniLDLV4Output:
     states: Optional[tuple[Tensor, ...]]
     control: CognitiveControlOutput
     hidden_states: Tensor
+    power_law_states: Optional[tuple[Tensor, ...]]
     cognitive_loss: Optional[CognitiveLossOutput]
     joint_loss: Optional[Tensor]
 
@@ -139,6 +143,7 @@ class QMiniLDLV4(nn.Module):
             omega_max=config.omega_max,
             tie_embeddings=config.tie_embeddings,
             debug_checks=config.debug_checks,
+            power_law_poles=config.power_law_poles,
         )
         self.controller = QMiniLDLCognitiveController(
             model_dim=config.model_dim,
@@ -155,7 +160,8 @@ class QMiniLDLV4(nn.Module):
         values: Sequence[ExactNumber],
         *,
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
-    ) -> tuple[Tensor, tuple[Tensor, ...]]:
+        initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
+    ):
         """Encode exact ALU values and write them into every layer's fast memory.
 
         The scratchpad retains exact int/Fraction values. This method creates a
@@ -165,7 +171,9 @@ class QMiniLDLV4(nn.Module):
             raise TypeError("values must be a sequence of exact int/Fraction values")
         features = self.number_encoder(values)
         return self.core.inject_exact_feature(
-            features, initial_states=initial_states
+            features,
+            initial_states=initial_states,
+            initial_power_law_states=initial_power_law_states,
         )
 
 
@@ -186,6 +194,7 @@ class QMiniLDLV4(nn.Module):
         labels: Optional[Tensor] = None,
         *,
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
+        initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         return_states: bool = False,
         cognitive_targets: Optional[CognitiveTargets] = None,
     ) -> QMiniLDLV4Output:
@@ -193,6 +202,7 @@ class QMiniLDLV4(nn.Module):
             input_ids,
             labels=labels,
             initial_states=initial_states,
+            initial_power_law_states=initial_power_law_states,
             return_states=return_states,
             return_hidden=True,
         )
@@ -216,6 +226,7 @@ class QMiniLDLV4(nn.Module):
             states=core_output.states,
             control=control,
             hidden_states=core_output.hidden_states,
+            power_law_states=core_output.power_law_states,
             cognitive_loss=control_loss,
             joint_loss=joint_loss,
         )

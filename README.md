@@ -28,6 +28,7 @@ Current implementation milestones:
 - dense Cayley rotation and Cayley-Delta correctness references;
 - optional PyTorch `BlockCayleyDeltaMemory`, `QMiniLDLBlock`, and `QMiniLDLForCausalLM`;
 - v4 THINK/CALL_ALU/EMIT controller, exact scratchpad, and beta=1 ALU-result memory injection;
+- optional P=4 log-spaced multi-pole memory branch with separate recurrent states;
 - AdamW trainer with gradient accumulation and strict atomic checkpoints;
 - recurrent autoregressive generation with optional typed ALU calls;
 - optional Hugging Face byte-level BPE and indexed JSONL execution-trace dataset;
@@ -101,13 +102,14 @@ See the [Q-Mini-LDL v4 runtime contract](docs/QMINI_LDL_V4.md), [trace data form
 
 ## Q-Mini-LDL v4 cognitive runtime
 
-The v4 slice adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. Exact ALU integer/rational results can be encoded as digit features and injected into every recurrent layer using a beta=1 exact-write update. The autoregressive generator carries recurrent memory across tokens and can dispatch typed ALU calls into that memory bridge. The resumable AdamW trainer supports gradient accumulation and atomic, fingerprint-checked checkpoints; there is no hidden maximum training-step limit. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and remaining integration work.
+The v4 slice adds an optional power-law-inspired P-pole memory bank (`power_law_poles=4`) alongside, not in place of, the existing Cayley-Delta memory. It has separate caller-owned recurrent states and a float32 contraction floor. The finite exponential mixture approximates a long-tail memory over a bounded rate interval; it is not an exact t^-gamma kernel. The v4 slice also adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. Exact ALU integer/rational results can be encoded as digit features and injected into every recurrent layer using a beta=1 exact-write update. The autoregressive generator carries recurrent memory across tokens and can dispatch typed ALU calls into that memory bridge. The resumable AdamW trainer supports gradient accumulation and atomic, fingerprint-checked checkpoints; there is no hidden maximum training-step limit. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and remaining integration work.
 
 ## Repository map
 
 | Path | Purpose |
 |---|---|
 | src/qz1/ | Executable mathematical reference kernels |
+| src/qz1/powerlaw_memory.py | Bounded log-spaced multi-pole exponential-memory bank |
 | src/qz1/exact_number.py | Pure-Python canonical exact integer/rational digit records |
 | src/qz1/numeric.py | Optional learned digit encoder for exact ALU results |
 | src/qz1/generation.py | Autoregressive generation with recurrent-state continuation and optional ALU dispatch |

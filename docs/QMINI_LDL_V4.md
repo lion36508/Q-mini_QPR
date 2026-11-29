@@ -21,6 +21,18 @@ The controller predicts:
 The controller output is a prediction only. It does not execute source text,
 Python, shell commands, network calls, or arbitrary tools.
 
+## Power-Law Multi-Pole Memory
+
+Set `QMiniLDLV4Config.power_law_poles=4` to enable a second recurrent branch in each model block. The original Block-Cayley Delta state remains unchanged. The new state is caller-owned and has shape `[B, P, H, value_dim, key_dim]`; pass `initial_power_law_states` to continue a chunk and read `output.power_law_states` when `return_states=True`.
+
+The rate grid is logarithmic between `lambda_min=1e-4` and `lambda_max=0.5`. For each token, a bounded controller emits `delta_t` in `[1e-4, 5]`, `gamma_t` in `[0.05, 0.95]`, and a per-head `beta_t` in `(0, 2)`. Normalized log-grid quadrature weights are proportional to `lambda_p ** gamma_t`; the common Gamma factor and grid spacing cancel after normalization. Each pole updates:
+
+`S[t,p] = alpha[t,p] * (S[t-1,p] - beta[t] * (S[t-1,p] k[t]) k[t]^T) + beta[t] * v[t] k[t]^T`
+
+where `alpha[t,p] = exp(-lambda_p * delta_t)` is clamped to at most `1 - 1e-6` in float32. This clamp is necessary: for the slowest pole and minimum step, the exponent magnitude is `1e-8`, and float32 can round its exponential to exactly 1. The clamp therefore perturbs the very slowest decay slightly but prevents a numerically frozen pole. Keys/queries are unit-normalized and values use `tanh` to bound the additive write.
+
+This is a finite bank of exponential timescales, not an exact power-law kernel. The learned mixture is a finite-range approximation; its long-context quality and compute/memory costs must be measured. The extra state scales linearly with `P * H * value_dim * key_dim` per layer. No speedup or biological equivalence is claimed.
+
 ## Exact scratchpad and ALU
 
 The standard-library ExactScratchpad defaults to 32 registers named R0-R31.

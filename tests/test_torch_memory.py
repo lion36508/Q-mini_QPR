@@ -21,6 +21,24 @@ else:
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
 class BlockCayleyDeltaMemoryTests(unittest.TestCase):
+
+    def test_optional_power_law_branch_preserves_attention_free_block_contract(self):
+        torch.manual_seed(201)
+        block = QMiniLDLBlock(
+            model_dim=16, num_heads=2, key_dim=5, value_dim=4,
+            power_law_poles=4,
+        )
+        hidden = torch.randn(2, 6, 16, requires_grad=True)
+        output, cayley_state, power_state = block(
+            hidden, return_state=True
+        )
+        self.assertEqual(tuple(output.shape), (2, 6, 16))
+        self.assertEqual(tuple(cayley_state.shape), (2, 2, 4, 5))
+        self.assertEqual(tuple(power_state.shape), (2, 4, 2, 4, 5))
+        output.square().mean().backward()
+        self.assertTrue(torch.isfinite(hidden.grad).all())
+        self.assertTrue(torch.isfinite(block.power_law_memory.delta_projection.weight.grad).all())
+
     def test_shapes_multihead_and_odd_key_dimension(self):
         torch.manual_seed(11)
         layer = BlockCayleyDeltaMemory(num_heads=3, key_dim=5, value_dim=4)
