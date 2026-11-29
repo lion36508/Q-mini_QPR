@@ -111,6 +111,64 @@ class QZ1TrainingPipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inside the package data"):
                 resolve_approved_dataset(package, "../secret.jsonl")
 
+    def test_data_directory_symlink_cannot_escape_package_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = self.make_package(root)
+            data = package / "data"
+            outside = root / "outside-data"
+            data.rename(outside)
+            try:
+                data.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks are unavailable: {exc}")
+            with self.assertRaisesRegex(ValueError, "must not be a symlink"):
+                resolve_approved_dataset(package, "train.jsonl")
+
+    def test_dataset_file_symlink_cannot_escape_data_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = self.make_package(root)
+            source = root / "outside.jsonl"
+            source.write_text(
+                json.dumps({"messages": [
+                    {"role": "user", "content": "outside"},
+                    {"role": "assistant", "content": "outside"},
+                ]}) + "\\n",
+                encoding="utf-8",
+            )
+            train = package / "data" / "train.jsonl"
+            train.unlink()
+            try:
+                train.symlink_to(source)
+            except OSError as exc:
+                self.skipTest(f"file symlinks are unavailable: {exc}")
+            with self.assertRaisesRegex(ValueError, "inside the package data"):
+                resolve_approved_dataset(package, "train.jsonl")
+
+    def test_dataset_manifest_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = self.make_package(root)
+            manifest = package / "data" / "dataset_manifest.json"
+            external_manifest = root / "external-manifest.json"
+            external_manifest.write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
+            manifest.unlink()
+            try:
+                manifest.symlink_to(external_manifest)
+            except OSError as exc:
+                self.skipTest(f"file symlinks are unavailable: {exc}")
+            with self.assertRaisesRegex(ValueError, "manifest must not be a symlink"):
+                resolve_approved_dataset(package, "train.jsonl")
+
+    def test_dataset_path_rejects_noncanonical_forms(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.make_package(directory)
+            for path in ("./train.jsonl", "data/train.jsonl", "train\\\\file.jsonl", ""):
+                with self.subTest(path=path):
+                    with self.assertRaisesRegex(ValueError, "canonical relative path"):
+                        resolve_approved_dataset(package, path)
+
     def test_split_audit_counts_unique_records_and_rejects_leakage(self):
         with tempfile.TemporaryDirectory() as directory:
             package = self.make_package(directory)
