@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 import torch
+from torch import Tensor
 
-from .v4 import QMiniLDLV4, QMiniLDLV4Config
+from .v4 import QMiniLDLV4, QMiniLDLV4Config, QMiniLDLV4Output
 
 
 TARGET_PARAMETERS = 40_000_000
@@ -24,7 +25,7 @@ class QZ1BrainMemoryState:
 
     format: str
     batch_size: Optional[int]
-    layer_states: tuple[Optional[object], ...]
+    layer_states: tuple[Optional[Tensor], ...]
 
     def detach(self) -> "QZ1BrainMemoryState":
         return QZ1BrainMemoryState(
@@ -51,7 +52,7 @@ class QZ1BrainMemoryState:
 class QZ1BrainMemoryRun:
     """Model outputs paired with the next caller-owned memory state."""
 
-    output: object
+    output: QMiniLDLV4Output
     memory_state: QZ1BrainMemoryState
 
 
@@ -256,7 +257,6 @@ def build_qz1_40m_model(
 
 
 __all__ = [
-    "EXPECTED_PARAMETER_COUNT",
     "EXPECTED_PARAMETER_COUNT",
     "MAXIMUM_PARAMETERS",
     "MINIMUM_PARAMETERS",
