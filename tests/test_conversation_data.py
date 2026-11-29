@@ -33,6 +33,45 @@ class ConversationDataTests(unittest.TestCase):
         self.assertIn("input_ids", rows[0])
         self.assertIn("labels", rows[0])
 
+    def test_jsonl_reader_enforces_token_limit_without_truncation(self):
+        tokenizer = ByteConversationTokenizer()
+        record = {"messages": [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+        ]}
+        expected = tokenizer.encode_messages(record["messages"])
+        token_count = len(expected["input_ids"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bounded.jsonl"
+            path.write_text(json.dumps(record) + "\\n", encoding="utf-8")
+
+            exact = list(iter_conversation_jsonl(
+                path, tokenizer, max_conversation_tokens=token_count
+            ))
+            self.assertEqual(exact, [expected])
+
+            with self.assertRaisesRegex(ValueError, "Split at complete message/turn boundaries"):
+                list(iter_conversation_jsonl(
+                    path, tokenizer, max_conversation_tokens=token_count - 1
+                ))
+
+            # None is an explicit opt-out; the default remains bounded.
+            unbounded = list(iter_conversation_jsonl(
+                path, tokenizer, max_conversation_tokens=None
+            ))
+            self.assertEqual(unbounded, [expected])
+
+    def test_jsonl_reader_rejects_boolean_token_limit(self):
+        tokenizer = ByteConversationTokenizer()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "empty.jsonl"
+            path.write_text("", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "integer >= 2"):
+                list(iter_conversation_jsonl(
+                    path, tokenizer, max_conversation_tokens=True
+                ))
+
     def test_collator_masks_padding_and_preserves_ignore_labels(self):
         rows = [
             {"input_ids": [257, 259, 263, 72], "labels": [-100, -100, 263, 72]},
