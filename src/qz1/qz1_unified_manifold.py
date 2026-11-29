@@ -226,14 +226,23 @@ class CayleyMultiPoleMemory(nn.Module):
         log_rates = self.log_rates.to(device=hidden.device, dtype=torch.float32)
         mixture = torch.softmax(gamma.float().unsqueeze(-1) * log_rates, dim=-1)
 
+        alpha_scale = None
+        beta_shift = None
+        if alpha_modulation is not None:
+            alpha_max = torch.exp(-self.rates.to(
+                device=hidden.device, dtype=torch.float32
+            )).view(1, 1, self.num_poles, 1)
+            alpha_scale = (alpha_modulation.float() / alpha_max).clamp(0.0, 1.0)
+            beta_shift = (beta_modulation.float() - 1.0).clamp(-1.0, 1.0)
+
         pole_reads, state_out = [], []
         for pole_index, (memory, initial_state) in enumerate(zip(self.pole_memories, states_in)):
             read, final_state = memory(
                 query, key, value,
                 initial_state=initial_state,
                 return_state=True,
-                alpha_override=None if alpha_modulation is None else alpha_modulation[:, :, pole_index, :],
-                beta_override=None if beta_modulation is None else beta_modulation[:, :, pole_index, :],
+                alpha_scale=None if alpha_scale is None else alpha_scale[:, :, pole_index, :],
+                beta_shift=None if beta_shift is None else beta_shift[:, :, pole_index, :],
             )
             pole_reads.append(read)
             state_out.append(final_state)
@@ -539,7 +548,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         batch, time, _ = hidden.shape
         heads = self.config.base.num_heads
         rates = self.cayley_multipole.rates.to(device=hidden.device, dtype=torch.float32)
-        pole_alpha = (torch.exp(-rates) * 0.95).view(1, self.config.multipole_count, 1)
+        pole_alpha = torch.exp(-rates).view(1, self.config.multipole_count, 1)
         base_alpha = pole_alpha.expand(batch, -1, heads).to(dtype=hidden.dtype)
         base_beta = hidden.new_ones((batch, self.config.multipole_count, heads))
         state = initial_state
