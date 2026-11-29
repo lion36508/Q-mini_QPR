@@ -244,6 +244,8 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
     def test_anchor_loss_rollback_restores_all_parameters_and_fisher_state(self):
         model = self.make_model()
         parameters = tuple(model.parameters())
+        with torch.no_grad():
+            parameters[0].zero_()
         original = [parameter.detach().clone() for parameter in parameters]
         gradients = []
         for index, parameter in enumerate(parameters):
@@ -252,16 +254,18 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
                 gradient.fill_(1.0)
             gradients.append(gradient)
 
-        calls = {"count": 0}
+        calls = {"count": 0, "observed_parameter_commit": False}
         def anchor_loss():
             calls["count"] += 1
+            if calls["count"] == 2:
+                calls["observed_parameter_commit"] = not torch.equal(parameters[0], original[0])
             return torch.tensor(0.0 if calls["count"] == 1 else 1.0)
 
         report = model.consolidate_sleep(
             gradients,
-            advantages=torch.tensor([0.001]),
+            advantages=torch.tensor([2.0]),
             importance_weights=torch.ones(1),
-            scales=[0.0002] * len(parameters),
+            scales=[1.0] * len(parameters),
             anchor_loss_fn=anchor_loss,
             maximum_anchor_increase=0.0,
             rollback_attempts=3,
@@ -269,6 +273,7 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         )
         self.assertFalse(report.accepted)
         self.assertEqual(report.attempts, 3)
+        self.assertTrue(calls["observed_parameter_commit"])
         for parameter, saved in zip(parameters, original):
             self.assertTrue(torch.equal(parameter, saved))
         fisher_state = model._get_fisher_consolidator().state_dict()
