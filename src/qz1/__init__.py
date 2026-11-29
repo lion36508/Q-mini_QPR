@@ -6,6 +6,14 @@ loader for the historical QMA archive and does not implement a full model; optio
 """
 from .cayley_delta import cayley_delta_update, cayley_rotation
 from .delta_memory import delta_update, read_memory, zero_state
+from .scratchpad import (
+    ALUError,
+    ALUInstruction,
+    ALUOp,
+    ExactScratchpad,
+    ExecutionResult,
+    RegisterRef,
+)
 from .quantization import (
     CODEBOOK,
     CODEBOOK_ID,
@@ -18,6 +26,12 @@ from .quantization import (
 )
 
 __all__ = [
+    "ALUError",
+    "ALUInstruction",
+    "ALUOp",
+    "ExactScratchpad",
+    "ExecutionResult",
+    "RegisterRef",
     "CODEBOOK",
     "CODEBOOK_ID",
     "QuantizedTensor",

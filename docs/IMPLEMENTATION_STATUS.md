@@ -1,7 +1,7 @@
 # Implementation status and compatibility boundary
 
 **Release:** QZ1 reference foundation 0.3.0  
-**Status:** Executable reference kernels plus an experimental differentiable PyTorch model block; not a complete AI model.
+**Status:** Attention-free causal core plus the first executable Q-Mini-LDL v4 cognitive-runtime slice; no trained checkpoint or production trainer yet.
 
 ## Implemented in this milestone
 
@@ -15,6 +15,12 @@
 | Block-Cayley delta memory | Trainable multi-head 2x2 Cayley rotations, content-conditioned alpha/beta gates, sequential state update | CPU PyTorch forward/backward, exact overwrite, orthogonality, gradcheck, causality and long-sequence tests |
 | QMiniLDLBlock | Pre-norm memory block plus position-wise SwiGLU residual path; no self-attention | Forward/backward, state shape and future-token isolation tests |
 | QMiniLDLForCausalLM | Token embedding, stacked QMiniLDLBlocks, final norm and tied output head with shifted CE loss | Logit/loss shapes, target shift, gradient flow, chunk-state continuation, causality and exact parameter count |
+| Exact scratchpad ALU | 32-register default register file; exact int/Fraction arithmetic, typed booleans, bounded programs, atomic rollback | Arithmetic edge cases, rational exactness, limits, rollback and invalid instruction tests |
+| Cognitive controller | THINK/CALL_ALU/EMIT, opcode/register heads, uncertainty and residual predictions | Controller shape/range tests, typed decode, fail-closed confidence tests and supervised trace-loss gradient tests |
+| Cognitive supervision | Token-aligned action/opcode/register classification plus uncertainty/residual calibration losses | Ignore-mask, invalid target, joint-loss gradient and calibration-target tests |
+| Bounded halting | Two-step uncertainty/residual hysteresis with a hard max-step limit | Stability reset, patience and forced-stop tests |
+| Epistemic agenda | Weighted uncertainty/contradiction/information-gain ranking with stable FIFO ties | Deterministic ordering and invalid-score tests |
+| QMiniLDLV4 | Causal core plus cognitive heads and joint language/control loss; Nano config with exact instantiated parameter count | Full forward, recurrent state, typed ALU dispatch and exact parameter-ledger test |
 | Package | Installable Python package, Python 3.10+, zero runtime dependencies | Build/install across supported operating systems |
 | Tests | Boundary, exhaustive packing, matrix identity, Cayley invariants and invalid-input tests | Property tests, fuzzing, coverage and sustained numerical stress |
 
@@ -71,6 +77,14 @@ uses per-pair 2x2 Cayley rotations, a strict decay cap `alpha_max < 1`, and
 a write gate `beta = 2*sigmoid(logit)`. It accumulates fp16/bf16 inputs in
 fp32. Training autograd retains sequence intermediates; this implementation
 does not claim O(1) backward memory.
+
+## Q-Mini-LDL v4 cognitive-runtime slice
+
+The optional PyTorch package now includes `qz1.v4.QMiniLDLV4` and `QMiniLDLV4Config`. The model wraps the existing attention-free causal core and emits controller logits for THINK, CALL_ALU, and EMIT, plus typed opcode/register selections, a bounded uncertainty estimate, and a non-negative residual estimate. The controller has a separate supervised trace objective in `qz1.cognitive_training`; `joint_loss` combines it with causal language-model loss when targets are supplied.
+
+The standard-library `qz1.scratchpad.ExactScratchpad` provides 32 registers by default and deterministic exact integer/rational arithmetic over a closed opcode set. Programs commit atomically or roll back completely. The implementation rejects float values and non-rational square roots rather than silently rounding. `qz1.runtime.QMiniLDLV4Runtime` decodes low-confidence controller predictions as THINK and dispatches only typed ALU instructions. `EpistemicHaltController` provides two-step hysteresis and a hard maximum. `EpistemicAgenda` is a bounded, deterministic salience scheduler for explicitly enqueued internal tasks.
+
+The Nano-10M reference configuration has a test-asserted instantiated parameter count. That count is not a claim about memory footprint, throughput, accuracy, or training completion.
 
 ## Explicitly not implemented yet
 

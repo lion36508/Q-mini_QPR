@@ -86,6 +86,10 @@ only to illustrate tensor/API usage; it is not a training dataset.
 
 See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](docs/TORCH_MODEL_LAYER.md), [causal model graph](docs/MODEL_GRAPH.md), and [implementation status](docs/IMPLEMENTATION_STATUS.md). The new reference mapping is not verified against the old QMA file.
 
+## Q-Mini-LDL v4 cognitive runtime
+
+The v4 slice adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and unimplemented integration points.
+
 ## Repository map
 
 | Path | Purpose |

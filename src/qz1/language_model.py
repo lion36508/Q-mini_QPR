@@ -19,6 +19,7 @@ class QMiniLDLOutput:
     logits: Tensor
     loss: Optional[Tensor] = None
     states: Optional[tuple[Tensor, ...]] = None
+    hidden_states: Optional[Tensor] = None
 
 
 class QMiniLDLForCausalLM(nn.Module):
@@ -139,6 +140,7 @@ class QMiniLDLForCausalLM(nn.Module):
         *,
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
         return_states: bool = False,
+        return_hidden: bool = False,
     ) -> QMiniLDLOutput:
         self._validate_ids(input_ids, name="input_ids")
         batch, time = input_ids.shape
@@ -190,4 +192,5 @@ class QMiniLDLForCausalLM(nn.Module):
             logits=logits,
             loss=loss,
             states=tuple(final_states) if return_states else None,
+            hidden_states=hidden if return_hidden else None,
         )
