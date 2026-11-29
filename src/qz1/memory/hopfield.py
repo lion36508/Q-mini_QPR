@@ -166,6 +166,11 @@ class HopfieldCache:
             raise ValueError("valid cache slots must have a non-negative access step")
         if bool((state.last_access_step[~state.valid] != -1).any()):
             raise ValueError("invalid cache slots must use last_access_step=-1")
+        valid_keys = state.keys[state.valid].float()
+        if valid_keys.numel() > 0:
+            key_norms = torch.linalg.vector_norm(valid_keys, dim=-1)
+            if not bool(torch.isclose(key_norms, torch.ones_like(key_norms), atol=1e-3, rtol=1e-3).all()):
+                raise ValueError("valid cache keys must be unit-normalized")
         return batch
 
     def _normalize(self, vectors: Tensor, *, name: str) -> Tensor:
@@ -198,6 +203,13 @@ class HopfieldCache:
         threshold = (cumulative[support_size - 1] - 1.0) / float(support_size)
         return torch.clamp(shifted - threshold, min=0.0).to(dtype=logits.dtype)
 
+    def _validate_monotonic_step(
+        self, step: int, state: HopfieldCacheState
+    ) -> None:
+        last = state.last_access_step[state.valid]
+        if last.numel() > 0 and step < int(last.max().item()):
+            raise ValueError("cache access step cannot move backwards")
+
     def read(
         self,
         query: Tensor,
@@ -208,6 +220,8 @@ class HopfieldCache:
         """Read sparse associative values and optionally update LRU metadata."""
         batch = self._validate_state(state)
         self._check_step(step)
+        if step is not None:
+            self._validate_monotonic_step(step, state)
         if not isinstance(query, Tensor) or tuple(query.shape) != (batch, self.key_dim):
             raise ValueError(f"query must have shape [batch, {self.key_dim}]")
         if query.device != state.keys.device:
@@ -287,6 +301,7 @@ class HopfieldCache:
         batch = self._validate_state(state)
         if isinstance(step, bool) or not isinstance(step, int) or step < 0:
             raise ValueError("step must be a non-negative integer")
+        self._validate_monotonic_step(step, state)
         if not isinstance(key, Tensor) or tuple(key.shape) != (batch, self.key_dim):
             raise ValueError(f"key must have shape [batch, {self.key_dim}]")
         if not isinstance(value, Tensor) or tuple(value.shape) != (batch, self.value_dim):
