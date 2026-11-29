@@ -82,6 +82,36 @@ def _tracked_source_files(root: Path) -> list[Path]:
     return selected
 
 
+def _git_revision(root: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        return result.stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def _git_branch(root: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "branch", "--show-current"],
+            cwd=root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        return result.stdout.strip() or "detached"
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
 def _write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -264,6 +294,9 @@ def build_package(
             "format": "qz1-model-package-manifest-v1",
             "package_name": "QZ1-Brain-Memory-40M",
             "package_status": "initialized_not_trained",
+            "source_repository": "https://github.com/lion36508/Q-mini_QPR",
+            "source_revision": _git_revision(REPO_ROOT),
+            "source_branch": _git_branch(REPO_ROOT),
             "seed": seed,
             "parameter_count": parameter_count,
             "target_parameter_count": TARGET_PARAMETERS,
