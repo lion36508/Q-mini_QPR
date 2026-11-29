@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import tempfile
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 
 try:
@@ -17,6 +18,7 @@ if torch is not None:
     from qz1.conversation_training import (
         ConversationTrainerConfig,
         QZ1ConversationTrainer,
+        load_initial_checkpoint,
     )
     from qz1.v4 import QMiniLDLV4Config
 
@@ -66,6 +68,36 @@ class QZ1ConversationTrainerTests(unittest.TestCase):
             ),
             device="cpu",
         )
+
+    def test_initial_checkpoint_requires_exact_model_and_tokenizer(self):
+        from qz1.conversation_tokenizer import ByteConversationTokenizer
+
+        tokenizer = ByteConversationTokenizer()
+        source = self.make_model(705)
+        payload = {
+            "format": "qz1-brain-memory-initial-checkpoint-v1",
+            "architecture": "QZ1-Brain-Memory-40M",
+            "model_config": asdict(source.config),
+            "parameter_count": source.parameter_count(trainable_only=False),
+            "tokenizer_fingerprint": tokenizer.fingerprint,
+            "trained": False,
+            "global_step": 0,
+            "model_state": source.state_dict(),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "initial.pt"
+            torch.save(payload, path)
+            restored = self.make_model(706)
+            load_initial_checkpoint(
+                restored, path, tokenizer_fingerprint=tokenizer.fingerprint
+            )
+            for name, tensor in source.state_dict().items():
+                torch.testing.assert_close(tensor, restored.state_dict()[name])
+
+            with self.assertRaisesRegex(ValueError, "fingerprint mismatch"):
+                load_initial_checkpoint(
+                    restored, path, tokenizer_fingerprint="wrong-tokenizer"
+                )
 
     def test_training_handles_short_rows_and_cross_chunk_state(self):
         batch, tokenizer = self.make_batch()
