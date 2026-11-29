@@ -11,6 +11,7 @@ SWR/Fisher are explicit training-time tools and are never run in forward().
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -572,10 +573,15 @@ class QZ1UnifiedManifoldLM(nn.Module):
         self._fisher_consolidator = staged_fisher
 
     def checkpoint_payload(self) -> dict[str, object]:
-        """Create a complete CGCM checkpoint payload, including runtime state."""
+        """Create an immutable CGCM checkpoint snapshot, including runtime state."""
+        current_state = self.state_dict()
+        snapshot = {
+            key: value.detach().clone() if isinstance(value, Tensor) else copy.deepcopy(value)
+            for key, value in current_state.items()
+        }
         return {
             "metadata": self.checkpoint_metadata(),
-            "model_state": self.state_dict(),
+            "model_state": snapshot,
         }
 
     def load_checkpoint_payload(self, payload: dict[str, object]) -> None:
