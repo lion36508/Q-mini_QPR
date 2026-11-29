@@ -1,8 +1,11 @@
 name: CI
 
 on:
+  # Only the integration branch is tested on push. Feature branches (including
+  # intentionally stacked PRs) are tested by pull_request against their base;
+  # testing the isolated head can fail when its dependency lives in that base.
   push:
-    branches: [main, "feat/**", "fix/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
