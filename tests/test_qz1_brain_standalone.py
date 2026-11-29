@@ -288,6 +288,51 @@ class TestQZ1BrainStandalone(unittest.TestCase):
             rtol=0.0,
         ))
 
+
+    def test_sequence_predictive_loss_shifts_targets_and_masks_episode_boundaries(self) -> None:
+        brain = QZ1CognitiveBrain(make_config()).eval()
+        packet = SensoryPacket(
+            obs=torch.randn(1, 4, 5),
+            prev_action=torch.zeros(1, 4, 3),
+            vitals=torch.randn(1, 4, 4),
+            episode_reset=torch.tensor([[False, False, True, False]]),
+        )
+        with torch.no_grad():
+            output = brain(packet)
+
+        # Only transition 2 -> 3 is valid: transition 1 -> 2 crosses a reset,
+        # and transition 0 -> 1 is removed by the caller's validity mask.
+        valid = torch.tensor([[False, True, True, True]])
+        actual = brain.compute_sequence_self_supervised_loss(
+            output, packet, valid_mask=valid
+        )
+        expected_obs = torch.nn.functional.smooth_l1_loss(
+            output.pred_next_obs[:, 2],
+            packet.obs[:, 3],
+        )
+        expected_vitals = torch.nn.functional.smooth_l1_loss(
+            output.pred_next_vit[:, 2],
+            packet.vitals[:, 3],
+        )
+        torch.testing.assert_close(actual, expected_obs + expected_vitals)
+
+    def test_sequence_predictive_loss_returns_differentiable_zero_without_transitions(self) -> None:
+        brain = QZ1CognitiveBrain(make_config())
+        packet = SensoryPacket(
+            obs=torch.randn(2, 1, 5),
+            prev_action=torch.zeros(2, 1, 3),
+            vitals=torch.randn(2, 1, 4),
+        )
+        output = brain(packet)
+        loss = brain.compute_sequence_self_supervised_loss(output, packet)
+        self.assertEqual(float(loss.detach()), 0.0)
+        loss.backward()
+        self.assertTrue(torch.isfinite(loss))
+        self.assertTrue(any(
+            parameter.grad is not None
+            for parameter in brain.parameters()
+        ))
+
     def test_numerical_and_grad_health(self) -> None:
         brain = QZ1CognitiveBrain(make_config())
         zero_packet = SensoryPacket(
