@@ -49,15 +49,26 @@ def initialize_workspace(
     model_manifest = json.loads(
         model_manifest_path.read_text(encoding="utf-8")
     )
+    if not isinstance(model_manifest, dict):
+        raise ValueError("model package manifest must be a JSON object")
+    training_system = model_manifest.get("training_system")
+    components = model_manifest.get("components")
+    environment = (
+        components.get("environment")
+        if isinstance(components, dict) else None
+    )
     if (
-        not isinstance(model_manifest, dict)
-        or model_manifest.get("format") != "qz1-model-package-manifest-v1"
+        model_manifest.get("format") != "qz1-model-package-manifest-v1"
         or model_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
         or model_manifest.get("package_status") != "initialized_not_trained"
-        or model_manifest.get("training_system", {}).get("included") is not False
-        or model_manifest.get("components", {}).get("environment", {}).get("included") is not False
+        or not isinstance(training_system, dict)
+        or training_system.get("included") is not False
+        or not isinstance(environment, dict)
+        or environment.get("included") is not False
+        or model_manifest.get("build_device", "cpu") != "cpu"
+        or model_manifest.get("initial_weight_dtype", "float32") != "float32"
     ):
-        raise ValueError("model package is not a clean, immutable QZ1 40M CPU model")
+        raise ValueError("model package is not a clean, immutable CPU FP32 QZ1 40M model")
     target.parent.mkdir(parents=True, exist_ok=True)
     staging_root = Path(tempfile.mkdtemp(
         prefix=f".{target.name}.workspace-",
