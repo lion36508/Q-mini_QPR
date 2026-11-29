@@ -73,6 +73,11 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                     self.assertTrue((folder / relative).is_file())
 
             manifest = json.loads((folder / "manifest.json").read_text())
+            model_config = json.loads((folder / "model_config.json").read_text())
+            self.assertEqual(model_config["build_device"], "cpu")
+            self.assertEqual(model_config["initial_weight_dtype"], "float32")
+            self.assertEqual(manifest["build_device"], "cpu")
+            self.assertEqual(manifest["initial_weight_dtype"], "float32")
             self.assertEqual(manifest["package_status"], "initialized_not_trained")
             self.assertEqual(manifest["parameter_count"], parameter_count)
             self.assertFalse(manifest["components"]["environment"]["included"])
@@ -99,6 +104,11 @@ class QZ1PackageBuilderTests(unittest.TestCase):
             self.assertIs(checkpoint["trained"], False)
             self.assertEqual(checkpoint["global_step"], 0)
             self.assertEqual(checkpoint["parameter_count"], parameter_count)
+            self.assertTrue(all(
+                tensor.device.type == "cpu" and tensor.dtype == torch.float32
+                for tensor in checkpoint["model_state"].values()
+                if tensor.is_floating_point()
+            ))
             self.assertIsNone(checkpoint["optimizer_state"])
             self.assertEqual(
                 checkpoint["tokenizer_fingerprint"],
