@@ -54,6 +54,12 @@ def load_trained_qz1_model(
     ):
         raise ValueError("model package and training workspace must be separate directories")
 
+    workspace_manifest_path = training_root / "workspace.json"
+    if not workspace_manifest_path.is_file():
+        raise FileNotFoundError(workspace_manifest_path)
+    workspace_manifest = json.loads(
+        workspace_manifest_path.read_text(encoding="utf-8")
+    )
     status_path = training_root / "training_status.json"
     if not status_path.is_file():
         raise FileNotFoundError(status_path)
@@ -61,9 +67,13 @@ def load_trained_qz1_model(
 
     manifest_path = model_root / "manifest.json"
     expected_manifest_digest = status.get("model_package_manifest_sha256")
+    actual_manifest_digest = sha256_file(manifest_path)
     if (
-        not isinstance(expected_manifest_digest, str)
-        or sha256_file(manifest_path) != expected_manifest_digest
+        not isinstance(workspace_manifest, dict)
+        or workspace_manifest.get("format") != "qz1-training-workspace-v1"
+        or workspace_manifest.get("model_package_manifest_sha256") != actual_manifest_digest
+        or not isinstance(expected_manifest_digest, str)
+        or expected_manifest_digest != actual_manifest_digest
     ):
         raise ValueError("training workspace belongs to a different model package")
 
