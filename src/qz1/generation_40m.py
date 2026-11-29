@@ -64,7 +64,8 @@ def load_qz1_model_from_package(
     ):
         raise ValueError("QZ1 model manifest is not CPU FP32")
     model_config = QMiniLDLV4Config(**config_payload["model_config"])
-    model = QZ1BrainMemory40M(model_config)
+    with torch.device("cpu"):
+        model = QZ1BrainMemory40M(model_config)
     if any(parameter.device.type != "cpu" for parameter in model.parameters()):
         raise RuntimeError("model loader must instantiate model parameters on CPU")
     parameter_count = model.parameter_count(trainable_only=False)
