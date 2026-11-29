@@ -3,7 +3,8 @@
 """Build/reuse QZ1 40M and run resumable CPU-only English Stage-1 training.
 
 The model package is immutable. All mutable data, checkpoints and reports stay
-in a separate training workspace. OASST1 import/approval is explicit.
+in a separate training workspace. OASST1 import and approval are two separate
+commands so the import report can be reviewed before training begins.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -25,9 +27,12 @@ from qz1_training.workspace import verify_workspace_binding
 
 TRAIN_FILE = "oasst1-en-train.jsonl"
 VALIDATION_FILE = "oasst1-en-validation.jsonl"
+DATASET_ID = "OpenAssistant/oasst1"
+DATASET_URL = "https://huggingface.co/datasets/OpenAssistant/oasst1"
+DATASET_LICENSE = "Apache-2.0"
 DATASET_FILES = (
-    (TRAIN_FILE, "train"),
-    (VALIDATION_FILE, "validation"),
+    (TRAIN_FILE, "train", "train_jsonl_sha256"),
+    (VALIDATION_FILE, "validation", "validation_jsonl_sha256"),
 )
 
 
@@ -46,6 +51,25 @@ def _read_json_object(path: Path, *, label: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError(f"{label} must contain a JSON object")
     return payload
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True, allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _resolve_disjoint_paths(model_path: Path, training_path: Path) -> tuple[Path, Path]:
@@ -107,6 +131,105 @@ def _ensure_workspace(training_root: Path, model_root: Path, *, env: dict[str, s
     verify_workspace_binding(training_root, model_root)
 
 
+def _import_oasst1(
+    training_root: Path,
+    *,
+    revision: str,
+    overwrite: bool,
+    env: dict[str, str],
+) -> None:
+    command = [
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "import_oasst1_english.py"),
+        "--training-dir",
+        str(training_root),
+        "--revision",
+        revision,
+    ]
+    if overwrite:
+        command.append("--overwrite")
+    _run(command, env=env)
+
+
+def _approve_pending_oasst1(training_root: Path) -> None:
+    """Approve only the exact, unchanged English OASST1 import after review."""
+    data_root = training_root / "data"
+    manifest_path = data_root / "dataset_manifest.json"
+    manifest = _read_json_object(manifest_path, label="dataset manifest")
+    report = _read_json_object(
+        training_root / "oasst1_import_report.json",
+        label="OASST1 import report",
+    )
+    if manifest.get("format") != "qz1-dataset-manifest-v1":
+        raise ValueError("unsupported dataset manifest format")
+    if manifest.get("status") == "approved":
+        return
+    if manifest.get("status") != "pending_review":
+        raise ValueError("OASST1 dataset must be imported and pending review before approval")
+    if (
+        report.get("format") != "qz1-oasst1-import-report-v1"
+        or report.get("dataset") != DATASET_ID
+        or report.get("license") != DATASET_LICENSE
+        or report.get("language_filter") != "en"
+    ):
+        raise ValueError("import report does not describe the expected English OASST1 dataset")
+    filters = report.get("filters")
+    if not isinstance(filters, dict) or any(
+        filters.get(key) != expected
+        for key, expected in (
+            ("synthetic", False),
+            ("deleted", False),
+            ("review_result", True),
+            ("tree_state", "ready_for_export"),
+            ("assistant_rank", "0 or missing"),
+        )
+    ):
+        raise ValueError("OASST1 import report does not satisfy the required English human-data filters")
+    if not isinstance(filters.get("safety_labels_all_zero"), list) or not filters["safety_labels_all_zero"]:
+        raise ValueError("OASST1 import report is missing its safety-label filter record")
+
+    revision = report.get("dataset_revision")
+    if (
+        not isinstance(revision, str)
+        or len(revision) != 40
+        or any(character not in "0123456789abcdef" for character in revision.lower())
+    ):
+        raise ValueError("OASST1 report does not contain a pinned dataset commit SHA")
+    entries = manifest.get("datasets")
+    if not isinstance(entries, list):
+        raise ValueError("dataset manifest datasets must be a list")
+
+    for filename, expected_split, report_hash_key in DATASET_FILES:
+        matches = [
+            row for row in entries
+            if isinstance(row, dict) and row.get("file") == filename
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"manifest must contain exactly one entry for {filename}")
+        entry = matches[0]
+        expected_hash = report.get(report_hash_key)
+        if (
+            entry.get("source") != DATASET_URL
+            or entry.get("license") != DATASET_LICENSE
+            or entry.get("version") != f"oasst1@{revision}"
+            or entry.get("split") != expected_split
+            or not isinstance(expected_hash, str)
+            or entry.get("sha256") != expected_hash
+        ):
+            raise ValueError(f"{filename} provenance does not match the reviewed OASST1 import report")
+        source = data_root / filename
+        if source.is_symlink() or not source.is_file():
+            raise FileNotFoundError(f"approved dataset file is missing or symlinked: {source}")
+        if _sha256(source) != expected_hash:
+            raise ValueError(f"{filename} changed after import; refusing approval")
+
+    manifest["status"] = "approved"
+    _write_json_atomic(manifest_path, manifest)
+    report["manifest_status"] = "approved"
+    report["approval"] = {"method": "explicit --approve-oasst1", "status": "approved"}
+    _write_json_atomic(training_root / "oasst1_import_report.json", report)
+
+
 def _approved_oasst1_data(training_root: Path) -> None:
     data_root = training_root / "data"
     if data_root.is_symlink() or not data_root.is_dir():
@@ -119,14 +242,14 @@ def _approved_oasst1_data(training_root: Path) -> None:
         raise ValueError("unsupported dataset manifest format")
     if manifest.get("status") != "approved":
         raise ValueError(
-            "English OASST1 data is not approved. Review the import report, then rerun "
-            "with --import-oasst1 --approve-oasst1."
+            "English OASST1 data is not approved. Review oasst1_import_report.json "
+            "and the two JSONL files, then rerun with --approve-oasst1."
         )
     entries = manifest.get("datasets")
     if not isinstance(entries, list):
         raise ValueError("dataset manifest datasets must be a list")
 
-    for filename, expected_split in DATASET_FILES:
+    for filename, expected_split, report_hash_key in DATASET_FILES:
         matches = [
             row for row in entries
             if isinstance(row, dict) and row.get("file") == filename
@@ -137,6 +260,8 @@ def _approved_oasst1_data(training_root: Path) -> None:
         for field in ("source", "license", "version", "sha256"):
             if not isinstance(entry.get(field), str) or not entry[field].strip():
                 raise ValueError(f"{filename} manifest entry requires non-empty {field}")
+        if entry.get("source") != DATASET_URL or entry.get("license") != DATASET_LICENSE:
+            raise ValueError(f"{filename} is not the expected licensed OASST1 dataset")
         if entry.get("split") != expected_split:
             raise ValueError(f"{filename} must have split={expected_split!r}")
         expected_digest = entry["sha256"].lower()
@@ -152,30 +277,9 @@ def _approved_oasst1_data(training_root: Path) -> None:
             raise ValueError(f"{filename} SHA-256 does not match the approved dataset manifest")
 
 
-def _import_oasst1(
-    training_root: Path,
-    *,
-    revision: str,
-    overwrite: bool,
-    env: dict[str, str],
-) -> None:
-    command = [
-        sys.executable,
-        str(REPO_ROOT / "scripts" / "import_oasst1_english.py"),
-        "--training-dir",
-        str(training_root),
-        "--revision",
-        revision,
-        "--approve",
-    ]
-    if overwrite:
-        command.append("--overwrite")
-    _run(command, env=env)
-
-
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Build/reuse QZ1 40M, import approved English OASST1 and train/resume on CPU."
+        description="Build/reuse QZ1 40M and run/resume English Stage-1 training on CPU."
     )
     parser.add_argument(
         "--model-package",
@@ -187,16 +291,20 @@ def _parse_args() -> argparse.Namespace:
         type=Path,
         default=REPO_ROOT / "artifacts" / "QZ1-40M-Training",
     )
-    parser.add_argument("--import-oasst1", action="store_true")
+    parser.add_argument(
+        "--import-oasst1",
+        action="store_true",
+        help="download/filter the English OASST1 corpus and leave it pending review",
+    )
     parser.add_argument(
         "--approve-oasst1",
         action="store_true",
-        help="explicitly approve the importer's filtered English OASST1 dataset",
+        help="approve an already imported OASST1 corpus after reviewing its report/files",
     )
     parser.add_argument(
         "--overwrite-import",
         action="store_true",
-        help="replace existing OASST1 JSONL files when re-importing",
+        help="replace existing OASST1 JSONL files during an explicit re-import",
     )
     parser.add_argument("--revision", default="main")
     parser.add_argument("--epochs", type=int, default=None)
@@ -213,8 +321,8 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = _parse_args()
-    if args.approve_oasst1 and not args.import_oasst1:
-        raise ValueError("--approve-oasst1 requires --import-oasst1")
+    if args.import_oasst1 and args.approve_oasst1:
+        raise ValueError("import and approval are separate steps; review the import report between them")
     if args.overwrite_import and not args.import_oasst1:
         raise ValueError("--overwrite-import requires --import-oasst1")
     if not isinstance(args.revision, str) or not args.revision.strip():
@@ -236,33 +344,26 @@ def main() -> int:
     _ensure_model_package(model_root, env=env)
     _ensure_workspace(training_root, model_root, env=env)
 
-    data_root = training_root / "data"
     if args.import_oasst1:
-        if not args.approve_oasst1:
-            raise ValueError(
-                "OASST1 import is not automatic: pass --approve-oasst1 after reviewing "
-                "the dataset source and its filtering policy."
-            )
-        train_path = data_root / TRAIN_FILE
-        validation_path = data_root / VALIDATION_FILE
-        if (train_path.exists() or validation_path.exists()) and not args.overwrite_import:
-            manifest = _read_json_object(
-                data_root / "dataset_manifest.json",
-                label="dataset manifest",
-            )
-            already_approved = manifest.get("status") == "approved"
-            if not (already_approved and train_path.is_file() and validation_path.is_file()):
-                raise FileExistsError(
-                    "OASST1 output files already exist; use --overwrite-import only "
-                    "when you intentionally want to replace them."
-                )
-        else:
-            _import_oasst1(
-                training_root,
-                revision=args.revision,
-                overwrite=args.overwrite_import,
-                env=env,
-            )
+        _import_oasst1(
+            training_root,
+            revision=args.revision,
+            overwrite=args.overwrite_import,
+            env=env,
+        )
+        report_path = training_root / "oasst1_import_report.json"
+        print(json.dumps({
+            "status": "pending_review",
+            "import_report": str(report_path),
+            "train_jsonl": str(training_root / "data" / TRAIN_FILE),
+            "validation_jsonl": str(training_root / "data" / VALIDATION_FILE),
+            "next_step": "Review the report and JSONL files, then rerun with --approve-oasst1.",
+            "training_started": False,
+        }, indent=2), flush=True)
+        return 0
+
+    if args.approve_oasst1:
+        _approve_pending_oasst1(training_root)
 
     _approved_oasst1_data(training_root)
 
