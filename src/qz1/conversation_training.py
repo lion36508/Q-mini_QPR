@@ -323,14 +323,19 @@ class QZ1ConversationTrainer:
     ) -> str:
         """Atomically save model, optimizer and strict data/tokenizer identity."""
         if data_cursor is not None:
-            if not isinstance(data_cursor, dict) or any(
-                not isinstance(key, str)
-                or isinstance(value, bool)
-                or not isinstance(value, int)
-                or value < 0
-                for key, value in data_cursor.items()
+            if (
+                not isinstance(data_cursor, dict)
+                or set(data_cursor) != {"epoch", "batch_index"}
+                or any(
+                    isinstance(value, bool)
+                    or not isinstance(value, int)
+                    or value < 0
+                    for value in data_cursor.values()
+                )
             ):
-                raise ValueError("data_cursor must map strings to non-negative integers")
+                raise ValueError(
+                    "data_cursor must contain non-negative integer epoch and batch_index fields"
+                )
             json.dumps(data_cursor, sort_keys=True, allow_nan=False)
         destination = Path(path)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -390,12 +395,12 @@ class QZ1ConversationTrainer:
         data_cursor = payload.get("data_cursor")
         if data_cursor is not None and (
             not isinstance(data_cursor, dict)
+            or set(data_cursor) != {"epoch", "batch_index"}
             or any(
-                not isinstance(key, str)
-                or isinstance(value, bool)
+                isinstance(value, bool)
                 or not isinstance(value, int)
                 or value < 0
-                for key, value in data_cursor.items()
+                for value in data_cursor.values()
             )
         ):
             raise ValueError("checkpoint data cursor is invalid")
