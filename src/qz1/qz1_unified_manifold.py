@@ -562,9 +562,18 @@ class QZ1UnifiedManifoldLM(nn.Module):
             max_integer_bits=self.config.max_integer_bits,
         )
         staged_runtime.load_state_dict(runtime_state)
+        if not isinstance(replay_state, dict):
+            raise TypeError("CGCM replay state must be a dictionary")
         staged_replay = HippocampalReverseSWRReplay(
-            capacity=self.config.sleep_capacity
+            capacity=replay_state.get("capacity"),
+            discount=replay_state.get("discount"),
+            lambda_td=replay_state.get("lambda_td"),
+            priority_exponent=replay_state.get("priority_exponent"),
+            importance_exponent=replay_state.get("importance_exponent"),
+            eps=replay_state.get("eps"),
         )
+        if staged_replay.capacity != self.config.sleep_capacity:
+            raise ValueError("replay capacity does not match CGCM configuration")
         staged_replay.load_state_dict(replay_state)
 
         staged_fisher = None
