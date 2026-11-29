@@ -33,15 +33,16 @@ from qz1_training.conversation_training import (
     load_initial_checkpoint,
 )
 from qz1.v4 import QMiniLDLV4Config
+from qz1_training.checkpoints import export_model_weights
 
 
-def resolve_approved_dataset(package: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
-    data_root = (package / "data").resolve()
+def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
+    data_root = (training_dir / "data").resolve()
     source = (data_root / relative_name).resolve()
     try:
         source.relative_to(data_root)
     except ValueError as exc:
-        raise ValueError("training JSONL must be inside the package data directory") from exc
+        raise ValueError("training JSONL must be inside the separate training workspace data directory") from exc
     if not source.is_file():
         raise FileNotFoundError(source)
 
@@ -258,8 +259,8 @@ def iter_batches(
         yield collate_conversations(batch)
 
 
-def write_package_manifest(path: Path, payload: dict) -> None:
-    """Atomically persist package lifecycle status and run provenance."""
+def write_training_status(path: Path, payload: dict) -> None:
+    """Atomically persist training progress outside the immutable model package."""
     temporary = path.with_suffix(".tmp")
     with temporary.open("w", encoding="utf-8") as handle:
         handle.write(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n")
@@ -304,10 +305,11 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Train the QZ1 40M Brain+Memory conversational model."
     )
-    parser.add_argument("--package", type=Path, required=True)
-    parser.add_argument("--train-jsonl", required=True, help="path relative to PACKAGE/data")
-    parser.add_argument("--validation-jsonl", required=True, help="held-out validation file relative to PACKAGE/data")
-    parser.add_argument("--device", choices=("cpu", "cuda", "tpu"), default="cpu")
+    parser.add_argument("--model-package", type=Path, required=True)
+    parser.add_argument("--training-dir", type=Path, required=True)
+    parser.add_argument("--train-jsonl", required=True, help="path relative to TRAINING_DIR/data")
+    parser.add_argument("--validation-jsonl", required=True, help="held-out validation file relative to TRAINING_DIR/data")
+    parser.add_argument("--cpu-threads", type=int, default=max(1, min(4, os.cpu_count() or 1)))
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--save-every", type=int, default=25)
@@ -344,32 +346,31 @@ def main() -> int:
     ):
         raise ValueError("min-learning-rate-ratio must be finite and in [0, 1]")
 
-    package = args.package.expanduser().resolve()
-    if not package.is_dir():
-        raise FileNotFoundError(package)
-    package_integrity = verify_package_integrity(package)
-    if args.device == "tpu":
-        try:
-            import torch_tpu  # noqa: F401 - registers the native TorchTPU device
-        except ImportError as exc:
-            raise RuntimeError(
-                "device=tpu requires the current torch_tpu package in a TPU runtime"
-            ) from exc
-        device = torch.device("tpu")
-        probe = torch.randn(2, 2, device=device)
-        if probe.device.type != "tpu":
-            raise RuntimeError("TorchTPU device probe did not return a TPU tensor")
-    elif args.device == "cuda":
-        if not torch.cuda.is_available():
-            raise RuntimeError("device=cuda requested but CUDA is unavailable")
-        device = torch.device("cuda")
-    else:
-        device = torch.device("cpu")
+    model_package = args.model_package.expanduser().resolve()
+    training_dir = args.training_dir.expanduser().resolve()
+    if not model_package.is_dir():
+        raise FileNotFoundError(model_package)
+    if not training_dir.is_dir():
+        raise FileNotFoundError(
+            f"{training_dir} does not exist; initialize it with "
+            "scripts/init_qz1_40m_training_workspace.py"
+        )
+    if (
+        model_package == training_dir
+        or model_package in training_dir.parents
+        or training_dir in model_package.parents
+    ):
+        raise ValueError("model package and training workspace must be separate, non-nested directories")
+    if args.cpu_threads <= 0:
+        raise ValueError("cpu-threads must be a positive integer")
+    torch.set_num_threads(args.cpu_threads)
+    device = torch.device("cpu")
+    package_integrity = verify_package_integrity(model_package)
 
-    # manifest.json and SHA256SUMS are immutable build-time provenance.
-    # Mutable training progress and checkpoint digests live separately.
+    # The model package is immutable. All mutable training files live under
+    # training_dir and are never written back into model_package.
     package_manifest = json.loads(
-        (package / "manifest.json").read_text(encoding="utf-8")
+        (model_package / "manifest.json").read_text(encoding="utf-8")
     )
     if (
         not isinstance(package_manifest, dict)
@@ -377,17 +378,17 @@ def main() -> int:
         or package_manifest.get("package_status") not in (
             "initialized_not_trained",
             "training_in_progress",
-            "stage1_language_training_complete",
         )
         or package_manifest.get("components", {}).get("environment", {}).get("included") is not False
+        or package_manifest.get("training_system", {}).get("included") is not False
     ):
         raise ValueError("package manifest is not a valid environment-free QZ1 40M model")
-    tokenizer = ByteConversationTokenizer.load(package / "tokenizer.json")
+    tokenizer = ByteConversationTokenizer.load(model_package / "tokenizer.json")
     dataset_path, train_fingerprint = resolve_approved_dataset(
-        package, args.train_jsonl, expected_split="train"
+        training_dir, args.train_jsonl, expected_split="train"
     )
     validation_path, validation_fingerprint = resolve_approved_dataset(
-        package, args.validation_jsonl, expected_split="validation"
+        training_dir, args.validation_jsonl, expected_split="validation"
     )
     if dataset_path == validation_path or train_fingerprint == validation_fingerprint:
         raise ValueError("training and validation data must be distinct files with distinct content")
@@ -408,7 +409,7 @@ def main() -> int:
         "max_conversation_tokens": args.max_conversation_tokens,
     }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     config_payload = json.loads(
-        (package / "model_config.json").read_text(encoding="utf-8")
+        (model_package / "model_config.json").read_text(encoding="utf-8")
     )
     actual_parameters = config_payload.get("actual_parameters")
     if (
@@ -421,7 +422,7 @@ def main() -> int:
     model = QZ1BrainMemory40M(model_config)
     load_initial_checkpoint(
         model,
-        package / "initial_checkpoint.pt",
+        model_package / "initial_checkpoint.pt",
         tokenizer_fingerprint=tokenizer.fingerprint,
     )
     trainer = QZ1ConversationTrainer(
@@ -438,7 +439,7 @@ def main() -> int:
         device=device,
     )
 
-    training_status_path = package / "training_status.json"
+    training_status_path = training_dir / "training_status.json"
     if training_status_path.is_file() and not args.overwrite_checkpoint:
         training_status = json.loads(
             training_status_path.read_text(encoding="utf-8")
@@ -454,12 +455,12 @@ def main() -> int:
             "status": "not_started",
         }
 
-    checkpoint_dir = package / "checkpoints"
+    checkpoint_dir = training_dir / "checkpoints"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = checkpoint_dir / "latest_checkpoint.pt"
     best_checkpoint_path = checkpoint_dir / "best_validation_checkpoint.pt"
     best_loss_path = checkpoint_dir / "best_validation.json"
-    reports_dir = package / "reports"
+    reports_dir = training_dir / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     validation_log_path = reports_dir / "validation.jsonl"
     cursor = {"epoch": 0, "batch_index": 0}
@@ -518,7 +519,7 @@ def main() -> int:
             "data_cursor": cursor,
             "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
         })
-        write_package_manifest(training_status_path, training_status)
+        write_training_status(training_status_path, training_status)
 
     print(json.dumps({
         "status": "training_started",
