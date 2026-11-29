@@ -15,6 +15,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from qz1.cognitive import QMiniLDLCognitiveController
+from qz1.contact_gauge import ContactGaugeRefiner
 from qz1.cognitive_energy import UnifiedCognitiveEnergy, UnifiedExecutivePolicy
 from qz1.conflict_monitor import ACCConflictMonitor
 from qz1.dendritic import TwoCompartmentPyramidalDendrite
@@ -145,10 +146,6 @@ class QZ1CognitiveBrain(nn.Module):
         self.contact_residual_scale = None
         self.contact_action_residual_scale = None
         if config.enable_contact_loop:
-            # Keep the language-model-bearing unified module off the default
-            # import path; the Contact Gauge primitive is opt-in only.
-            from qz1.qz1_unified_manifold import ContactGaugeRefiner
-
             self.contact_refiner = ContactGaugeRefiner(
                 config.d_model,
                 steps=config.contact_steps,
