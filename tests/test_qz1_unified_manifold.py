@@ -206,6 +206,9 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(model.base.core.token_embedding.weight.grad).all())
         self.assertIsNotNone(model.contact.gamma_raw.grad)
         self.assertTrue(torch.isfinite(model.contact.gamma_raw.grad))
+        contact_action_grad = model.contact_action_projection.weight.grad
+        self.assertIsNotNone(contact_action_grad)
+        self.assertTrue(torch.isfinite(contact_action_grad).all())
         pole_gate_grad = model.cayley_multipole.pole_memories[0].gate_weight.grad
         self.assertIsNotNone(pole_gate_grad)
         self.assertTrue(torch.isfinite(pole_gate_grad).all())
@@ -225,13 +228,31 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         changed_future = first.clone()
         changed_future[0, 4] = 17
         with torch.no_grad():
-            left = model(first)
-            right = model(changed_future)
+            left = model(first, return_states=True)
+            right = model(changed_future, return_states=True)
         self.assertTrue(torch.allclose(
             left.logits[:, :4], right.logits[:, :4], atol=1e-6, rtol=1e-6
         ))
         self.assertTrue(torch.allclose(
             left.hidden_states[:, :4], right.hidden_states[:, :4], atol=1e-6, rtol=1e-6
+        ))
+        self.assertTrue(torch.allclose(
+            left.control.action_logits[:, :4],
+            right.control.action_logits[:, :4],
+            atol=1e-6, rtol=1e-6,
+        ))
+        self.assertTrue(torch.allclose(
+            left.phase_binding.phases.reshape(1, 5, 4)[:, :4],
+            right.phase_binding.phases.reshape(1, 5, 4)[:, :4],
+            atol=1e-6, rtol=1e-6,
+        ))
+        self.assertTrue(torch.allclose(
+            left.sheaf_energy[:, :4], right.sheaf_energy[:, :4],
+            atol=1e-6, rtol=1e-6,
+        ))
+        self.assertTrue(torch.allclose(
+            left.contact.action[:, :4], right.contact.action[:, :4],
+            atol=1e-6, rtol=1e-6,
         ))
 
     def test_chunked_forward_matches_full_model_with_all_recurrent_states(self):
@@ -378,6 +399,10 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
 
     def test_checkpoint_round_trip_preserves_alu_replay_and_fisher_state(self):
         model = self.make_model()
+        model.eval()
+        tokens = torch.tensor([[1, 2, 3, 4]])
+        with torch.no_grad():
+            expected_logits = model(tokens).logits
         model.runtime.scratchpad.execute(ALUInstruction("SET", 245, RegisterRef(0)))
         model.record_wake_transition(torch.ones(4), 1, 1.5, 0.2, 0.8)
         fisher = model._get_fisher_consolidator()
@@ -385,8 +410,11 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         fisher.shadow_residual[0].fill_(-0.25)
         payload = model.checkpoint_payload()
 
-        restored = self.make_model()
+        restored = self.make_model().eval()
         restored.load_checkpoint_payload(payload)
+        with torch.no_grad():
+            actual_logits = restored(tokens).logits
+        self.assertTrue(torch.allclose(expected_logits, actual_logits, atol=1e-6, rtol=1e-6))
         self.assertEqual(restored.runtime.scratchpad.read(RegisterRef(0)), 245)
         self.assertEqual(restored.runtime.scratchpad.version, model.runtime.scratchpad.version)
         self.assertEqual(len(restored.sleep_replay), 1)
