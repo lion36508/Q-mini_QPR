@@ -6,11 +6,15 @@ from __future__ import annotations
 import sys
 import unittest
 
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
-from qmini.core.interface import BrainConfig, SensoryPacket
-from qmini.core.qz1_brain import QZ1CognitiveBrain
-from qmini.memory.plasticity_hook import PlasticityHook
+if torch is not None:
+    from qmini.core.interface import BrainConfig, SensoryPacket
+    from qmini.core.qz1_brain import QZ1CognitiveBrain
+    from qmini.memory.plasticity_hook import PlasticityHook
 
 
 def make_config(
@@ -58,6 +62,7 @@ def make_packet(
     )
 
 
+@unittest.skipIf(torch is None, "PyTorch optional extra is not installed")
 class TestQZ1BrainStandalone(unittest.TestCase):
     def setUp(self) -> None:
         torch.manual_seed(23)
