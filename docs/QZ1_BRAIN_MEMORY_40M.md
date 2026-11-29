@@ -219,7 +219,7 @@ Continue one conversation by passing the returned memory state and only the new 
         max_new_tokens=64,
     )
 
-For a completely new conversation, omit memory_state or call model.reset_memory_state(batch_size=1). Never share a user's fast memory state with another user/session. To persist a chat session outside the process, save reply.memory_state.state_dict() in trusted application storage and restore it with QZ1BrainMemoryState.from_state_dict(...). Move it to the active model device with memory_state.to(device) before reusing it. The state is versioned; incompatible formats or tensor dimensions are rejected by the model. The controller/ALU dispatch is intentionally not enabled in this chat wrapper; it must remain disabled until independently verified Stage-2 targets train those heads.
+For a completely new conversation, omit memory_state or call model.reset_memory_state(batch_size=1). Never share a user's fast memory state with another user/session. To persist a chat session outside the process, save reply.memory_state.state_dict() in trusted application storage and restore it with QZ1BrainMemoryState.from_state_dict(...). Move it to the active model device with memory_state.to(device) before reusing it. The state is versioned and bound to the exact checkpoint SHA-256 plus tokenizer fingerprint; it cannot be reused after switching to a different trained checkpoint or tokenizer. Incompatible formats, model identity, tensor dimensions or non-finite values are rejected. Keep the state private and scoped to one conversation. The controller/ALU dispatch is intentionally not enabled in this chat wrapper; it must remain disabled until independently verified Stage-2 targets train those heads.
 
 ## Held-out validation and best checkpoint
 
@@ -235,7 +235,7 @@ At each completed epoch, evaluate_conversations computes assistant-only next-tok
 - checkpoints/best_validation_checkpoint.pt and checkpoints/best_validation.json — the lowest validation-loss checkpoint observed so far;
 - training_status.json — mutable progress, data cursor, dataset hashes, global step and latest/best checkpoint SHA-256.
 
-The root manifest.json and SHA256SUMS remain immutable build-time provenance. Training progress is written to training_status.json so a checkpoint update does not invalidate the original build checksums. Dataset and checkpoint hashes are recorded in the mutable status file.
+The root manifest.json and SHA256SUMS remain immutable build-time provenance. The trainer and chat loader verify every static payload hash before use and fail closed if source, tokenizer, model config or initial weights have changed. Training progress is written to training_status.json so a checkpoint update does not invalidate the original build checksums. Dataset and checkpoint hashes are recorded in the mutable status file.
 
 The epoch cursor advances only after held-out validation succeeds. If a runtime stops during validation, resume replays the uncommitted tail of that epoch and redoes its validation; it does not silently mark the epoch complete. Resume reads the latest checkpoint's epoch/batch cursor and uses the same epoch-derived shuffle seed to reconstruct the batch order. A short run with --max-steps 1 is a training smoke test; unless the dataset contains only one batch, it does not complete a training epoch and therefore does not produce a validation report.
 
@@ -258,7 +258,7 @@ After at least one training checkpoint exists, launch the chat interface:
       --device cpu \
       --session-state /content/drive/MyDrive/QZ1-chat-session.pt
 
-The CLI selects the best-validation checkpoint when present, otherwise the latest checkpoint. It refuses to run on the random step-zero initialization unless --allow-untrained is explicitly supplied for an interface smoke test. /reset clears the recurrent memory; /exit closes the session. The optional session-state file stores only this conversation's portable recurrent memory, not model weights or chat transcripts. Keep it private and never reuse it for another user.
+The CLI selects the best-validation checkpoint when present, otherwise the latest checkpoint. It refuses to run on the random step-zero initialization unless --allow-untrained is explicitly supplied for an interface smoke test. It also refuses a trained checkpoint that has not passed held-out validation unless --allow-unvalidated is explicitly supplied for debugging. /reset clears the recurrent memory; /exit closes the session. The optional session-state file stores only this conversation's portable recurrent memory, not model weights or chat transcripts. Its fingerprint binds it to the exact checkpoint and tokenizer; switching checkpoints requires a fresh session. Keep it private and never reuse it for another user.
 
 Chat inference is constrained to UTF-8 byte tokens plus the assistant message-end marker. Internal protocol IDs (tool, think, ALU, pad, role markers) cannot be emitted as user-visible text. The chat wrapper intentionally does not execute cognitive controller commands or Environment actions.
 
