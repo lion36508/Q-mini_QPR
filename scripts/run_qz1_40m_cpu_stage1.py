@@ -394,6 +394,10 @@ def main() -> int:
         training_root / "training_status.json",
         label="Stage-1 training status",
     )
+    post_integrity = verify_package_integrity(model_root)
+    model_unchanged = post_integrity.get("status") == "verified"
+    if not model_unchanged:
+        raise RuntimeError("immutable model package failed its post-training integrity check")
     print(json.dumps({
         "status": status.get("status"),
         "global_step": status.get("global_step"),
@@ -403,7 +407,8 @@ def main() -> int:
         "device": status.get("device", "cpu"),
         "precision": status.get("precision", "float32"),
         "resume_safe": True,
-        "model_package_unchanged": True,
+        "model_package_unchanged": model_unchanged,
+        "model_manifest_sha256": post_integrity.get("manifest_sha256"),
     }, indent=2, allow_nan=False), flush=True)
     return 0
 
