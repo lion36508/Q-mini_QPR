@@ -66,7 +66,7 @@ class QZ1CognitiveTraceTrainer:
         *,
         learning_rate: float = 1.0e-4,
         max_grad_norm: float = 1.0,
-        language_loss_weight: float = 0.1,
+        language_loss_weight: float = 0.0,
         train_backbone: bool = False,
         tokenizer_fingerprint: str = "0" * 64,
         dataset_fingerprint: str = "0" * 64,
@@ -85,6 +85,10 @@ class QZ1CognitiveTraceTrainer:
             raise ValueError("learning rate and max_grad_norm must be positive; language loss weight non-negative")
         if not isinstance(train_backbone, bool):
             raise TypeError("train_backbone must be boolean")
+        if not train_backbone and language_loss_weight != 0.0:
+            raise ValueError(
+                "language_loss_weight must be zero while the language backbone is frozen"
+            )
         for value, name in (
             (tokenizer_fingerprint, "tokenizer_fingerprint"),
             (dataset_fingerprint, "dataset_fingerprint"),
