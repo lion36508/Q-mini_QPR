@@ -98,12 +98,19 @@ def _sample_next_token(logits: Tensor, config: GenerationConfig) -> Tensor:
     scores = scores / float(config.temperature)
     vocab_size = scores.shape[-1]
     if config.top_k > 0 and config.top_k < vocab_size:
-        top_values = torch.topk(scores, k=config.top_k, dim=-1).values
-        threshold = top_values[:, -1].unsqueeze(-1)
-        scores = scores.masked_fill(scores < threshold, float("-inf"))
+        # Stable ordering makes ties deterministic and enforces exactly k
+        # retained token IDs rather than retaining every token at the kth score.
+        sorted_indices = torch.argsort(scores, descending=True, dim=-1, stable=True)
+        remove_sorted = torch.ones_like(scores, dtype=torch.bool)
+        remove_sorted[:, :config.top_k] = False
+        remove_original = torch.zeros_like(remove_sorted).scatter(
+            dim=-1, index=sorted_indices, src=remove_sorted
+        )
+        scores = scores.masked_fill(remove_original, float("-inf"))
 
     if config.top_p < 1.0:
-        sorted_scores, sorted_indices = torch.sort(scores, descending=True, dim=-1)
+        sorted_indices = torch.argsort(scores, descending=True, dim=-1, stable=True)
+        sorted_scores = scores.gather(dim=-1, index=sorted_indices)
         sorted_probabilities = torch.softmax(sorted_scores, dim=-1)
         cumulative = torch.cumsum(sorted_probabilities, dim=-1)
         remove = cumulative > float(config.top_p)
@@ -163,7 +170,10 @@ class QMiniLDLV4Generator:
         *,
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
+        attention_mask: Optional[Tensor] = None,
     ) -> GenerationResult:
+        if not isinstance(config, GenerationConfig):
+            raise TypeError("config must be a GenerationConfig")
         if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
             raise ValueError("input_ids must have shape [batch, time]")
         if input_ids.shape[0] <= 0 or input_ids.shape[1] <= 0:
@@ -175,6 +185,23 @@ class QMiniLDLV4Generator:
 
         device = next(self.model.parameters()).device
         input_ids = input_ids.to(device=device, dtype=torch.long)
+        if attention_mask is None:
+            attention_mask = torch.ones_like(input_ids, dtype=torch.bool, device=device)
+        else:
+            if not isinstance(attention_mask, Tensor) or tuple(attention_mask.shape) != tuple(input_ids.shape):
+                raise ValueError("attention_mask must have the same [batch, time] shape as input_ids")
+            if attention_mask.dtype != torch.bool:
+                raise TypeError("attention_mask must be boolean")
+            attention_mask = attention_mask.to(device=device)
+        lengths = attention_mask.sum(dim=1)
+        if not bool((lengths > 0).all()):
+            raise ValueError("every prompt must contain at least one valid token")
+        expected_mask = (
+            torch.arange(input_ids.shape[1], device=device).unsqueeze(0)
+            < lengths.unsqueeze(1)
+        )
+        if not torch.equal(attention_mask, expected_mask):
+            raise ValueError("attention_mask must describe contiguous right-padding only")
         vocab_size = self.model.config.vocab_size
         for token, name in (
             (config.eos_token_id, "eos_token_id"),
@@ -191,6 +218,7 @@ class QMiniLDLV4Generator:
                 initial_states=initial_states,
                 initial_power_law_states=initial_power_law_states,
                 return_states=True,
+                attention_mask=attention_mask,
             )
             if output.states is None:
                 raise RuntimeError("model did not return recurrent states")
@@ -201,7 +229,16 @@ class QMiniLDLV4Generator:
             events: list[GenerationEvent] = []
 
             for step in range(config.max_new_tokens):
-                step_logits = output.logits[:, -1, :]
+                last_prompt_positions = lengths - 1 if step == 0 else None
+                if last_prompt_positions is None:
+                    step_logits = output.logits[:, -1, :]
+                    control_time_index = -1
+                else:
+                    gather_index = last_prompt_positions.view(-1, 1, 1).expand(
+                        -1, 1, output.logits.shape[-1]
+                    )
+                    step_logits = output.logits.gather(1, gather_index).squeeze(1)
+                    control_time_index = int(last_prompt_positions[0].item())
                 if self.runtime is not None:
                     decision: Optional[CognitiveDecision] = None
                     alu_result: Optional[ExecutionResult] = None
@@ -210,7 +247,7 @@ class QMiniLDLV4Generator:
                         runtime_step = self.runtime.decode_and_dispatch(
                             output.control,
                             batch_index=0,
-                            time_index=-1,
+                            time_index=control_time_index,
                             min_action_confidence=config.min_action_confidence,
                             min_instruction_confidence=config.min_instruction_confidence,
                         )
