@@ -171,9 +171,13 @@ class QMiniLDLTrainer:
         self.scheduler = torch.optim.lr_scheduler.LambdaLR(
             self.optimizer, lr_lambda=self._lr_multiplier
         )
-        self.scaler = torch.cuda.amp.GradScaler(
-            enabled=(config.precision == "fp16" and self.device.type == "cuda")
-        )
+        scaler_enabled = config.precision == "fp16" and self.device.type == "cuda"
+        try:
+            # Canonical API on current PyTorch releases.
+            self.scaler = torch.amp.GradScaler("cuda", enabled=scaler_enabled)
+        except (AttributeError, TypeError):
+            # Keep the declared torch>=2.2 compatibility floor.
+            self.scaler = torch.cuda.amp.GradScaler(enabled=scaler_enabled)
 
         self.global_step = 0
         self.micro_step = 0
@@ -366,7 +370,7 @@ class QMiniLDLTrainer:
         if self._pending_micro_batches:
             raise RuntimeError("checkpoints are only allowed at optimizer-step boundaries")
         # The data cursor must be JSON-safe so it can be inspected and reproduced.
-        json.dumps(data_cursor, sort_keys=True)
+        json.dumps(data_cursor, sort_keys=True, allow_nan=False)
         cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
         return {
             "metadata": {

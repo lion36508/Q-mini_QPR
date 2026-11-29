@@ -120,6 +120,13 @@ class QMiniLDLTrainerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong_tokenizer.load_checkpoint(path)
 
+    def test_checkpoint_cursor_must_be_strict_json(self):
+        trainer = self.make_trainer(self.make_model())
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                trainer.save_checkpoint(Path(directory) / "bad.pt", data_cursor={"bad": float("nan")})
+            self.assertFalse((Path(directory) / "bad.pt").exists())
+
     def test_checkpoint_only_at_optimizer_boundaries(self):
         trainer = self.make_trainer(self.make_model(), accumulation=2)
         trainer._pending_micro_batches = 1
