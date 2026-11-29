@@ -357,8 +357,8 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
 
     def test_swr_replay_retains_bootstrap_value(self):
         model = self.make_model()
-        model.record_wake_transition(torch.ones(4), 0, 1.0, 0.2, 0.7)
-        model.record_wake_transition(torch.zeros(4), 1, 0.5, 0.3, 0.4)
+        model.record_wake_transition(torch.ones(model.model_dim), 0, 1.0, 0.2, 0.7)
+        model.record_wake_transition(torch.zeros(model.model_dim), 1, 0.5, 0.3, 0.4)
         sampled = model.sample_sleep_replay(4, generator=torch.Generator().manual_seed(406))
         self.assertEqual(tuple(sampled.next_values.shape), (4,))
         self.assertEqual(tuple(sampled.returns.shape), (4,))
@@ -467,7 +467,7 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         )
         first_halt = model.runtime.observe_thinking_step(0.01, 0.005)
         self.assertFalse(first_halt.halt)
-        model.record_wake_transition(torch.ones(4), 1, 1.5, 0.2, 0.8)
+        model.record_wake_transition(torch.ones(model.model_dim), 1, 1.5, 0.2, 0.8)
         fisher = model._get_fisher_consolidator()
         fisher.fisher[0].fill_(0.125)
         fisher.shadow_residual[0].fill_(-0.25)
