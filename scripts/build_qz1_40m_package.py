@@ -295,62 +295,42 @@ def build_package(
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Create the QZ1 40M Brain+Memory model package on CPU."
+        description='Create the QZ1 40M Brain+Memory model package on CPU.'
     )
     parser.add_argument(
-        "--output",
+        '--output',
         type=Path,
         default=None,
-        help="package directory (default: local artifacts folder, or Drive when mounted)",
+        help='package directory (default: repository artifacts folder)',
     )
     parser.add_argument(
-        "--mount-google-drive",
-        action="store_true",
-        help="mount Google Drive in a Google Colab runtime before writing",
+        '--overwrite',
+        action='store_true',
+        help='replace an existing package directory and ZIP archive',
     )
-    parser.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="replace an existing package directory and ZIP archive",
-    )
-    parser.add_argument("--seed", type=int, default=3407)
+    parser.add_argument('--seed', type=int, default=3407)
     return parser.parse_args()
 
 
 def main() -> int:
     args = _parse_args()
-    if args.mount_google_drive:
-        try:
-            from google.colab import drive
-        except ImportError as exc:
-            raise SystemExit(
-                "--mount-google-drive is available only inside Google Colab"
-            ) from exc
-        drive.mount("/content/drive")
-
-    if args.output is not None:
-        output = args.output
-    elif args.mount_google_drive:
-        output = Path("/content/drive/MyDrive/QZ1-40M-Model")
-    else:
-        output = REPO_ROOT / "artifacts" / "QZ1-40M-Model"
-
+    output = args.output or (REPO_ROOT / 'artifacts' / 'QZ1-40M-Model')
     folder, archive, count = build_package(
         output, seed=args.seed, overwrite=args.overwrite
     )
     print(json.dumps({
-        "status": "success",
-        "package_status": "initialized_not_trained",
-        "parameter_count": count,
-        "package_directory": str(folder),
-        "zip_archive": str(archive),
-        "checkpoint": str(folder / "initial_checkpoint.pt"),
-        "tokenizer": str(folder / "tokenizer.json"),
-        "source_snapshot": str(folder / "source_snapshot"),
-        "training_data_count": 0,
+        'status': 'success',
+        'package_status': 'initialized_not_trained',
+        'parameter_count': count,
+        'package_directory': str(folder),
+        'zip_archive': str(archive),
+        'checkpoint': str(folder / 'initial_checkpoint.pt'),
+        'tokenizer': str(folder / 'tokenizer.json'),
+        'source_snapshot': str(folder / 'source_snapshot'),
+        'training_data_count': 0,
     }, indent=2))
     return 0
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     raise SystemExit(main())
