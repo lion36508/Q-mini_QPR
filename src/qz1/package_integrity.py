@@ -62,8 +62,11 @@ def verify_package_integrity(
         raise FileNotFoundError(root)
     manifest_path = root / "manifest.json"
     checksum_path = root / "SHA256SUMS"
+    dataset_manifest_path = root / "data" / "dataset_manifest.json"
     if not manifest_path.is_file() or not checksum_path.is_file():
         raise FileNotFoundError("package requires manifest.json and SHA256SUMS")
+    if not dataset_manifest_path.is_file():
+        raise FileNotFoundError("package requires data/dataset_manifest.json")
 
     if expected_manifest is None:
         import json
