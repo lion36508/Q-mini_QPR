@@ -26,6 +26,8 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
         model = build_qz1_40m_model(seed=99)
         self.assertTrue(all(parameter.device.type == "cpu" for parameter in model.parameters()))
         count = model.parameter_count()
+        self.assertTrue(all(parameter.device.type == "cpu" for parameter in model.parameters()))
+        self.assertTrue(all(parameter.dtype == torch.float32 for parameter in model.parameters()))
         self.assertGreaterEqual(count, MINIMUM_PARAMETERS)
         self.assertLessEqual(count, MAXIMUM_PARAMETERS)
         self.assertEqual(count, EXPECTED_PARAMETER_COUNT)
