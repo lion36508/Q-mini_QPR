@@ -13,6 +13,7 @@ class QZ1TrainingWorkspaceTests(unittest.TestCase):
         model = root / "QZ1-40M-Model"
         model.mkdir()
         manifest = {
+            "format": "qz1-model-package-manifest-v1",
             "package_name": "QZ1-Brain-Memory-40M",
             "package_status": "initialized_not_trained",
             "source_revision": "test-revision",
