@@ -15,6 +15,7 @@ if torch is not None:
     from qmini.core.interface import BrainConfig, SensoryPacket
     from qmini.core.qz1_brain import QZ1CognitiveBrain
     from qmini.memory.plasticity_hook import PlasticityHook
+    from qmini.training import BrainPredictiveTrainer
 
 
 def make_config(
@@ -379,6 +380,42 @@ class TestQZ1BrainStandalone(unittest.TestCase):
         ]
         self.assertTrue(gradients, "expected at least one trainable gradient")
         self.assertTrue(all(torch.isfinite(grad).all() for grad in gradients))
+
+
+    def test_predictive_trainer_updates_brain_from_unlabeled_sensory_sequence(self) -> None:
+        brain = QZ1CognitiveBrain(make_config())
+        trainer = BrainPredictiveTrainer(
+            brain, learning_rate=1.0e-3, weight_decay=0.0
+        )
+        packet = SensoryPacket(
+            obs=torch.randn(2, 5, 5),
+            prev_action=torch.randn(2, 5, 3),
+            vitals=torch.randn(2, 5, 4),
+        )
+        before = brain.next_obs_head.weight.detach().clone()
+        report = trainer.train_step(packet)
+        self.assertEqual(report.step, 1)
+        self.assertEqual(report.valid_transitions, 8)
+        self.assertTrue(torch.isfinite(torch.tensor(report.loss)))
+        self.assertTrue(torch.isfinite(torch.tensor(report.gradient_norm)))
+        self.assertFalse(torch.equal(before, brain.next_obs_head.weight))
+
+    def test_predictive_trainer_rejects_batches_without_valid_transitions(self) -> None:
+        brain = QZ1CognitiveBrain(make_config())
+        trainer = BrainPredictiveTrainer(brain)
+        packet = SensoryPacket(
+            obs=torch.randn(2, 3, 5),
+            prev_action=torch.zeros(2, 3, 3),
+            vitals=torch.randn(2, 3, 4),
+        )
+        before = brain.next_obs_head.weight.detach().clone()
+        with self.assertRaisesRegex(ValueError, "no valid next-state transitions"):
+            trainer.train_step(
+                packet,
+                valid_mask=torch.zeros(2, 3, dtype=torch.bool),
+            )
+        self.assertEqual(trainer.step_count, 0)
+        self.assertTrue(torch.equal(before, brain.next_obs_head.weight))
 
     def test_two_speed_plasticity_api(self) -> None:
         brain = QZ1CognitiveBrain(make_config()).eval()
