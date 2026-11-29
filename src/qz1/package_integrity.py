@@ -62,11 +62,25 @@ def verify_package_integrity(
         raise FileNotFoundError(root)
     manifest_path = root / "manifest.json"
     checksum_path = root / "SHA256SUMS"
-    dataset_manifest_path = root / "data" / "dataset_manifest.json"
     if not manifest_path.is_file() or not checksum_path.is_file():
         raise FileNotFoundError("package requires manifest.json and SHA256SUMS")
-    if not dataset_manifest_path.is_file():
-        raise FileNotFoundError("package requires data/dataset_manifest.json")
+    forbidden_paths = (
+        root / "data",
+        root / "checkpoints",
+        root / "reports",
+        root / "training_config.json",
+        root / "training_status.json",
+    )
+    present_forbidden = [
+        path.relative_to(root).as_posix()
+        for path in forbidden_paths
+        if path.exists() or path.is_symlink()
+    ]
+    if present_forbidden:
+        raise ValueError(
+            "training assets must remain outside the immutable model package: "
+            + ", ".join(present_forbidden)
+        )
 
     if expected_manifest is None:
         import json
@@ -79,14 +93,22 @@ def verify_package_integrity(
         or manifest.get("format") != PACKAGE_FORMAT
         or manifest.get("package_name") != PACKAGE_NAME
         or manifest.get("package_status") != "initialized_not_trained"
+        or manifest.get("build_device", "cpu") != "cpu"
+        or manifest.get("initial_weight_dtype", "float32") != "float32"
     ):
-        raise ValueError("unsupported or mutable QZ1 build manifest")
+        raise ValueError("unsupported, mutable, or non-CPU-FP32 QZ1 build manifest")
     components = manifest.get("components")
     if not isinstance(components, dict):
         raise ValueError("build manifest components are missing or invalid")
     environment = components.get("environment")
+    training_system = manifest.get("training_system")
     if not isinstance(environment, dict) or environment.get("included") is not False:
         raise ValueError("QZ1 model package must not contain an Environment")
+    if (
+        not isinstance(training_system, dict)
+        or training_system.get("included") is not False
+    ):
+        raise ValueError("QZ1 model package must not contain the training system")
 
     file_hashes = manifest.get("file_sha256")
     if (
@@ -126,6 +148,18 @@ def verify_package_integrity(
 
     expected_checksums = dict(verified)
     expected_checksums["manifest.json"] = manifest_digest
+    actual_files = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file()
+    } - {"SHA256SUMS"}
+    if actual_files != set(expected_checksums):
+        unexpected = sorted(actual_files - set(expected_checksums))
+        missing_files = sorted(set(expected_checksums) - actual_files)
+        raise ValueError(
+            "model package contains missing or untracked files "
+            f"(missing={missing_files[:5]}, unexpected={unexpected[:5]})"
+        )
     if checksums != expected_checksums:
         missing = sorted(set(expected_checksums) - set(checksums))
         unexpected = sorted(set(checksums) - set(expected_checksums))
