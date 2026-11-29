@@ -273,9 +273,30 @@ def import_oasst1(
     training_root = training_dir.expanduser().resolve()
     if not training_root.is_dir():
         raise FileNotFoundError(training_root)
+    if not isinstance(approve, bool) or not isinstance(overwrite, bool):
+        raise TypeError("approve and overwrite must be booleans")
+    if not isinstance(revision, str) or not revision.strip():
+        raise ValueError("revision must be a non-empty branch or commit")
     data_dir = training_root / "data"
     if data_dir.is_symlink() or not data_dir.is_dir():
         raise ValueError("training workspace data/ directory must exist and cannot be a symlink")
+    manifest_path = data_dir / "dataset_manifest.json"
+    report_path = training_root / "oasst1_import_report.json"
+    train_path = data_dir / "oasst1-en-train.jsonl"
+    validation_path = data_dir / "oasst1-en-validation.jsonl"
+    if any(path.is_symlink() for path in (manifest_path, report_path, train_path, validation_path)):
+        raise ValueError("OASST1 importer manifest, report and data files cannot be symlinks")
+    if not overwrite and (train_path.exists() or validation_path.exists()):
+        raise FileExistsError(
+            "OASST1 output JSONL already exists; pass --overwrite to replace both files"
+        )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("format") != "qz1-dataset-manifest-v1"
+        or not isinstance(manifest.get("datasets"), list)
+    ):
+        raise ValueError("unsupported training workspace dataset manifest")
     # Optional heavy dependencies are imported only for an explicit data import.
     try:
         from datasets import load_dataset
@@ -338,18 +359,8 @@ def import_oasst1(
     if train_hashes & validation_hashes:
         raise ValueError("converted OASST1 train/validation conversations overlap")
 
-    train_path = data_dir / "oasst1-en-train.jsonl"
-    validation_path = data_dir / "oasst1-en-validation.jsonl"
     _write_jsonl_atomic(train_path, train_records, overwrite=overwrite)
     _write_jsonl_atomic(validation_path, validation_records, overwrite=overwrite)
-    manifest_path = data_dir / "dataset_manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if (
-        not isinstance(manifest, dict)
-        or manifest.get("format") != "qz1-dataset-manifest-v1"
-        or not isinstance(manifest.get("datasets"), list)
-    ):
-        raise ValueError("unsupported training workspace dataset manifest")
     replace_files = {"oasst1-en-train.jsonl", "oasst1-en-validation.jsonl"}
     remaining = [
         entry for entry in manifest["datasets"]
@@ -398,7 +409,7 @@ def import_oasst1(
         "validation_jsonl_sha256": _sha256(validation_path),
         "manifest_status": manifest["status"],
     }
-    _write_json_atomic(training_root / "oasst1_import_report.json", report)
+    _write_json_atomic(report_path, report)
     return report
 
 
