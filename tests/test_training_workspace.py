@@ -38,6 +38,19 @@ class QZ1TrainingWorkspaceTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 initialize_workspace(target)
 
+    def test_workspace_rejects_symlink_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "real"
+            real.mkdir()
+            link = root / "link"
+            try:
+                link.symlink_to(real, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("directory symlinks are unavailable on this platform")
+            with self.assertRaisesRegex(ValueError, "cannot be a symlink"):
+                initialize_workspace(link)
+
     def test_workspace_overwrite_is_explicit_and_replaces_atomically(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "training"
