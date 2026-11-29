@@ -108,7 +108,7 @@ class QZ1TrainingPipelineTests(unittest.TestCase):
     def test_dataset_path_cannot_escape_package_data(self):
         with tempfile.TemporaryDirectory() as directory:
             package = self.make_package(directory)
-            with self.assertRaisesRegex(ValueError, "inside the separate training workspace data directory"):
+            with self.assertRaisesRegex(ValueError, "canonical relative path"):
                 resolve_approved_dataset(package, "../secret.jsonl")
 
     def test_split_audit_counts_unique_records_and_rejects_leakage(self):
