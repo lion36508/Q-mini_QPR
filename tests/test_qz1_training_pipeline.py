@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: Apache-2.0
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
+
+if torch is not None:
+    from scripts.train_qz1_40m_conversations import (
+        iter_batches,
+        resolve_approved_dataset,
+    )
+    from qz1.conversation_tokenizer import ByteConversationTokenizer
+
+
+@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
+class QZ1TrainingPipelineTests(unittest.TestCase):
+    def make_package(self, root):
+        package = Path(root) / "package"
+        data = package / "data"
+        data.mkdir(parents=True)
+        train_content = (
+            json.dumps({"messages": [
+                {"role": "user", "content": f"Question {index}"},
+                {"role": "assistant", "content": f"Answer {index}"},
+            ]}) + "\n"
+            for index in range(6)
+        )
+        validation_content = (
+            json.dumps({"messages": [
+                {"role": "user", "content": f"Validation question {index}"},
+                {"role": "assistant", "content": f"Validation answer {index}"},
+            ]}) + "\n"
+            for index in range(3)
+        )
+        train_text = "".join(train_content)
+        validation_text = "".join(validation_content)
+        (data / "train.jsonl").write_text(train_text, encoding="utf-8")
+        (data / "validation.jsonl").write_text(validation_text, encoding="utf-8")
+        manifest = {
+            "format": "qz1-dataset-manifest-v1",
+            "status": "approved",
+            "datasets": [
+                {
+                    "file": "train.jsonl",
+                    "source": "test fixture",
+                    "license": "CC0-1.0",
+                    "version": "fixture-v1",
+                    "split": "train",
+                    "sha256": hashlib.sha256(train_text.encode()).hexdigest(),
+                },
+                {
+                    "file": "validation.jsonl",
+                    "source": "test fixture",
+                    "license": "CC0-1.0",
+                    "version": "fixture-v1",
+                    "split": "validation",
+                    "sha256": hashlib.sha256(validation_text.encode()).hexdigest(),
+                },
+            ],
+        }
+        (data / "dataset_manifest.json").write_text(
+            json.dumps(manifest), encoding="utf-8"
+        )
+        return package
+
+    def test_train_and_validation_require_distinct_manifest_splits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.make_package(directory)
+            train_path, train_hash = resolve_approved_dataset(
+                package, "train.jsonl", expected_split="train"
+            )
+            validation_path, validation_hash = resolve_approved_dataset(
+                package, "validation.jsonl", expected_split="validation"
+            )
+        self.assertNotEqual(train_path, validation_path)
+        self.assertNotEqual(train_hash, validation_hash)
+
+    def test_unapproved_wrong_split_and_bad_hash_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.make_package(directory)
+            with self.assertRaisesRegex(ValueError, "split='validation'"):
+                resolve_approved_dataset(
+                    package, "train.jsonl", expected_split="validation"
+                )
+
+            manifest_path = package / "data" / "dataset_manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["status"] = "pending"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "must be 'approved'"):
+                resolve_approved_dataset(package, "train.jsonl")
+
+            manifest["status"] = "approved"
+            manifest["datasets"][0]["sha256"] = "0" * 64
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                resolve_approved_dataset(package, "train.jsonl")
+
+    def test_dataset_path_cannot_escape_package_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.make_package(directory)
+            with self.assertRaisesRegex(ValueError, "inside the package data"):
+                resolve_approved_dataset(package, "../secret.jsonl")
+
+    def test_bounded_shuffle_is_deterministic_and_does_not_drop_examples(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = self.make_package(directory)
+            path = package / "data" / "train.jsonl"
+            tokenizer = ByteConversationTokenizer()
+            first = list(iter_batches(
+                path, tokenizer, 2, shuffle_seed=123, shuffle_buffer_size=3
+            ))
+            repeated = list(iter_batches(
+                path, tokenizer, 2, shuffle_seed=123, shuffle_buffer_size=3
+            ))
+            changed = list(iter_batches(
+                path, tokenizer, 2, shuffle_seed=456, shuffle_buffer_size=3
+            ))
+        first_ids = [tuple(row.tolist()) for batch in first for row in batch["input_ids"]]
+        repeated_ids = [tuple(row.tolist()) for batch in repeated for row in batch["input_ids"]]
+        changed_ids = [tuple(row.tolist()) for batch in changed for row in batch["input_ids"]]
+        self.assertEqual(first_ids, repeated_ids)
+        self.assertEqual(len(first_ids), 6)
+        self.assertCountEqual(first_ids, changed_ids)
+        self.assertNotEqual(first_ids, changed_ids)
+
+
+if __name__ == "__main__":
+    unittest.main()
