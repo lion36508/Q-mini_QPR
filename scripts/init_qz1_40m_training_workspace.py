@@ -11,10 +11,13 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from qz1.package_integrity import sha256_file
+
 
 def initialize_workspace(
     output: Path,
     *,
+    model_package: Path,
     overwrite: bool = False,
 ) -> Path:
     if not isinstance(overwrite, bool):
@@ -27,6 +30,27 @@ def initialize_workspace(
         raise FileExistsError(
             f"{target} already exists; pass --overwrite to replace it"
         )
+    model_root = model_package.expanduser().resolve()
+    if not model_root.is_dir():
+        raise FileNotFoundError(model_root)
+    if (
+        target == model_root
+        or target in model_root.parents
+        or model_root in target.parents
+    ):
+        raise ValueError("model package and training workspace must be separate, non-nested directories")
+    model_manifest_path = model_root / "manifest.json"
+    model_manifest = json.loads(
+        model_manifest_path.read_text(encoding="utf-8")
+    )
+    if (
+        not isinstance(model_manifest, dict)
+        or model_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
+        or model_manifest.get("package_status") != "initialized_not_trained"
+        or model_manifest.get("training_system", {}).get("included") is not False
+        or model_manifest.get("components", {}).get("environment", {}).get("included") is not False
+    ):
+        raise ValueError("model package is not a clean, immutable QZ1 40M CPU model")
     target.parent.mkdir(parents=True, exist_ok=True)
     staging_root = Path(tempfile.mkdtemp(
         prefix=f".{target.name}.workspace-",
@@ -44,6 +68,21 @@ def initialize_workspace(
         }
         (data_dir / "dataset_manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        workspace_manifest = {
+            "format": "qz1-training-workspace-v1",
+            "model_package_name": model_manifest["package_name"],
+            "model_package_manifest_sha256": sha256_file(model_manifest_path),
+            "model_package_revision": model_manifest.get("source_revision"),
+            "tokenizer_fingerprint": model_manifest.get("tokenizer_fingerprint"),
+            "parameter_count": model_manifest.get("parameter_count"),
+            "framework": "PyTorch",
+            "device": "cpu",
+            "precision": "float32",
+        }
+        (staged / "workspace.json").write_text(
+            json.dumps(workspace_manifest, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
         config = {
@@ -102,6 +141,7 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Initialize a CPU-first QZ1 Stage-1 training workspace."
     )
+    parser.add_argument("--model-package", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
@@ -109,7 +149,11 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = _parse_args()
-    path = initialize_workspace(args.output, overwrite=args.overwrite)
+    path = initialize_workspace(
+        args.output,
+        model_package=args.model_package,
+        overwrite=args.overwrite,
+    )
     print(json.dumps({
         "status": "success",
         "training_workspace": str(path),
