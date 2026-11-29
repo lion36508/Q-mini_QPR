@@ -62,8 +62,13 @@ def verify_package_integrity(
         raise FileNotFoundError(root)
     manifest_path = root / "manifest.json"
     checksum_path = root / "SHA256SUMS"
-    if not manifest_path.is_file() or not checksum_path.is_file():
-        raise FileNotFoundError("package requires manifest.json and SHA256SUMS")
+    if (
+        manifest_path.is_symlink()
+        or checksum_path.is_symlink()
+        or not manifest_path.is_file()
+        or not checksum_path.is_file()
+    ):
+        raise FileNotFoundError("package requires regular manifest.json and SHA256SUMS files")
     forbidden_paths = (
         root / "data",
         root / "checkpoints",
