@@ -146,8 +146,18 @@ class QMiniLDLTrainer:
         self.config = config
         self.device = torch.device(device) if device is not None else next(model.parameters()).device
         self.model.to(self.device)
+        if self.device.type == "tpu":
+            try:
+                import torch_tpu  # noqa: F401 - registers the native PyTorch TPU backend
+            except ImportError as exc:
+                raise RuntimeError(
+                    "device='tpu' requires the current torch_tpu package"
+                ) from exc
         if config.precision != "fp32" and self.device.type != "cuda":
-            raise ValueError("fp16/bf16 autocast is currently supported only on CUDA")
+            raise ValueError(
+                "fp16/bf16 autocast is currently supported only on CUDA; "
+                "use FP32 parameters with the native TorchTPU backend"
+            )
 
         self.tokenizer_fingerprint = tokenizer_fingerprint
         self.dataset_fingerprint = dataset_fingerprint
@@ -204,9 +214,9 @@ class QMiniLDLTrainer:
         return torch.autocast(device_type="cuda", dtype=dtype)
 
     def _optimizer_step(self, gradient_rescale: float = 1.0) -> float:
-        is_xla = self.device.type == "xla"
-        if not is_xla:
-            self.scaler.unscale_(self.optimizer)
+        # TorchTPU is a native PyTorch backend: the ordinary optimizer.step()
+        # semantics are used on device='tpu'. GradScaler remains disabled there.
+        self.scaler.unscale_(self.optimizer)
         if gradient_rescale != 1.0:
             for parameter in self.model.parameters():
                 if parameter.grad is not None:
@@ -221,26 +231,13 @@ class QMiniLDLTrainer:
             self._pending_micro_batches = 0
             raise FloatingPointError("non-finite gradient norm; optimizer step aborted")
 
-        if is_xla:
-            # XLA is lazy: optimizer_step performs the update and device
-            # barrier. The trainer intentionally admits FP32 only on XLA
-            # until its autocast path has been exercised on real TPU hardware.
-            try:
-                import torch_xla.core.xla_model as xm
-            except ImportError as exc:
-                raise RuntimeError(
-                    "device='xla' requires the torch_xla runtime"
-                ) from exc
-            xm.optimizer_step(self.optimizer, barrier=True)
-            optimizer_updated = True
-        else:
-            previous_scale = self.scaler.get_scale()
-            self.scaler.step(self.optimizer)
-            self.scaler.update()
-            current_scale = self.scaler.get_scale()
-            optimizer_updated = (
-                not self.scaler.is_enabled() or current_scale >= previous_scale
-            )
+        previous_scale = self.scaler.get_scale()
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
+        current_scale = self.scaler.get_scale()
+        optimizer_updated = (
+            not self.scaler.is_enabled() or current_scale >= previous_scale
+        )
         if optimizer_updated:
             self.scheduler.step()
             self.global_step += 1
