@@ -16,6 +16,7 @@ if torch is not None:
     from scripts.build_qz1_40m_package import build_package
     from qz1.brain_memory_40m import MAXIMUM_PARAMETERS, MINIMUM_PARAMETERS
     from qz1.package_integrity import verify_package_integrity
+    from qz1.generation_40m import load_qz1_model_from_package
 
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
@@ -44,6 +45,7 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 "source_snapshot/src/qz1/brain_memory_40m.py",
                 "source_snapshot/scripts/train_qz1_40m_conversations.py",
                 "source_snapshot/scripts/chat_qz1_40m.py",
+                "source_snapshot/src/qz1/package_integrity.py",
             )
             for relative in required:
                 with self.subTest(path=relative):
@@ -79,6 +81,22 @@ class QZ1PackageBuilderTests(unittest.TestCase):
             self.assertEqual(integrity["status"], "verified")
             self.assertEqual(integrity["parameter_count"], parameter_count)
             self.assertGreater(integrity["verified_payload_files"], 5)
+
+            loaded_model, loaded_tokenizer, loaded_metadata = load_qz1_model_from_package(
+                folder
+            )
+            self.assertFalse(loaded_metadata["trained"])
+            self.assertFalse(loaded_metadata["validated"])
+            self.assertEqual(
+                loaded_model.session_fingerprint,
+                loaded_metadata["session_fingerprint"],
+            )
+            state = loaded_model.initial_memory_state(batch_size=1)
+            self.assertEqual(
+                state.model_fingerprint,
+                loaded_metadata["session_fingerprint"],
+            )
+            self.assertEqual(loaded_tokenizer.fingerprint, manifest["tokenizer_fingerprint"])
 
             checksum_lines = (folder / "SHA256SUMS").read_text(
                 encoding="utf-8"
