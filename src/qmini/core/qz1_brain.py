@@ -28,7 +28,7 @@ from .interface import BrainConfig, BrainOutput, SensoryPacket
 from .state_bus import SafeRMSNorm, StateBusEncoder, sanitize_signal
 
 
-_MEMORY_FORMAT = "qmini-brain-memory-v1"
+_MEMORY_FORMAT = "qmini-brain-memory-v2"
 
 
 def _mask_rows(value: Optional[Tensor], reset: Tensor) -> Optional[Tensor]:
@@ -203,6 +203,10 @@ class QZ1CognitiveBrain(nn.Module):
                 batch_size, self.config.d_obs,
                 device=target_device, dtype=target_dtype,
             ),
+            "last_pred_next_vit": torch.zeros(
+                batch_size, self.config.d_vit,
+                device=target_device, dtype=target_dtype,
+            ),
             "has_last_prediction": torch.zeros(
                 batch_size, device=target_device, dtype=torch.bool
             ),
@@ -277,7 +281,7 @@ class QZ1CognitiveBrain(nn.Module):
             return self.initial_memory_state(batch)
         required = {
             "format", "layer_states", "power_law_states", "neuromod_states",
-            "previous_uncertainty", "last_pred_next_obs",
+            "previous_uncertainty", "last_pred_next_obs", "last_pred_next_vit",
             "has_last_prediction", "phase_state",
         }
         if not isinstance(state, dict) or set(state) != required:
@@ -298,6 +302,7 @@ class QZ1CognitiveBrain(nn.Module):
             raise TypeError("has_last_prediction must be boolean")
         for name, width in (
             ("last_pred_next_obs", self.config.d_obs),
+            ("last_pred_next_vit", self.config.d_vit),
             ("phase_state", 4),
         ):
             value = state[name]
@@ -338,6 +343,9 @@ class QZ1CognitiveBrain(nn.Module):
         )
         result["last_pred_next_obs"] = _mask_rows(
             state["last_pred_next_obs"], reset
+        )
+        result["last_pred_next_vit"] = _mask_rows(
+            state["last_pred_next_vit"], reset
         )
         result["has_last_prediction"] = (
             state["has_last_prediction"] & (~reset)
@@ -472,6 +480,7 @@ class QZ1CognitiveBrain(nn.Module):
         neuromod_states = list(state["neuromod_states"])
         previous_uncertainty_state = state["previous_uncertainty"]
         last_prediction = state["last_pred_next_obs"]
+        last_prediction_vitals = state["last_pred_next_vit"]
         has_prediction = state["has_last_prediction"]
         phase_state = state["phase_state"]
 
@@ -490,6 +499,7 @@ class QZ1CognitiveBrain(nn.Module):
                 "neuromod_states": tuple(neuromod_states),
                 "previous_uncertainty": previous_uncertainty_state,
                 "last_pred_next_obs": last_prediction,
+                "last_pred_next_vit": last_prediction_vitals,
                 "has_last_prediction": has_prediction,
                 "phase_state": phase_state,
             }
@@ -499,6 +509,7 @@ class QZ1CognitiveBrain(nn.Module):
             neuromod_states = list(current_state["neuromod_states"])
             previous_uncertainty_state = current_state["previous_uncertainty"]
             last_prediction = current_state["last_pred_next_obs"]
+            last_prediction_vitals = current_state["last_pred_next_vit"]
             has_prediction = current_state["has_last_prediction"]
             phase_state = current_state["phase_state"]
 
@@ -512,7 +523,13 @@ class QZ1CognitiveBrain(nn.Module):
             stress = F.softplus(
                 self.vitals_stress_head(stress_features)
             ).squeeze(-1)
-            observed_surprise = (last_prediction - obs_t).abs().mean(dim=-1)
+            obs_prediction_error = (last_prediction - obs_t).abs().mean(dim=-1)
+            vitals_prediction_error = (
+                last_prediction_vitals - vitals_t
+            ).abs().mean(dim=-1)
+            observed_surprise = 0.5 * (
+                obs_prediction_error + vitals_prediction_error
+            )
             observed_surprise = torch.where(
                 has_prediction, observed_surprise,
                 torch.zeros_like(observed_surprise),
@@ -666,6 +683,7 @@ class QZ1CognitiveBrain(nn.Module):
 
             previous_uncertainty_state = uncertainty
             last_prediction = pred_next_obs.detach()
+            last_prediction_vitals = pred_next_vitals.detach()
             has_prediction = torch.ones_like(
                 has_prediction, dtype=torch.bool
             )
@@ -677,6 +695,7 @@ class QZ1CognitiveBrain(nn.Module):
             "neuromod_states": tuple(neuromod_states),
             "previous_uncertainty": previous_uncertainty_state,
             "last_pred_next_obs": last_prediction,
+            "last_pred_next_vit": last_prediction_vitals,
             "has_last_prediction": has_prediction,
             "phase_state": phase_state,
         }
