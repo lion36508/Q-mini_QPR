@@ -26,6 +26,7 @@ class QZ1BrainMemoryState:
     format: str
     batch_size: Optional[int]
     layer_states: tuple[Optional[Tensor], ...]
+    model_fingerprint: Optional[str] = None
 
     def detach(self) -> "QZ1BrainMemoryState":
         return QZ1BrainMemoryState(
@@ -35,6 +36,7 @@ class QZ1BrainMemoryState:
                 state.detach() if state is not None else None
                 for state in self.layer_states
             ),
+            model_fingerprint=self.model_fingerprint,
         )
 
     def state_dict(self) -> dict[str, object]:
@@ -46,19 +48,27 @@ class QZ1BrainMemoryState:
                 state.detach().cpu().clone() if state is not None else None
                 for state in self.layer_states
             ),
+            "model_fingerprint": self.model_fingerprint,
         }
 
     @classmethod
     def from_state_dict(cls, payload: dict[str, object]) -> "QZ1BrainMemoryState":
         """Restore a versioned state snapshot; the model validates dimensions."""
-        required = {"format", "batch_size", "layer_states"}
+        required = {"format", "batch_size", "layer_states", "model_fingerprint"}
         if not isinstance(payload, dict) or set(payload) != required:
             raise ValueError("Brain+Memory state snapshot has an invalid schema")
         format_id = payload["format"]
         batch_size = payload["batch_size"]
         layers = payload["layer_states"]
+        model_fingerprint = payload["model_fingerprint"]
         if not isinstance(format_id, str) or not format_id:
             raise ValueError("Brain+Memory state snapshot format is invalid")
+        if model_fingerprint is not None and (
+            not isinstance(model_fingerprint, str)
+            or len(model_fingerprint) != 64
+            or any(character not in "0123456789abcdef" for character in model_fingerprint)
+        ):
+            raise ValueError("Brain+Memory state snapshot model fingerprint is invalid")
         if batch_size is not None and (
             isinstance(batch_size, bool)
             or not isinstance(batch_size, int)
@@ -81,6 +91,7 @@ class QZ1BrainMemoryState:
             format=format_id,
             batch_size=batch_size,
             layer_states=tuple(layers),
+            model_fingerprint=model_fingerprint,
         )
 
     def to(self, device) -> "QZ1BrainMemoryState":
@@ -91,6 +102,7 @@ class QZ1BrainMemoryState:
                 state.to(device=device) if state is not None else None
                 for state in self.layer_states
             ),
+            model_fingerprint=self.model_fingerprint,
         )
 
 
@@ -143,7 +155,7 @@ class QZ1BrainMemory40M(QMiniLDLV4):
     imported or instantiated here.
     """
 
-    MEMORY_STATE_FORMAT = "qz1-brain-memory-state-v1"
+    MEMORY_STATE_FORMAT = "qz1-brain-memory-state-v2"
 
     def __init__(
         self,
@@ -153,6 +165,9 @@ class QZ1BrainMemory40M(QMiniLDLV4):
     ) -> None:
         selected = qz1_40m_config() if config is None else config
         super().__init__(selected)
+        # Set only by a verified package/checkpoint loader. Arbitrary direct
+        # model instances use None and cannot silently accept packaged state.
+        self.session_fingerprint: Optional[str] = None
         if enforce_40m_budget:
             count = self.parameter_count()
             if config is None and count != EXPECTED_PARAMETER_COUNT:
@@ -180,6 +195,7 @@ class QZ1BrainMemory40M(QMiniLDLV4):
             format=self.MEMORY_STATE_FORMAT,
             batch_size=batch_size,
             layer_states=(None,) * self.config.num_layers,
+            model_fingerprint=self.session_fingerprint,
         )
 
     def reset_memory_state(
@@ -212,6 +228,10 @@ class QZ1BrainMemory40M(QMiniLDLV4):
             raise TypeError("memory_state must be a QZ1BrainMemoryState")
         if state.format != self.MEMORY_STATE_FORMAT:
             raise ValueError("unsupported Brain+Memory state format")
+        if state.model_fingerprint != self.session_fingerprint:
+            raise ValueError(
+                "Brain+Memory session state belongs to a different model checkpoint"
+            )
         if state.batch_size is not None and state.batch_size != batch_size:
             raise ValueError("Brain+Memory state batch size mismatch")
         if len(state.layer_states) != self.config.num_layers:
@@ -249,6 +269,7 @@ class QZ1BrainMemory40M(QMiniLDLV4):
             format=self.MEMORY_STATE_FORMAT,
             batch_size=batch_size,
             layer_states=tuple(output.states),
+            model_fingerprint=self.session_fingerprint,
         )
         return QZ1BrainMemoryRun(output=output, memory_state=next_state)
 
