@@ -303,6 +303,10 @@ def main() -> int:
     validation_log = reports / "validation.jsonl"
     if status_path.is_symlink() or validation_log.is_symlink():
         raise ValueError("Stage-2 status and validation files cannot be symlinks")
+    if any(path.is_symlink() for path in (
+        latest_checkpoint, latest_weights, best_weights,
+    )):
+        raise ValueError("Stage-2 checkpoint and weight files cannot be symlinks")
 
     trainer = QZ1CognitiveTraceTrainer(
         model,
@@ -365,6 +369,12 @@ def main() -> int:
             and math.isfinite(float(saved_best_accuracy))
             else -1.0
         )
+        if cursor["epoch"] > args.epochs:
+            raise ValueError("Stage-2 checkpoint epoch cursor exceeds the configured epoch count")
+        if cursor["epoch"] == args.epochs and cursor["trace_index"] != 0:
+            raise ValueError("Stage-2 completed epoch cursor has a non-zero trace index")
+        if cursor["epoch"] < args.epochs and cursor["trace_index"] > len(train_traces):
+            raise ValueError("Stage-2 checkpoint trace cursor exceeds the training split")
     elif args.overwrite_checkpoint:
         for path in (
             latest_checkpoint, latest_weights, best_weights,
