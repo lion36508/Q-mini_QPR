@@ -71,7 +71,7 @@ class BrainConfig:
     enable_multi_pole: bool = False
     enable_neuromod: bool = True
     enable_topological: bool = False
-    enable_contact_loop: bool = True
+    enable_contact_loop: bool = False
     enable_language_bridge: bool = False
     debug_checks: bool = False
 

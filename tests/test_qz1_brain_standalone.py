@@ -290,6 +290,31 @@ class TestQZ1BrainStandalone(unittest.TestCase):
         for parameter, saved in zip(parameters, snapshot):
             self.assertTrue(torch.equal(parameter, saved))
 
+    def test_optional_cognitive_modules_wire(self) -> None:
+        config = make_config(
+            enable_multi_pole=True,
+            enable_neuromod=True,
+            enable_topological=True,
+            enable_contact_loop=True,
+        )
+        brain = QZ1CognitiveBrain(config).eval()
+        packet = make_packet(
+            torch.randn(1, 2, config.d_obs),
+            torch.randn(1, 2, config.d_act),
+            torch.randn(1, 2, config.d_vit),
+        )
+        with torch.no_grad():
+            output = brain(packet)
+        self.assertEqual(tuple(output.pred_next_obs.shape), (1, 2, config.d_obs))
+        self.assertEqual(tuple(output.pred_next_vit.shape), (1, 2, config.d_vit))
+        self.assertTrue(torch.isfinite(output.pred_next_obs).all())
+        self.assertTrue(torch.isfinite(output.uncertainty).all())
+        self.assertTrue(all(
+            state is not None for state in output.memory_state["power_law_states"]
+        ))
+        self.assertIn("sheaf_energy", output.aux_losses)
+        self.assertIn("bridge_energy", output.aux_losses)
+
 
 if __name__ == "__main__":
     unittest.main()

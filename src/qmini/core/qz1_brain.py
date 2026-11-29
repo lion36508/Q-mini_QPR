@@ -22,7 +22,6 @@ from qz1.kuramoto_binding import KuramotoPhaseBinding
 from qz1.means_ends_planner import BidirectionalMeansEndsPlanner
 from qz1.model_block import QMiniLDLBlock
 from qz1.neuromodulation import NeuromodulatorState, TriNeuromodulatoryGainSystem
-from qz1.qz1_unified_manifold import ContactGaugeRefiner
 from qz1.sheaf_consistency import CellularSheafConsistency
 
 from .interface import BrainConfig, BrainOutput, SensoryPacket
@@ -138,17 +137,29 @@ class QZ1CognitiveBrain(nn.Module):
             )
 
         self.contact_refiner = None
-        self.contact_goal = nn.Linear(config.d_model, config.d_model, bias=False)
-        self.contact_action_projection = nn.Linear(1, config.d_model, bias=False)
-        self.contact_residual_scale = nn.Parameter(torch.tensor(0.1))
-        self.contact_action_residual_scale = nn.Parameter(torch.tensor(0.05))
+        self.contact_goal = None
+        self.contact_action_projection = None
+        self.contact_residual_scale = None
+        self.contact_action_residual_scale = None
         if config.enable_contact_loop:
+            # Keep the language-model-bearing unified module off the default
+            # import path; the Contact Gauge primitive is opt-in only.
+            from qz1.qz1_unified_manifold import ContactGaugeRefiner
+
             self.contact_refiner = ContactGaugeRefiner(
                 config.d_model,
                 steps=config.contact_steps,
                 step_size=config.contact_step_size,
                 gamma_init=config.contact_gamma_init,
             )
+            self.contact_goal = nn.Linear(
+                config.d_model, config.d_model, bias=False
+            )
+            self.contact_action_projection = nn.Linear(
+                1, config.d_model, bias=False
+            )
+            self.contact_residual_scale = nn.Parameter(torch.tensor(0.1))
+            self.contact_action_residual_scale = nn.Parameter(torch.tensor(0.05))
         self.dendritic_residual_scale = nn.Parameter(torch.tensor(0.1))
 
     @property
