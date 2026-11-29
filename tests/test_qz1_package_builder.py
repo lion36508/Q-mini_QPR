@@ -117,15 +117,20 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 map_location="cpu",
                 weights_only=True,
             )
-            self.assertIs(checkpoint["trained"], False)
-            self.assertEqual(checkpoint["global_step"], 0)
+            self.assertEqual(
+                checkpoint["format"], "qz1-brain-memory-initial-weights-v1"
+            )
             self.assertEqual(checkpoint["parameter_count"], parameter_count)
             self.assertTrue(all(
                 tensor.device.type == "cpu" and tensor.dtype == torch.float32
                 for tensor in checkpoint["model_state"].values()
                 if tensor.is_floating_point()
             ))
-            self.assertIsNone(checkpoint["optimizer_state"])
+            for training_key in (
+                "trained", "global_step", "dataset_fingerprint",
+                "optimizer_state", "scheduler_state", "data_cursor",
+            ):
+                self.assertNotIn(training_key, checkpoint)
             self.assertEqual(
                 checkpoint["tokenizer_fingerprint"],
                 manifest["tokenizer_fingerprint"],
