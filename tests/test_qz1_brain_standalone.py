@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import unittest
 
@@ -68,6 +69,30 @@ def make_packet(
 class TestQZ1BrainStandalone(unittest.TestCase):
     def setUp(self) -> None:
         torch.manual_seed(23)
+
+
+    def test_contact_loop_does_not_import_language_model_composite(self) -> None:
+        script = r"""
+import sys
+from qmini.core.interface import BrainConfig
+from qmini.core.qz1_brain import QZ1CognitiveBrain
+
+config = BrainConfig(
+    d_obs=5, d_act=3, d_vit=4, d_alu=7,
+    d_model=16, num_layers=1, num_heads=2,
+    key_dim=4, value_dim=4, enable_contact_loop=True,
+)
+brain = QZ1CognitiveBrain(config)
+assert "qz1.qz1_unified_manifold" not in sys.modules
+assert "qz1.language_model" not in sys.modules
+assert "qmini.bridge.language_bridge" not in sys.modules
+"""
+        subprocess.run(
+            [sys.executable, "-c", script],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
     def test_zero_environment_coupling(self) -> None:
         self.assertNotIn("qmini.sandbox", sys.modules)
