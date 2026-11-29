@@ -7,13 +7,24 @@ from qz1.math_parser import (
     execute_arithmetic_prompt,
     parse_arithmetic_prompt,
 )
-from qz1.runtime import QMiniLDLV4Runtime
 from qz1.scratchpad import (
     ALUInstruction,
     DivisionByZeroError,
     RegisterRef,
     ResourceLimitError,
 )
+
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
+
+if torch is not None:
+    from qz1.runtime import QMiniLDLV4Runtime
+else:
+    QMiniLDLV4Runtime = None
 
 
 class ArithmeticPromptParserTests(unittest.TestCase):
@@ -64,6 +75,7 @@ class ArithmeticPromptParserTests(unittest.TestCase):
         with self.assertRaises(ResourceLimitError):
             execute_arithmetic_prompt("1 plus 2 times 3", max_program_steps=2)
 
+    @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
     def test_runtime_frontend_does_not_mutate_persistent_scratchpad(self):
         runtime = QMiniLDLV4Runtime(register_count=8)
         runtime.scratchpad.execute(ALUInstruction("SET", 999, RegisterRef(0)))
