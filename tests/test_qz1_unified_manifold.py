@@ -1,3 +1,4 @@
+from fractions import Fraction
 # SPDX-License-Identifier: Apache-2.0
 import unittest
 
@@ -404,7 +405,11 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         tokens = torch.tensor([[1, 2, 3, 4]])
         with torch.no_grad():
             expected_logits = model(tokens).logits
-        model.runtime.scratchpad.execute(ALUInstruction("SET", 245, RegisterRef(0)))
+        model.runtime.scratchpad.execute_program([
+            ALUInstruction("SET", 1, RegisterRef(0)),
+            ALUInstruction("SET", 3, RegisterRef(1)),
+            ALUInstruction("DIV", RegisterRef(0), RegisterRef(1), RegisterRef(2)),
+        ])
         model.runtime.enqueue_internal_task(
             AgendaItem("first", "Review phase binding", 0.8)
         )
@@ -424,7 +429,8 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         with torch.no_grad():
             actual_logits = restored(tokens).logits
         self.assertTrue(torch.allclose(expected_logits, actual_logits, atol=1e-6, rtol=1e-6))
-        self.assertEqual(restored.runtime.scratchpad.read(RegisterRef(0)), 245)
+        self.assertEqual(restored.runtime.scratchpad.read(RegisterRef(0)), 1)
+        self.assertEqual(restored.runtime.scratchpad.read(RegisterRef(2)), Fraction(1, 3))
         self.assertEqual(restored.runtime.scratchpad.version, model.runtime.scratchpad.version)
         self.assertEqual(len(restored.sleep_replay), 1)
         restored_first = restored.runtime.next_internal_task()
