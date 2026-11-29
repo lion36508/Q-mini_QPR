@@ -111,6 +111,28 @@ class QZ1TrainingPipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "canonical relative path"):
                 resolve_approved_dataset(package, "../secret.jsonl")
 
+    def test_dataset_paths_reject_absolute_and_noncanonical_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = self.make_package(directory)
+            for name in ("../secret.jsonl", "/etc/passwd", "nested\\\\..\\\\secret.jsonl"):
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(ValueError, "canonical relative path"):
+                        resolve_approved_dataset(workspace, name)
+
+    def test_batch_iterator_rejects_invalid_sizes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = self.make_package(directory)
+            path = workspace / "data" / "train.jsonl"
+            tokenizer = ByteConversationTokenizer()
+            for size in (0, -1, True):
+                with self.subTest(batch_size=size):
+                    with self.assertRaisesRegex(ValueError, "batch_size"):
+                        list(iter_batches(path, tokenizer, size))
+            with self.assertRaisesRegex(ValueError, "shuffle_buffer_size"):
+                list(iter_batches(
+                    path, tokenizer, 2, shuffle_seed=1, shuffle_buffer_size=0
+                ))
+
     def test_split_audit_counts_unique_records_and_rejects_leakage(self):
         with tempfile.TemporaryDirectory() as directory:
             package = self.make_package(directory)
