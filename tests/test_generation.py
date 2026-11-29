@@ -47,6 +47,9 @@ class GenerationTests(unittest.TestCase):
     def test_eos_stops_generation_and_finished_state_is_retained(self):
         model = self.make_model()
         generator = QMiniLDLV4Generator(model)
+        model.core.lm_head = torch.nn.Linear(
+            model.config.model_dim, model.config.vocab_size, bias=True
+        )
         with torch.no_grad():
             model.core.lm_head.weight.zero_()
             model.core.lm_head.bias.fill_(-10)
