@@ -453,6 +453,8 @@ def main() -> int:
         raise ValueError("package parameter count is outside the approved 40M budget")
     model_config = QMiniLDLV4Config(**config_payload["model_config"])
     model = QZ1BrainMemory40M(model_config)
+    if any(parameter.device.type != "cpu" for parameter in model.parameters()):
+        raise RuntimeError("Stage-1 model construction must remain CPU-only")
     load_initial_checkpoint(
         model,
         model_package / "initial_checkpoint.pt",
@@ -859,6 +861,9 @@ def main() -> int:
         "checkpoint_sha256": digest,
         "data_cursor": final_cursor,
         "dataset_sha256": dataset_fingerprint,
+        "model_package_unchanged": (
+            verify_package_integrity(model_package)["status"] == "verified"
+        ),
     }, indent=2))
     return 0
 
