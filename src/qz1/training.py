@@ -239,7 +239,16 @@ class QMiniLDLTrainer:
         max_steps: Optional[int] = None,
         on_step: Optional[Callable[[TrainingMetrics], None]] = None,
     ) -> TrainingSummary:
-        """Train over an iterable; max_steps=None means no hidden step ceiling."""
+        """Train with exact per-objective denominators inside each accumulation window.
+
+        A window is prefetched up to gradient_accumulation_steps batches. Each
+        objective is normalized by its own total supervised support across that
+        window before gradients are accumulated. This keeps LM, action, opcode,
+        register, calibration, and CGCM energy objectives independent when their
+        masks have different densities.
+        """
+        from itertools import islice
+
         if max_steps is not None and (
             isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps <= 0
         ):
@@ -253,32 +262,68 @@ class QMiniLDLTrainer:
         processed_before = self.batches_seen
         tokens_before = self.tokens_seen
         accumulation = self.config.gradient_accumulation_steps
-        pending = 0
-        group_total = 0.0
-        group_lm = 0.0
-        group_lm_count = 0
-        group_cognitive = 0.0
-        group_cognitive_count = 0
-        last_metrics: Optional[TrainingMetrics] = None
         target_step = None if max_steps is None else initial_step + max_steps
+        iterator = iter(batches)
+        last_metrics: Optional[TrainingMetrics] = None
 
-        self.model.train()
-        self.optimizer.zero_grad(set_to_none=True)
+        # These coefficients match compute_cognitive_loss's public defaults.
+        cognitive_coefficients = {
+            "action": 1.0,
+            "opcode": 1.0,
+            "src1": 1.0,
+            "src2": 1.0,
+            "dst": 1.0,
+            "uncertainty": 0.1,
+            "residual": 0.1,
+        }
+        energy_weight = float(getattr(getattr(self.model, "config", None),
+                                      "cognitive_energy_weight", 0.0))
 
-        for batch in batches:
-            if target_step is not None and self.global_step >= target_step:
-                break
+        def inspect_batch(batch: Mapping[str, Any]) -> dict[str, int]:
             if not isinstance(batch, Mapping):
                 raise TypeError("each batch must be a mapping")
-            if "input_ids" not in batch or not isinstance(batch["input_ids"], Tensor):
-                raise TypeError("each batch must contain a tensor input_ids")
-            input_ids = batch["input_ids"].to(self.device)
-            labels = batch.get("labels", batch["input_ids"])
-            if labels is not None:
-                if not isinstance(labels, Tensor):
-                    raise TypeError("labels must be a tensor or None")
-                labels = labels.to(self.device)
+            input_ids = batch.get("input_ids")
+            if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
+                raise TypeError("each batch must contain a rank-2 tensor input_ids")
+            if input_ids.shape[0] <= 0 or input_ids.shape[1] <= 0:
+                raise ValueError("input_ids must have non-empty batch and time dimensions")
 
+            raw_mask = batch.get("attention_mask")
+            if raw_mask is None:
+                mask = torch.ones(input_ids.shape, dtype=torch.bool, device="cpu")
+            else:
+                if not isinstance(raw_mask, Tensor) or tuple(raw_mask.shape) != tuple(input_ids.shape):
+                    raise ValueError("attention_mask must have the same [batch, time] shape as input_ids")
+                if raw_mask.dtype != torch.bool:
+                    raise TypeError("attention_mask must be boolean")
+                mask = raw_mask.detach().to(device="cpu")
+            if not bool(mask.any(dim=1).all()):
+                raise ValueError("every training example must contain at least one valid token")
+
+            labels = batch.get("labels", input_ids)
+            if labels is not None:
+                if not isinstance(labels, Tensor) or tuple(labels.shape) != tuple(input_ids.shape):
+                    raise ValueError("labels must be a tensor with the same [batch, time] shape as input_ids")
+                labels_cpu = labels.detach().to(device="cpu")
+                lm_count = 0
+                if labels.shape[1] > 1:
+                    transitions = mask[:, :-1] & mask[:, 1:]
+                    lm_count = int(((labels_cpu[:, 1:] != -100) & transitions).sum().item())
+            else:
+                lm_count = 0
+
+            counts = {
+                "inputs": int(mask.sum().item()),
+                "lm": lm_count,
+                "action": 0,
+                "opcode": 0,
+                "src1": 0,
+                "src2": 0,
+                "dst": 0,
+                "uncertainty": 0,
+                "residual": 0,
+                "energy": int(mask.sum().item()),
+            }
             cognitive_targets = batch.get("cognitive_targets")
             if self.config.require_cognitive_targets and cognitive_targets is None:
                 raise ValueError(
@@ -287,73 +332,159 @@ class QMiniLDLTrainer:
             if cognitive_targets is not None:
                 if not isinstance(cognitive_targets, CognitiveTargets):
                     raise TypeError("cognitive_targets must be a CognitiveTargets instance")
-                cognitive_targets = CognitiveTargets(
-                    actions=cognitive_targets.actions.to(self.device),
-                    opcodes=cognitive_targets.opcodes.to(self.device) if cognitive_targets.opcodes is not None else None,
-                    src1=cognitive_targets.src1.to(self.device) if cognitive_targets.src1 is not None else None,
-                    src2=cognitive_targets.src2.to(self.device) if cognitive_targets.src2 is not None else None,
-                    dst=cognitive_targets.dst.to(self.device) if cognitive_targets.dst is not None else None,
-                    uncertainty=cognitive_targets.uncertainty.to(self.device) if cognitive_targets.uncertainty is not None else None,
-                    residual=cognitive_targets.residual.to(self.device) if cognitive_targets.residual is not None else None,
-                    uncertainty_mask=cognitive_targets.uncertainty_mask.to(self.device) if cognitive_targets.uncertainty_mask is not None else None,
-                    residual_mask=cognitive_targets.residual_mask.to(self.device) if cognitive_targets.residual_mask is not None else None,
+                for name in ("actions", "opcodes", "src1", "src2", "dst"):
+                    target = getattr(cognitive_targets, name)
+                    if target is None:
+                        continue
+                    if not isinstance(target, Tensor) or tuple(target.shape) != tuple(input_ids.shape):
+                        raise ValueError(f"cognitive target {name} must match input_ids shape")
+                    counts[name] = int(
+                        ((target.detach().to(device="cpu") != -100) & mask).sum().item()
+                    )
+                for name, mask_name in (
+                    ("uncertainty", "uncertainty_mask"),
+                    ("residual", "residual_mask"),
+                ):
+                    target = getattr(cognitive_targets, name)
+                    if target is None:
+                        continue
+                    target_mask = getattr(cognitive_targets, mask_name)
+                    if target_mask is None:
+                        valid = mask
+                    else:
+                        if (
+                            not isinstance(target_mask, Tensor)
+                            or tuple(target_mask.shape) != tuple(input_ids.shape)
+                            or target_mask.dtype != torch.bool
+                        ):
+                            raise ValueError(f"{mask_name} must be a boolean tensor matching input_ids")
+                        valid = target_mask.detach().to(device="cpu") & mask
+                    counts[name] = int(valid.sum().item())
+            return counts
+
+        self.model.train()
+        self.optimizer.zero_grad(set_to_none=True)
+
+        while target_step is None or self.global_step < target_step:
+            # Pull no more than one accumulation window: this preserves exact
+            # data cursors for streaming iterators when max_steps is specified.
+            raw_group = list(islice(iterator, accumulation))
+            if not raw_group:
+                break
+            group_counts = [inspect_batch(batch) for batch in raw_group]
+            denominators = {
+                name: sum(counts[name] for counts in group_counts)
+                for name in (
+                    "lm", "action", "opcode", "src1", "src2", "dst",
+                    "uncertainty", "residual", "energy",
                 )
+            }
 
-            with self._autocast_context():
-                output = self.model(
-                    input_ids,
-                    labels=labels,
-                    cognitive_targets=cognitive_targets,
-                )
-                loss = output.joint_loss
-            if loss is None:
-                raise ValueError("batch produced no training loss; provide labels and/or cognitive targets")
-            if not bool(torch.isfinite(loss.detach()).all()):
-                raise FloatingPointError("non-finite training loss; update aborted")
+            group_total = 0.0
+            group_language = 0.0
+            group_cognitive = 0.0
+            group_batches = 0
+            group_tokens = 0
+            self.optimizer.zero_grad(set_to_none=True)
 
-            self.scaler.scale(loss / accumulation).backward()
-            pending += 1
-            self._pending_micro_batches = pending
-            self.micro_step += 1
-            self.batches_seen += 1
-            self.tokens_seen += int(input_ids.numel())
-            group_total += float(loss.detach().float().item())
-            if output.loss is not None:
-                group_lm += float(output.loss.detach().float().item())
-                group_lm_count += 1
-            if output.cognitive_loss is not None:
-                group_cognitive += float(output.cognitive_loss.total.detach().float().item())
-                group_cognitive_count += 1
+            for batch, counts in zip(raw_group, group_counts):
+                input_ids = batch["input_ids"].to(self.device)
+                attention_mask = batch.get("attention_mask")
+                if attention_mask is None:
+                    attention_mask = torch.ones_like(input_ids, dtype=torch.bool)
+                else:
+                    attention_mask = attention_mask.to(self.device)
+                labels = batch.get("labels", batch["input_ids"])
+                if labels is not None:
+                    labels = labels.to(self.device)
 
-            if pending == accumulation:
-                gradient_norm = self._optimizer_step()
-                last_metrics = TrainingMetrics(
-                    global_step=self.global_step,
-                    loss=group_total / pending,
-                    language_loss=group_lm / group_lm_count if group_lm_count else None,
-                    cognitive_loss=group_cognitive / group_cognitive_count if group_cognitive_count else None,
-                    gradient_norm=gradient_norm,
-                    learning_rate=float(self.optimizer.param_groups[0]["lr"]),
-                )
-                if on_step is not None and self.global_step > initial_step:
-                    on_step(last_metrics)
-                pending = 0
-                group_total = group_lm = group_cognitive = 0.0
-                group_lm_count = group_cognitive_count = 0
-                # Stop before requesting another item from a streaming iterator.
-                # This preserves an exact caller-owned data cursor on max_steps.
-                if target_step is not None and self.global_step >= target_step:
-                    break
+                cognitive_targets = batch.get("cognitive_targets")
+                if cognitive_targets is not None:
+                    cognitive_targets = CognitiveTargets(
+                        actions=cognitive_targets.actions.to(self.device),
+                        opcodes=cognitive_targets.opcodes.to(self.device) if cognitive_targets.opcodes is not None else None,
+                        src1=cognitive_targets.src1.to(self.device) if cognitive_targets.src1 is not None else None,
+                        src2=cognitive_targets.src2.to(self.device) if cognitive_targets.src2 is not None else None,
+                        dst=cognitive_targets.dst.to(self.device) if cognitive_targets.dst is not None else None,
+                        uncertainty=cognitive_targets.uncertainty.to(self.device) if cognitive_targets.uncertainty is not None else None,
+                        residual=cognitive_targets.residual.to(self.device) if cognitive_targets.residual is not None else None,
+                        uncertainty_mask=cognitive_targets.uncertainty_mask.to(self.device) if cognitive_targets.uncertainty_mask is not None else None,
+                        residual_mask=cognitive_targets.residual_mask.to(self.device) if cognitive_targets.residual_mask is not None else None,
+                    )
 
-        if pending:
-            gradient_norm = self._optimizer_step(
-                gradient_rescale=accumulation / pending
-            )
+                with self._autocast_context():
+                    output = self.model(
+                        input_ids,
+                        labels=labels,
+                        cognitive_targets=cognitive_targets,
+                        attention_mask=attention_mask,
+                    )
+
+                objective_loss: Optional[Tensor] = None
+                batch_language = 0.0
+                batch_cognitive = 0.0
+
+                if output.loss is not None and denominators["lm"] > 0 and counts["lm"] > 0:
+                    language_term = output.loss * (
+                        float(counts["lm"]) / float(denominators["lm"])
+                    )
+                    objective_loss = language_term if objective_loss is None else objective_loss + language_term
+                    batch_language = float(language_term.detach().float().item())
+
+                cognitive_output = getattr(output, "cognitive_loss", None)
+                if cognitive_output is not None:
+                    for name, coefficient in cognitive_coefficients.items():
+                        count = counts[name]
+                        denominator = denominators[name]
+                        if count == 0 or denominator == 0:
+                            continue
+                        component = getattr(cognitive_output, name)
+                        term = component * (
+                            coefficient * float(count) / float(denominator)
+                        )
+                        objective_loss = term if objective_loss is None else objective_loss + term
+                        batch_cognitive += float(term.detach().float().item())
+
+                cognitive_energy = getattr(output, "cognitive_energy", None)
+                if cognitive_energy is not None and energy_weight > 0.0 and denominators["energy"] > 0:
+                    energy_values = cognitive_energy.total
+                    if tuple(energy_values.shape) != tuple(attention_mask.shape):
+                        raise ValueError("cognitive energy must have shape [batch, time]")
+                    energy_term = (
+                        energy_values * attention_mask.to(dtype=energy_values.dtype)
+                    ).sum() * (energy_weight / float(denominators["energy"]))
+                    objective_loss = energy_term if objective_loss is None else objective_loss + energy_term
+                    batch_cognitive += float(energy_term.detach().float().item())
+
+                if objective_loss is None:
+                    raise ValueError(
+                        "batch group produced no supervised objective; provide labels and/or cognitive targets"
+                    )
+                if not bool(torch.isfinite(objective_loss.detach()).all()):
+                    raise FloatingPointError("non-finite training loss; optimizer update aborted")
+
+                self.scaler.scale(objective_loss).backward()
+                self._pending_micro_batches += 1
+                group_total += float(objective_loss.detach().float().item())
+                group_language += batch_language
+                group_cognitive += batch_cognitive
+                group_batches += 1
+                group_tokens += counts["inputs"]
+                self.micro_step += 1
+                self.batches_seen += 1
+                self.tokens_seen += counts["inputs"]
+
+            gradient_norm = self._optimizer_step()
             last_metrics = TrainingMetrics(
                 global_step=self.global_step,
-                loss=group_total / pending,
-                language_loss=group_lm / group_lm_count if group_lm_count else None,
-                cognitive_loss=group_cognitive / group_cognitive_count if group_cognitive_count else None,
+                loss=group_total,
+                language_loss=group_language if denominators["lm"] > 0 else None,
+                cognitive_loss=group_cognitive if any(
+                    denominators[name] > 0 for name in (
+                        "action", "opcode", "src1", "src2", "dst",
+                        "uncertainty", "residual", "energy",
+                    )
+                ) else None,
                 gradient_norm=gradient_norm,
                 learning_rate=float(self.optimizer.param_groups[0]["lr"]),
             )

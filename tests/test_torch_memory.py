@@ -52,6 +52,29 @@ class BlockCayleyDeltaMemoryTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(state).all())
 
 
+    def test_padding_mask_freezes_fast_memory_state(self):
+        torch.manual_seed(25)
+        layer = BlockCayleyDeltaMemory(1, 4, 3).eval()
+        query = torch.randn(2, 5, 1, 4)
+        key = torch.randn_like(query)
+        value = torch.randn(2, 5, 1, 3)
+        mask = torch.tensor([[True, True, True, False, False],
+                             [True, True, True, True, True]])
+        padded_output, padded_state = layer(
+            query, key, value, valid_mask=mask, return_state=True
+        )
+        for row, length in ((0, 3), (1, 5)):
+            alone_output, alone_state = layer(
+                query[row:row + 1, :length],
+                key[row:row + 1, :length],
+                value[row:row + 1, :length],
+                return_state=True,
+            )
+            torch.testing.assert_close(padded_output[row:row + 1, :length], alone_output,
+                                       atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(padded_state[row:row + 1], alone_state,
+                                       atol=1e-6, rtol=1e-6)
+
     def test_exact_write_overwrites_key_projection_to_value(self):
         torch.manual_seed(18)
         layer = BlockCayleyDeltaMemory(2, 6, 4).double()

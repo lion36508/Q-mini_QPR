@@ -43,6 +43,20 @@ class PowerLawMultiPoleMemoryTests(unittest.TestCase):
         )
 
 
+    def test_padding_mask_freezes_all_powerlaw_pole_states(self):
+        torch.manual_seed(205)
+        memory = self.make_memory(num_poles=3).eval()
+        hidden = torch.randn(2, 6, 16)
+        mask = torch.tensor([[True, True, True, False, False, False],
+                             [True, True, True, True, True, True]])
+        output, state = memory(hidden, valid_mask=mask, return_state=True)
+        for row, length in ((0, 3), (1, 6)):
+            alone_output, alone_state = memory(hidden[row:row + 1, :length], return_state=True)
+            torch.testing.assert_close(output[row:row + 1, :length], alone_output,
+                                       atol=2e-6, rtol=2e-6)
+            torch.testing.assert_close(state[row:row + 1], alone_state,
+                                       atol=2e-6, rtol=2e-6)
+
     def test_beta_one_initialization_exactly_overwrites_current_key_per_pole(self):
         torch.manual_seed(204)
         memory = self.make_memory(num_poles=4).eval()

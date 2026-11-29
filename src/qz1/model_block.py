@@ -157,6 +157,7 @@ class QMiniLDLBlock(nn.Module):
         initial_state: Optional[Tensor] = None,
         return_state: bool = False,
         initial_power_law_state: Optional[Tensor] = None,
+        valid_mask: Optional[Tensor] = None,
     ):
         if not isinstance(hidden, Tensor):
             raise TypeError("hidden must be a torch.Tensor")
@@ -170,6 +171,11 @@ class QMiniLDLBlock(nn.Module):
             raise TypeError("hidden must use a floating-point dtype")
 
         batch, time, _ = hidden.shape
+        if valid_mask is not None:
+            if not isinstance(valid_mask, Tensor) or tuple(valid_mask.shape) != (batch, time):
+                raise ValueError(f"valid_mask must have shape {(batch, time)}")
+            if valid_mask.dtype != torch.bool or valid_mask.device != hidden.device:
+                raise TypeError("valid_mask must be boolean and share hidden device")
         normalized = self.memory_norm(hidden)
         query = self.query_projection(normalized).reshape(
             batch, time, self.num_heads, self.key_dim
@@ -187,6 +193,7 @@ class QMiniLDLBlock(nn.Module):
             value,
             initial_state=initial_state,
             return_state=return_state,
+            valid_mask=valid_mask,
         )
         if return_state:
             memory_output, final_state = memory_result
@@ -199,7 +206,8 @@ class QMiniLDLBlock(nn.Module):
 
         if self.power_law_memory is not None:
             power_result = self.power_law_memory(
-                hidden, initial_state=initial_power_law_state, return_state=return_state
+                hidden, initial_state=initial_power_law_state, return_state=return_state,
+                valid_mask=valid_mask,
             )
             if return_state:
                 power_output, final_power_state = power_result

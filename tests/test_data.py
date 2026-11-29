@@ -66,6 +66,9 @@ class TraceDatasetTests(unittest.TestCase):
             batch = dataset.collate_fn([dataset[0], dataset[1]])
 
         self.assertEqual(tuple(batch["input_ids"].shape), (2, 3))
+        self.assertEqual(batch["attention_mask"].tolist(), [
+            [True, True, True], [True, True, False]
+        ])
         self.assertEqual(batch["input_ids"][1, 2].item(), 0)
         self.assertEqual(batch["labels"][1, 2].item(), IGNORE_INDEX)
         targets = batch["cognitive_targets"]

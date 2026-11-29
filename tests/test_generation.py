@@ -10,7 +10,7 @@ except ModuleNotFoundError as exc:
 
 if torch is not None:
     from qz1.cognitive import CognitiveAction
-    from qz1.generation import GenerationConfig, QMiniLDLV4Generator
+    from qz1.generation import GenerationConfig, QMiniLDLV4Generator, _sample_next_token
     from qz1.runtime import QMiniLDLV4Runtime
     from qz1.scratchpad import ALUInstruction, RegisterRef
     from qz1.v4 import QMiniLDLV4, QMiniLDLV4Config
@@ -62,6 +62,41 @@ class GenerationTests(unittest.TestCase):
         )
         self.assertEqual(tuple(result.new_tokens.shape), (1, 1))
         self.assertTrue(bool(result.finished.all()))
+
+    def test_right_padded_prompts_match_independent_generation_and_states(self):
+        model = self.make_model().eval()
+        generator = QMiniLDLV4Generator(model)
+        prompt = torch.tensor([
+            [1, 2, 3, 0, 0],
+            [4, 5, 6, 7, 8],
+        ], dtype=torch.long)
+        mask = torch.tensor([
+            [True, True, True, False, False],
+            [True, True, True, True, True],
+        ])
+        config = GenerationConfig(max_new_tokens=3, do_sample=False)
+        batch_result = generator.generate(prompt, config, attention_mask=mask)
+        single_result = generator.generate(prompt[:1, :3], config)
+        torch.testing.assert_close(
+            batch_result.new_tokens[:1], single_result.new_tokens,
+            atol=0, rtol=0,
+        )
+        for batch_state, single_state in zip(batch_result.states, single_result.states):
+            torch.testing.assert_close(
+                batch_state[:1], single_state, atol=3e-6, rtol=3e-6
+            )
+
+    def test_top_k_ties_retain_exactly_k_tokens_with_stable_index_order(self):
+        logits = torch.zeros((1, 9), dtype=torch.float32)
+        config = GenerationConfig(
+            max_new_tokens=1, do_sample=True, temperature=1.0,
+            top_k=1, top_p=1.0,
+        )
+        torch.manual_seed(902)
+        samples = torch.cat([
+            _sample_next_token(logits, config) for _ in range(64)
+        ], dim=0)
+        self.assertTrue(torch.equal(samples, torch.zeros_like(samples)))
 
     def test_runtime_dispatch_executes_exact_alu_and_injects_result(self):
         model = self.make_model()

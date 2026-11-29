@@ -27,7 +27,8 @@ class QMiniLDLTrainerTests(unittest.TestCase):
         )
         return QMiniLDLV4(config)
 
-    def make_trainer(self, model, *, tokenizer="tok-v1", dataset="data-v1", accumulation=1):
+    def make_trainer(self, model, *, tokenizer="tok-v1", dataset="data-v1", accumulation=1,
+                     require_cognitive_targets=True):
         return QMiniLDLTrainer(
             model,
             TrainerConfig(
@@ -35,7 +36,7 @@ class QMiniLDLTrainerTests(unittest.TestCase):
                 weight_decay=0.0,
                 gradient_accumulation_steps=accumulation,
                 scheduler="constant",
-                require_cognitive_targets=True,
+                require_cognitive_targets=require_cognitive_targets,
             ),
             tokenizer_fingerprint=tokenizer,
             dataset_fingerprint=dataset,
@@ -53,6 +54,146 @@ class QMiniLDLTrainerTests(unittest.TestCase):
             "labels": tokens.clone(),
             "cognitive_targets": CognitiveTargets(actions=actions, opcodes=opcodes),
         }
+
+    def test_token_weighted_accumulation_matches_combined_padded_batch(self):
+        short = torch.tensor([[1, 4, 5]], dtype=torch.long)
+        long = torch.tensor([[2, 8, 10, 3, 4]], dtype=torch.long)
+        first = {
+            "input_ids": short,
+            "labels": short.clone(),
+            "attention_mask": torch.ones_like(short, dtype=torch.bool),
+        }
+        second = {
+            "input_ids": long,
+            "labels": long.clone(),
+            "attention_mask": torch.ones_like(long, dtype=torch.bool),
+        }
+        combined_batch = {
+            "input_ids": torch.tensor([[1, 4, 5, 0, 0], [2, 8, 10, 3, 4]]),
+            "labels": torch.tensor([[1, 4, 5, -100, -100], [2, 8, 10, 3, 4]]),
+            "attention_mask": torch.tensor([
+                [True, True, True, False, False],
+                [True, True, True, True, True],
+            ]),
+        }
+        accumulated_model = self.make_model()
+        accumulated_trainer = self.make_trainer(
+            accumulated_model, accumulation=2, require_cognitive_targets=False
+        )
+        accumulated_trainer.train([first, second])
+        combined_model = self.make_model()
+        combined_trainer = self.make_trainer(
+            combined_model, accumulation=1, require_cognitive_targets=False
+        )
+        combined_trainer.train([combined_batch])
+        for left, right in zip(accumulated_model.parameters(), combined_model.parameters()):
+            torch.testing.assert_close(left, right, atol=2e-6, rtol=2e-6)
+        self.assertEqual(accumulated_trainer.tokens_seen, 8)
+
+    def test_each_objective_uses_its_own_support_denominator(self):
+        def make_trace(ids, action_positions, opcode_positions, uncertainty_positions, residual_positions):
+            length = len(ids)
+            actions = torch.full((1, length), -100, dtype=torch.long)
+            opcodes = torch.full((1, length), -100, dtype=torch.long)
+            src1 = torch.full((1, length), -100, dtype=torch.long)
+            src2 = torch.full((1, length), -100, dtype=torch.long)
+            dst = torch.full((1, length), -100, dtype=torch.long)
+            for position in action_positions:
+                actions[0, position] = int(CognitiveAction.THINK)
+            for position in opcode_positions:
+                opcodes[0, position] = 2
+                src1[0, position] = 0
+                src2[0, position] = 1
+                dst[0, position] = 2
+            uncertainty = torch.zeros((1, length), dtype=torch.float32)
+            residual = torch.zeros((1, length), dtype=torch.float32)
+            uncertainty_mask = torch.zeros((1, length), dtype=torch.bool)
+            residual_mask = torch.zeros((1, length), dtype=torch.bool)
+            for position in uncertainty_positions:
+                uncertainty[0, position] = 0.35
+                uncertainty_mask[0, position] = True
+            for position in residual_positions:
+                residual[0, position] = 0.6
+                residual_mask[0, position] = True
+            token_ids = torch.tensor([ids], dtype=torch.long)
+            return {
+                "input_ids": token_ids,
+                "labels": token_ids.clone(),
+                "attention_mask": torch.ones((1, length), dtype=torch.bool),
+                "cognitive_targets": CognitiveTargets(
+                    actions=actions, opcodes=opcodes, src1=src1, src2=src2, dst=dst,
+                    uncertainty=uncertainty, residual=residual,
+                    uncertainty_mask=uncertainty_mask, residual_mask=residual_mask,
+                ),
+            }
+
+        short = make_trace(
+            [1, 4, 5, 6],
+            action_positions=[0, 2],
+            opcode_positions=[2],
+            uncertainty_positions=[1],
+            residual_positions=[3],
+        )
+        long = make_trace(
+            [2, 8, 10, 3, 4, 9],
+            action_positions=[0, 1, 3, 5],
+            opcode_positions=[1, 3],
+            uncertainty_positions=[0, 2, 4],
+            residual_positions=[2],
+        )
+
+        short_time = short["input_ids"].shape[1]
+        combined_ids = torch.tensor([
+            [1, 4, 5, 6, 0, 0],
+            [2, 8, 10, 3, 4, 9],
+        ], dtype=torch.long)
+        combined_mask = torch.tensor([
+            [True, True, True, True, False, False],
+            [True, True, True, True, True, True],
+        ])
+        def pad_target(name, fill):
+            first = short["cognitive_targets"]
+            second = long["cognitive_targets"]
+            left = getattr(first, name)
+            right = getattr(second, name)
+            if left is None or right is None:
+                return None
+            return torch.cat((
+                torch.nn.functional.pad(left, (0, 6 - short_time), value=fill),
+                right,
+            ), dim=0)
+        combined_targets = CognitiveTargets(
+            actions=pad_target("actions", -100),
+            opcodes=pad_target("opcodes", -100),
+            src1=pad_target("src1", -100),
+            src2=pad_target("src2", -100),
+            dst=pad_target("dst", -100),
+            uncertainty=pad_target("uncertainty", 0.0),
+            residual=pad_target("residual", 0.0),
+            uncertainty_mask=pad_target("uncertainty_mask", False),
+            residual_mask=pad_target("residual_mask", False),
+        )
+        combined = {
+            "input_ids": combined_ids,
+            "labels": torch.tensor([
+                [1, 4, 5, 6, -100, -100],
+                [2, 8, 10, 3, 4, 9],
+            ], dtype=torch.long),
+            "attention_mask": combined_mask,
+            "cognitive_targets": combined_targets,
+        }
+
+        accumulated_model = self.make_model()
+        accumulated_trainer = self.make_trainer(accumulated_model, accumulation=2)
+        accumulated_trainer.train([short, long])
+
+        combined_model = self.make_model()
+        combined_trainer = self.make_trainer(combined_model, accumulation=1)
+        combined_trainer.train([combined])
+
+        for left, right in zip(accumulated_model.parameters(), combined_model.parameters()):
+            torch.testing.assert_close(left, right, atol=3e-6, rtol=3e-6)
+        self.assertEqual(accumulated_trainer.tokens_seen, 10)
 
     def test_gradient_accumulation_and_partial_final_group(self):
         model = self.make_model()

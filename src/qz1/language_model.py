@@ -212,11 +212,19 @@ class QMiniLDLForCausalLM(nn.Module):
         return_states: bool = False,
         return_hidden: bool = False,
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
+        attention_mask: Optional[Tensor] = None,
     ) -> QMiniLDLOutput:
         self._validate_ids(input_ids, name="input_ids")
         batch, time = input_ids.shape
         if batch <= 0:
             raise ValueError("input_ids batch dimension must be greater than zero")
+        if attention_mask is not None:
+            if not isinstance(attention_mask, Tensor) or tuple(attention_mask.shape) != (batch, time):
+                raise ValueError(f"attention_mask must have shape {(batch, time)}")
+            if attention_mask.dtype != torch.bool or attention_mask.device != input_ids.device:
+                raise TypeError("attention_mask must be boolean and share input_ids device")
+            if not bool(attention_mask.any(dim=1).all()):
+                raise ValueError("each sequence must contain at least one valid token")
 
         if labels is not None:
             self._validate_ids(labels, name="labels")
@@ -253,6 +261,7 @@ class QMiniLDLForCausalLM(nn.Module):
                 initial_state=initial_state,
                 initial_power_law_state=initial_power_state,
                 return_state=True,
+                valid_mask=attention_mask,
             )
             if self.power_law_poles > 0:
                 hidden, final_state, final_power_state = result
@@ -270,6 +279,9 @@ class QMiniLDLForCausalLM(nn.Module):
                 raise ValueError("at least two time steps are required to compute shifted next-token loss")
             shifted_logits = logits[:, :-1, :].contiguous()
             shifted_labels = labels[:, 1:].to(dtype=torch.long).contiguous()
+            if attention_mask is not None:
+                valid_transition = attention_mask[:, :-1] & attention_mask[:, 1:]
+                shifted_labels = shifted_labels.masked_fill(~valid_transition, self.ignore_index)
             valid_count = int((shifted_labels != self.ignore_index).sum().item())
             if valid_count == 0:
                 loss = shifted_logits.sum() * 0.0
