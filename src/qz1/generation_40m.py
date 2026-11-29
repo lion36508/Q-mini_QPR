@@ -80,11 +80,14 @@ def load_qz1_model_from_package(
         payload = torch.load(source, map_location="cpu", weights_only=True)
         if (
             not isinstance(payload, dict)
-            or payload.get("format") != "qz1-brain-memory-initial-checkpoint-v1"
-            or payload.get("trained") is not False
-            or payload.get("global_step") != 0
+            or payload.get("format") != "qz1-brain-memory-initial-weights-v1"
+            or payload.get("architecture") != "QZ1-Brain-Memory-40M"
+            or "optimizer_state" in payload
+            or "scheduler_state" in payload
+            or "dataset_fingerprint" in payload
+            or "data_cursor" in payload
         ):
-            raise ValueError("package initial checkpoint is not a clean step-zero model")
+            raise ValueError("package initial weights are not a clean model-only artifact")
         trained = False
         step = 0
         expected_fingerprint = payload.get("tokenizer_fingerprint")
