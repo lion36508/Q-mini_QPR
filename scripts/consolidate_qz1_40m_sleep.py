@@ -19,6 +19,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 import torch
 
 from qz1.generation_40m import load_qz1_model_from_package
+from qz1.package_integrity import verify_package_integrity
 from qz1_training.checkpoints import export_model_weights, sha256_file
 from qz1_training.conversation_data import collate_conversations, iter_conversation_jsonl
 from qz1_training.inference import load_trained_qz1_model
@@ -183,6 +184,7 @@ def main() -> int:
         "status": "not_started",
         "model_package_manifest_sha256": binding["model_package_manifest_sha256"],
         "stage1_base_weights_sha256": base_metadata["checkpoint_sha256"],
+        "stage1_base_step": int(base_metadata["step"]),
         "tokenizer_fingerprint": tokenizer.fingerprint,
         "dataset_fingerprint": dataset_fingerprint,
         "replay_sha256": replay_sha,
@@ -198,6 +200,7 @@ def main() -> int:
         for key, value in (
             ("model_package_manifest_sha256", binding["model_package_manifest_sha256"]),
             ("stage1_base_weights_sha256", base_metadata["checkpoint_sha256"]),
+            ("stage1_base_step", int(base_metadata["step"])),
             ("tokenizer_fingerprint", tokenizer.fingerprint),
             ("dataset_fingerprint", dataset_fingerprint),
         ):
@@ -205,13 +208,30 @@ def main() -> int:
                 raise ValueError(f"Stage-4 resume {key} mismatch")
         status = existing
         if state_path.is_file():
+            expected_state_digest = status.get("sleep_state_sha256")
+            if (
+                not isinstance(expected_state_digest, str)
+                or sha256_file(state_path) != expected_state_digest
+            ):
+                raise ValueError("Stage-4 sleep state SHA-256 mismatch")
             payload = torch.load(state_path, map_location="cpu", weights_only=True)
+            if (
+                not isinstance(payload, dict)
+                or payload.get("format") != "qz1-stage4-sleep-checkpoint-v1"
+                or payload.get("dataset_fingerprint") != dataset_fingerprint
+                or not isinstance(payload.get("consolidator_state"), dict)
+            ):
+                raise ValueError("Stage-4 sleep checkpoint schema or dataset fingerprint mismatch")
             consolidator = QZ1SleepConsolidator(model)
             consolidator.load_state_dict(payload["consolidator_state"])
         else:
             raise FileNotFoundError("Stage-4 sleep status exists but sleep_state.pt is missing")
         if weights_path.is_file():
-            if sha256_file(weights_path) != status.get("consolidated_weights_sha256"):
+            expected_weights_digest = status.get("consolidated_weights_sha256")
+            if (
+                not isinstance(expected_weights_digest, str)
+                or sha256_file(weights_path) != expected_weights_digest
+            ):
                 raise ValueError("Stage-4 consolidated model weights SHA-256 mismatch")
             model, tokenizer, model_metadata = load_qz1_model_from_package(
                 model_package, weights_path=weights_path
@@ -281,6 +301,10 @@ def main() -> int:
             else status.get("consolidated_weights_sha256")
         ),
     })
+    if verify_package_integrity(model_package)["status"] != "verified":
+        raise RuntimeError("Stage-4 consolidation changed or corrupted the immutable model package")
+    status["model_package_integrity"] = "verified"
+    status["stage1_base_step"] = int(base_metadata["step"])
     _write_json_atomic(status_path, status)
     print(json.dumps({
         "status": status["status"],
