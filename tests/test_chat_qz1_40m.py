@@ -28,7 +28,7 @@ class QZ1ChatSessionPathTests(unittest.TestCase):
             )
             self.assertEqual(outside, root / "QZ1-user-session.pt")
 
-            with self.assertRaisesRegex(ValueError, "outside the model package"):
+            with self.assertRaisesRegex(ValueError, "outside both"):
                 resolve_session_state_path(
                     package, training, package / "checkpoints" / "latest_checkpoint.pt"
                 )
