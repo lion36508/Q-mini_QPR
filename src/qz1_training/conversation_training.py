@@ -508,7 +508,12 @@ class QZ1ConversationTrainer:
         self, path: str | os.PathLike[str]
     ) -> Optional[dict[str, int]]:
         """Restore a compatible trusted checkpoint and return its data cursor."""
-        payload = torch.load(Path(path), map_location="cpu", weights_only=False)
+        # Checkpoints contain only tensors and JSON-like primitive values;
+        # never enable arbitrary pickle execution during resume.
+        source = Path(path).expanduser()
+        if source.is_symlink() or not source.is_file():
+            raise FileNotFoundError(source)
+        payload = torch.load(source, map_location="cpu", weights_only=True)
         if not isinstance(payload, dict) or payload.get("format") != self.CHECKPOINT_FORMAT:
             raise ValueError("unsupported conversation training checkpoint")
         if payload.get("fingerprint") != self.fingerprint:
