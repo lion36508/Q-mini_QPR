@@ -277,6 +277,7 @@ class BlockCayleyDeltaMemory(nn.Module):
         *,
         initial_state: Optional[Tensor] = None,
         return_state: bool = False,
+        valid_mask: Optional[Tensor] = None,
         alpha_override: Optional[Tensor] = None,
         beta_override: Optional[Tensor] = None,
         alpha_scale: Optional[Tensor] = None,
@@ -290,6 +291,11 @@ class BlockCayleyDeltaMemory(nn.Module):
         """
         self._check_inputs(query, key, value)
         batch, time, _, _ = query.shape
+        if valid_mask is not None:
+            if not isinstance(valid_mask, Tensor) or tuple(valid_mask.shape) != (batch, time):
+                raise ValueError(f"valid_mask must have shape {(batch, time)}")
+            if valid_mask.dtype != torch.bool or valid_mask.device != query.device:
+                raise TypeError("valid_mask must be boolean and share the input device")
         if (alpha_override is None) != (beta_override is None):
             raise ValueError("alpha_override and beta_override must be supplied together")
         if (alpha_scale is None) != (beta_shift is None):
@@ -392,7 +398,7 @@ class BlockCayleyDeltaMemory(nn.Module):
             beta_t = beta[:, step]   # [B, H]
 
             projected = (transported * key_t.unsqueeze(-2)).sum(dim=-1)
-            state = (
+            candidate_state = (
                 alpha_t[..., None, None]
                 * (
                     transported
@@ -404,6 +410,11 @@ class BlockCayleyDeltaMemory(nn.Module):
                 * value_t.unsqueeze(-1)
                 * key_t.unsqueeze(-2)
             )
+            if valid_mask is None:
+                state = candidate_state
+            else:
+                active = valid_mask[:, step, None, None, None]
+                state = torch.where(active, candidate_state, state)
             read = (state * query_t.unsqueeze(-2)).sum(dim=-1)
             outputs.append(read)
 
