@@ -129,10 +129,22 @@ class BoundedNgramCopyCache:
             raise ValueError("valid entries must contain non-negative next-token IDs")
         if bool((state.next_tokens[~state.valid] != -1).any()):
             raise ValueError("invalid entries must use next_tokens=-1")
+        if bool((state.contexts[~state.valid] != -1).any()):
+            raise ValueError("invalid entries must use contexts=-1")
+        valid_contexts = state.contexts[state.valid]
+        if bool((valid_contexts < -1).any()):
+            raise ValueError("valid context entries may use only -1 as a padding sentinel")
+        for context in valid_contexts.tolist():
+            seen_token = False
+            for token in context:
+                if token >= 0:
+                    seen_token = True
+                elif seen_token:
+                    raise ValueError("stored context padding must be on the left")
         if self.vocab_size is not None:
             if bool((state.next_tokens[state.valid] >= self.vocab_size).any()):
                 raise ValueError("cache contains next-token IDs outside vocab_size")
-            if bool((state.contexts[state.valid] >= self.vocab_size).any()):
+            if bool((valid_contexts >= self.vocab_size).any()):
                 raise ValueError("cache contains context IDs outside vocab_size")
         if bool((state.history_length < 0).any() or (state.history_length > self.context_size).any()):
             raise ValueError("history_length is outside the N-gram context range")
