@@ -220,6 +220,9 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertIsNotNone(ach_grad)
         self.assertTrue(torch.isfinite(ach_grad).all())
         self.assertGreater(float(ach_grad.abs().sum()), 0.0)
+        for parameter in model.parameters():
+            if parameter.grad is not None:
+                self.assertTrue(torch.isfinite(parameter.grad).all())
         expected_joint = result.loss + (
             result.cognitive_energy.total.mean() * model.config.cognitive_energy_weight
         )
@@ -257,6 +260,21 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertTrue(torch.allclose(
             left.contact.action[:, :4], right.contact.action[:, :4],
             atol=1e-6, rtol=1e-6,
+        ))
+
+    def test_batch_items_do_not_interact_with_each_other(self):
+        torch.manual_seed(414)
+        model = self.make_model().eval()
+        first = torch.randint(0, model.vocab_size, (1, 5))
+        second = torch.randint(0, model.vocab_size, (1, 5))
+        with torch.no_grad():
+            alone = model(first)
+            together = model(torch.cat((first, second), dim=0))
+        self.assertTrue(torch.allclose(
+            alone.logits[0], together.logits[0], atol=1e-6, rtol=1e-6
+        ))
+        self.assertTrue(torch.allclose(
+            alone.hidden_states[0], together.hidden_states[0], atol=1e-6, rtol=1e-6
         ))
 
     def test_chunked_forward_matches_full_model_with_all_recurrent_states(self):
