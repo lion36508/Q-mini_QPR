@@ -229,16 +229,21 @@ class BoundedNgramCopyCacheTests(unittest.TestCase):
             torch.tensor([[10, 20, 30]]), state, start_step=0
         )
         self.assertEqual(diagnostics["evicted"].tolist(), [1])
-        old_prediction, old_found, _, _ = cache.read(
+        evicted_prediction, evicted_found, _, _ = cache.read(
+            state, context=torch.tensor([[-1]]), step=3
+        )
+        retained_prediction, retained_found, _, _ = cache.read(
             state, context=torch.tensor([[10]]), step=3
         )
-        recent_prediction, recent_found, _, _ = cache.read(
+        newest_prediction, newest_found, _, _ = cache.read(
             state, context=torch.tensor([[20]]), step=3
         )
-        self.assertEqual(old_prediction.tolist(), [-1])
-        self.assertFalse(bool(old_found[0]))
-        self.assertEqual(recent_prediction.tolist(), [30])
-        self.assertTrue(bool(recent_found[0]))
+        self.assertEqual(evicted_prediction.tolist(), [-1])
+        self.assertFalse(bool(evicted_found[0]))
+        self.assertEqual(retained_prediction.tolist(), [20])
+        self.assertTrue(bool(retained_found[0]))
+        self.assertEqual(newest_prediction.tolist(), [30])
+        self.assertTrue(bool(newest_found[0]))
 
     def test_padding_does_not_advance_ngram_history_or_write_entries(self):
         cache = self.make_cache(order=3)
