@@ -450,6 +450,13 @@ class QZ1UnifiedManifoldLM(nn.Module):
             edge_dim=base.model_dim,
             edges=((0, 1), (1, 2), (2, 3), (3, 0), (0, 2)),
         )
+        # Use a topology-only step bound, not the max degree of the flattened
+        # token batch. A data-dependent batch-wide step would couple future
+        # tokens to earlier per-token sheaf states.
+        edge_degree = torch.bincount(
+            self.sheaf.edges.reshape(-1), minlength=self.sheaf.num_nodes
+        ).max().item()
+        self.sheaf_step_size = 1.0 / (2.0 * float(edge_degree))
         self.topology_projection = nn.Linear(base.model_dim, base.model_dim, bias=False)
         self.contact = ContactGaugeRefiner(
             base.model_dim,
@@ -525,6 +532,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         diffusion: SheafDiffusionOutput = self.sheaf.diffuse(
             binding.bound_vectors,
             steps=self.config.topology_diffusion_steps,
+            step_size=self.sheaf_step_size,
             edge_weights=phase_gates,
         )
         sheaf_output = self.sheaf(diffusion.states, edge_weights=phase_gates)
