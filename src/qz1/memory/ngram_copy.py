@@ -95,10 +95,12 @@ class BoundedNgramCopyCache:
     def _validate_state(self, state: NgramCacheState) -> int:
         if not isinstance(state, NgramCacheState):
             raise TypeError("state must be an NgramCacheState")
-        if state.contexts.ndim != 3 or tuple(state.contexts.shape[1:]) != (
-            self.capacity, self.context_size
+        if (
+            state.contexts.ndim != 3
+            or tuple(state.contexts.shape[1:]) != (self.capacity, self.context_size)
+            or state.contexts.dtype != torch.long
         ):
-            raise ValueError("state.contexts has an invalid shape")
+            raise ValueError("state.contexts must be int64 [batch, capacity, context_size]")
         batch = state.contexts.shape[0]
         if batch <= 0:
             raise ValueError("state batch cannot be empty")
@@ -127,6 +129,11 @@ class BoundedNgramCopyCache:
             raise ValueError("valid entries must contain non-negative next-token IDs")
         if bool((state.next_tokens[~state.valid] != -1).any()):
             raise ValueError("invalid entries must use next_tokens=-1")
+        if self.vocab_size is not None:
+            if bool((state.next_tokens[state.valid] >= self.vocab_size).any()):
+                raise ValueError("cache contains next-token IDs outside vocab_size")
+            if bool((state.contexts[state.valid] >= self.vocab_size).any()):
+                raise ValueError("cache contains context IDs outside vocab_size")
         if bool((state.history_length < 0).any() or (state.history_length > self.context_size).any()):
             raise ValueError("history_length is outside the N-gram context range")
         positions = torch.arange(self.context_size, device=state.history.device).unsqueeze(0)
@@ -285,15 +292,14 @@ class BoundedNgramCopyCache:
         if self.vocab_size is not None and bool((query >= self.vocab_size).any()):
             raise ValueError("context contains a token ID outside vocab_size")
         histories = query
-        if bool(((histories < 0).cummax(dim=1).values[:, -1] != 0).any()):
-            # A -1 after the first non-negative token is not left-padding.
-            for row in histories:
-                seen_token = False
-                for token in row.tolist():
-                    if token >= 0:
-                        seen_token = True
-                    elif seen_token:
-                        raise ValueError("context padding must be on the left")
+        # A -1 after the first non-negative token is not left-padding.
+        for row in histories.tolist():
+            seen_token = False
+            for token in row:
+                if token >= 0:
+                    seen_token = True
+                elif seen_token:
+                    raise ValueError("context padding must be on the left")
 
         predictions = torch.full((batch,), -1, device=query.device, dtype=torch.long)
         found = torch.zeros(batch, device=query.device, dtype=torch.bool)
