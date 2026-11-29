@@ -112,7 +112,10 @@ Set that weight to zero to disable the energy term explicitly.
 
 Contact damping is trainable but bounded to (0, 2). The contact Hamiltonian
 uses Euclidean sum norms consistently in both its momentum equation and
-contact action equation; it is numerically integrated by RK4.
+contact action equation; it is numerically integrated by RK4. Both the
+refined q state and the bounded contact-action coordinate feed the model's
+hidden state through separate residual paths, so the action coordinate is
+not a diagnostic-only output.
 
 ## Exact ALU
 
