@@ -68,12 +68,16 @@ class QZ1CGCMConfig:
         ):
             if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError(f"{name} must be an integer")
-        if self.multipole_count < 1 or self.contact_steps < 1:
-            raise ValueError("multipole_count and contact_steps must be positive")
+        if not 1 <= self.multipole_count <= 32:
+            raise ValueError("multipole_count must be in [1, 32]")
+        if not 1 <= self.contact_steps <= 32:
+            raise ValueError("contact_steps must be in [1, 32]")
         if not 1 <= self.sleep_capacity <= 128:
             raise ValueError("sleep_capacity must be in [1, 128]")
-        if self.max_integer_bits < 1 or self.topology_diffusion_steps < 0:
-            raise ValueError("max_integer_bits must be positive and diffusion steps non-negative")
+        if not 1 <= self.max_integer_bits <= 4096:
+            raise ValueError("max_integer_bits must be in [1, 4096]")
+        if not 0 <= self.topology_diffusion_steps <= 32:
+            raise ValueError("topology_diffusion_steps must be in [0, 32]")
         for value, name in (
             (self.lambda_min, "lambda_min"), (self.lambda_max, "lambda_max"),
             (self.gamma_min, "gamma_min"), (self.gamma_max, "gamma_max"),
@@ -85,8 +89,8 @@ class QZ1CGCMConfig:
                 raise TypeError(f"{name} must be numeric")
             if not math.isfinite(float(value)):
                 raise ValueError(f"{name} must be finite")
-        if not 0.0 < self.lambda_min <= self.lambda_max:
-            raise ValueError("require 0 < lambda_min <= lambda_max")
+        if not 0.0 < self.lambda_min <= self.lambda_max <= 20.0:
+            raise ValueError("require 0 < lambda_min <= lambda_max <= 20")
         if not 0.0 < self.gamma_min < self.gamma_max < 1.0:
             raise ValueError("require 0 < gamma_min < gamma_max < 1")
         if not 0.0 < self.contact_step_size <= 0.1:
@@ -133,8 +137,10 @@ class CayleyMultiPoleMemory(nn.Module):
         dimensions = (model_dim, num_heads, key_dim, value_dim, num_poles)
         if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in dimensions):
             raise ValueError("model dimensions and num_poles must be positive integers")
-        if not 0.0 < lambda_min <= lambda_max:
-            raise ValueError("require 0 < lambda_min <= lambda_max")
+        if num_poles > 32:
+            raise ValueError("num_poles is bounded to at most 32")
+        if not 0.0 < lambda_min <= lambda_max <= 20.0:
+            raise ValueError("require 0 < lambda_min <= lambda_max <= 20")
         if not 0.0 < gamma_min < gamma_max < 1.0:
             raise ValueError("require 0 < gamma_min < gamma_max < 1")
         if not 0.0 < alpha_fraction < 1.0:
@@ -300,8 +306,8 @@ class ContactGaugeRefiner(nn.Module):
         super().__init__()
         if isinstance(model_dim, bool) or not isinstance(model_dim, int) or model_dim <= 0:
             raise ValueError("model_dim must be a positive integer")
-        if isinstance(steps, bool) or not isinstance(steps, int) or steps <= 0:
-            raise ValueError("steps must be positive")
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= 32:
+            raise ValueError("steps must be in [1, 32]")
         if not math.isfinite(float(step_size)) or not 0.0 < step_size <= 0.1:
             raise ValueError("step_size must be in (0, 0.1]")
         if not math.isfinite(float(gamma_init)) or not 0.0 < gamma_init < 2.0:
