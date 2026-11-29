@@ -218,13 +218,18 @@ class QMiniLDLForCausalLM(nn.Module):
         batch, time = input_ids.shape
         if batch <= 0:
             raise ValueError("input_ids batch dimension must be greater than zero")
+        if time <= 0:
+            raise ValueError("input_ids time dimension must be greater than zero")
         if attention_mask is not None:
             if not isinstance(attention_mask, Tensor) or tuple(attention_mask.shape) != (batch, time):
                 raise ValueError(f"attention_mask must have shape {(batch, time)}")
             if attention_mask.dtype != torch.bool or attention_mask.device != input_ids.device:
                 raise TypeError("attention_mask must be boolean and share input_ids device")
-            if not bool(attention_mask.any(dim=1).all()):
-                raise ValueError("each sequence must contain at least one valid token")
+            # A right-padded row may be entirely inactive in a later chunk.
+            # The recurrent memory freezes that row's state at every masked
+            # timestep, so fixed-shape batches can safely retain finished rows.
+            if not bool(attention_mask.any()):
+                raise ValueError("batch must contain at least one valid token")
 
         if labels is not None:
             self._validate_ids(labels, name="labels")
