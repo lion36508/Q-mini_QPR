@@ -183,6 +183,17 @@ class QMiniLDLV4Generator:
         if self.runtime is not None and input_ids.shape[0] != 1:
             raise ValueError("a single scratchpad runtime currently supports batch_size=1")
 
+        vocab_size = self.model.config.vocab_size
+        # Validate user-supplied prompt IDs once at the API boundary. The
+        # recurrent one-token loop below uses model-produced IDs and therefore
+        # must not synchronize back to the host for another min/max per token.
+        prompt_ids_cpu = input_ids.detach().to(device="cpu")
+        if prompt_ids_cpu.numel() and (
+            int(prompt_ids_cpu.min()) < 0
+            or int(prompt_ids_cpu.max()) >= vocab_size
+        ):
+            raise ValueError(f"input_ids must be in [0, {vocab_size - 1}]")
+
         device = next(self.model.parameters()).device
         input_ids = input_ids.to(device=device, dtype=torch.long)
         if attention_mask is None:
@@ -202,7 +213,6 @@ class QMiniLDLV4Generator:
         )
         if not torch.equal(attention_mask, expected_mask):
             raise ValueError("attention_mask must describe contiguous right-padding only")
-        vocab_size = self.model.config.vocab_size
         for token, name in (
             (config.eos_token_id, "eos_token_id"),
             (config.pad_token_id, "pad_token_id"),
