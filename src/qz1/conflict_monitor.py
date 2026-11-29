@@ -80,6 +80,8 @@ def allow_early_halt(
         tensors.append(contradiction_energy)
     if not all(isinstance(x, Tensor) for x in tensors):
         raise TypeError("all halt metrics must be tensors")
+    if len({x.device for x in tensors}) != 1:
+        raise ValueError("all halt metrics must share a device")
     shape = uncertainty.shape
     if uncertainty.ndim != 1 or any(x.shape != shape for x in tensors):
         raise ValueError("halt metrics must share shape [batch]")
@@ -132,6 +134,8 @@ class SecondOrderUserBeliefTracker(nn.Module):
             raise ValueError("alpha must be in (0, 1)")
         self.model_dim = model_dim
         self.belief_dim = width
+        if isinstance(eps, bool) or not isinstance(eps, (int, float)) or not math.isfinite(float(eps)) or eps <= 0:
+            raise ValueError("eps must be finite and positive")
         self.alpha = float(alpha)
         self.eps = float(eps)
         self.user_encoder = nn.Linear(model_dim, width, bias=False)
@@ -157,6 +161,8 @@ class SecondOrderUserBeliefTracker(nn.Module):
         external_input_mask: Tensor,
         model_state: Tensor,
     ) -> UserBeliefOutput:
+        if not all(isinstance(x, Tensor) for x in (previous_belief, external_user_state, external_input_mask, model_state)):
+            raise TypeError("all user-belief tracker inputs must be tensors")
         if previous_belief.ndim != 2 or previous_belief.shape[-1] != self.belief_dim:
             raise ValueError(f"previous_belief must have shape [batch, {self.belief_dim}]")
         if external_user_state.ndim != 2 or external_user_state.shape[-1] != self.model_dim:

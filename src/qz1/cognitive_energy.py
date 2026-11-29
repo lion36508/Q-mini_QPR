@@ -105,6 +105,8 @@ class UnifiedExecutivePolicy(nn.Module):
         super().__init__()
         if isinstance(model_dim, bool) or not isinstance(model_dim, int) or model_dim <= 0:
             raise ValueError("model_dim must be a positive integer")
+        if isinstance(eps, bool) or not isinstance(eps, (int, float)) or not math.isfinite(float(eps)) or eps <= 0:
+            raise ValueError("eps must be finite and positive")
         self.model_dim = model_dim
         self.eps = float(eps)
         self.controller = nn.Linear(model_dim + 4, len(CognitiveAction))
@@ -198,6 +200,10 @@ class ContractionReport:
 
 def delta_contraction_report(alpha_effective: Tensor, beta_effective: Tensor) -> ContractionReport:
     """Check ||alpha * (I - beta*k*k^T)|| <= alpha for unit keys, beta in [0,2]."""
+    if not isinstance(alpha_effective, Tensor) or not isinstance(beta_effective, Tensor):
+        raise TypeError("alpha_effective and beta_effective must be tensors")
+    if alpha_effective.device != beta_effective.device:
+        raise ValueError("alpha_effective and beta_effective must share a device")
     if alpha_effective.shape != beta_effective.shape:
         raise ValueError("alpha_effective and beta_effective must have equal shapes")
     if not torch.is_floating_point(alpha_effective) or not torch.is_floating_point(beta_effective):
@@ -251,8 +257,8 @@ def port_hamiltonian_energy_rate(
         raise ValueError("port-Hamiltonian inputs must share a device")
     if not all(bool(torch.isfinite(x).all()) for x in tensors):
         raise ValueError("port-Hamiltonian inputs must be finite")
-    if isinstance(psd_tolerance, bool) or not isinstance(psd_tolerance, (int, float)) or psd_tolerance < 0:
-        raise ValueError("psd_tolerance must be non-negative")
+    if isinstance(psd_tolerance, bool) or not isinstance(psd_tolerance, (int, float)) or not math.isfinite(float(psd_tolerance)) or psd_tolerance < 0:
+        raise ValueError("psd_tolerance must be finite and non-negative")
     dtype = torch.float64 if any(x.dtype == torch.float64 for x in tensors) else torch.float32
     r = dissipation_matrix.to(dtype=dtype)
     if not torch.allclose(r, r.T, atol=psd_tolerance, rtol=0.0):

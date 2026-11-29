@@ -15,9 +15,10 @@ if torch is not None:
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
 class DendriticOperatorTests(unittest.TestCase):
     def make_module(self, **kwargs):
-        return TwoCompartmentPyramidalDendrite(
-            12, 8, 16, 10, top_k=4, **kwargs
-        )
+        options = {"input_dim": 12, "context_dim": 8, "hidden_dim": 16,
+                   "output_dim": 10, "top_k": 4}
+        options.update(kwargs)
+        return TwoCompartmentPyramidalDendrite(**options)
 
     def test_shapes_topk_sparsity_and_ranges(self):
         torch.manual_seed(810)

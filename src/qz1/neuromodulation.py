@@ -133,6 +133,8 @@ class TriNeuromodulatoryGainSystem(nn.Module):
 
         if state is None:
             state = self.initial_state(batch, device=context.device, dtype=torch.float32)
+        if not isinstance(state, NeuromodulatorState):
+            raise TypeError("state must be a NeuromodulatorState")
         for value, name in (
             (state.fast_error, "state.fast_error"),
             (state.slow_error, "state.slow_error"),
@@ -153,6 +155,8 @@ class TriNeuromodulatoryGainSystem(nn.Module):
             raise TypeError("base alpha/beta must be floating point")
         if not bool(torch.isfinite(base_alpha).all() and torch.isfinite(base_beta).all()):
             raise ValueError("base alpha/beta must be finite")
+        if not bool((state.error_variance >= 0).all()):
+            raise ValueError("state.error_variance must be non-negative")
         if not bool(((base_alpha >= 0) & (base_alpha <= 1)).all()):
             raise ValueError("base_alpha must be in [0, 1]")
         if not bool(((base_beta >= 0) & (base_beta <= 2)).all()):
