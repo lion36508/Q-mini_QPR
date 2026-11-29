@@ -740,8 +740,12 @@ class QZ1UnifiedManifoldLM(nn.Module):
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         initial_multipole_states: Optional[Sequence[Optional[Tensor]]] = None,
     ) -> QZ1ExactInjectionOutput:
-        return self.runtime.inject_alu_results(
-            self, results,
+        if not isinstance(results, (tuple, list)) or not results:
+            raise ValueError("results must be a non-empty sequence of ExecutionResult")
+        if any(not isinstance(result, ExecutionResult) for result in results):
+            raise TypeError("every result must be an ExecutionResult")
+        return self.inject_exact_result(
+            tuple(result.value for result in results),
             initial_states=initial_states,
             initial_power_law_states=initial_power_law_states,
             initial_multipole_states=initial_multipole_states,
