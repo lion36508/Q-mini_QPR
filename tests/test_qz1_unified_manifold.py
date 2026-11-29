@@ -9,6 +9,7 @@ except ModuleNotFoundError as exc:
     torch = None
 
 if torch is not None:
+    from qz1.agenda import AgendaItem
     from qz1.qz1_unified_manifold import (
         CayleyMultiPoleMemory,
         ContactGaugeRefiner,
@@ -404,6 +405,14 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         with torch.no_grad():
             expected_logits = model(tokens).logits
         model.runtime.scratchpad.execute(ALUInstruction("SET", 245, RegisterRef(0)))
+        model.runtime.enqueue_internal_task(
+            AgendaItem("first", "Review phase binding", 0.8)
+        )
+        model.runtime.enqueue_internal_task(
+            AgendaItem("second", "Review contact flow", 0.8)
+        )
+        first_halt = model.runtime.observe_thinking_step(0.01, 0.005)
+        self.assertFalse(first_halt.halt)
         model.record_wake_transition(torch.ones(4), 1, 1.5, 0.2, 0.8)
         fisher = model._get_fisher_consolidator()
         fisher.fisher[0].fill_(0.125)
@@ -418,6 +427,12 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertEqual(restored.runtime.scratchpad.read(RegisterRef(0)), 245)
         self.assertEqual(restored.runtime.scratchpad.version, model.runtime.scratchpad.version)
         self.assertEqual(len(restored.sleep_replay), 1)
+        restored_first = restored.runtime.next_internal_task()
+        restored_second = restored.runtime.next_internal_task()
+        self.assertEqual(restored_first.item.item_id, "first")
+        self.assertEqual(restored_second.item.item_id, "second")
+        second_halt = restored.runtime.observe_thinking_step(0.01, 0.005)
+        self.assertTrue(second_halt.halt)
         restored_fisher = restored._get_fisher_consolidator().state_dict()
         self.assertTrue(torch.equal(restored_fisher["fisher"][0], fisher.fisher[0]))
         self.assertTrue(torch.equal(
