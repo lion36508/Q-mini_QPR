@@ -64,6 +64,28 @@ class DualCurvatureEmbeddingTests(unittest.TestCase):
         self.assertEqual(point.dtype, torch.float32)
         self.assertTrue(torch.isfinite(point).all())
 
+    def test_half_precision_module_parameters_are_stable(self):
+        module = self.make_module().half()
+        hidden = torch.randn(2, 3, 12, dtype=torch.float32, requires_grad=True)
+        euclidean, point = module(hidden)
+        self.assertEqual(euclidean.dtype, torch.float32)
+        self.assertEqual(point.dtype, torch.float32)
+        (euclidean.square().mean() + point[..., 1:].square().mean()).backward()
+        self.assertTrue(torch.isfinite(hidden.grad).all())
+        self.assertTrue(torch.isfinite(module.hyperbolic_projection.weight.grad).all())
+
+    def test_float64_forward_preserves_double_geometry(self):
+        module = self.make_module()
+        hidden = torch.randn(2, 3, 12, dtype=torch.float64, requires_grad=True)
+        euclidean, point = module(hidden)
+        self.assertEqual(euclidean.dtype, torch.float64)
+        self.assertEqual(point.dtype, torch.float64)
+        norm = -point[..., 0].square() + point[..., 1:].square().sum(-1)
+        expected = -1.0 / module.curvature.double()
+        self.assertTrue(torch.allclose(norm, expected.expand_as(norm), atol=1e-10, rtol=1e-10))
+        point.square().mean().backward()
+        self.assertTrue(torch.isfinite(hidden.grad).all())
+
     def test_score_and_invalid_arguments(self):
         score = dual_semantic_score(torch.randn(2, 5), torch.randn(2, 5), torch.tensor([.2, .4]), hyperbolic_weight=.5)
         self.assertEqual(tuple(score.shape), (2,))
