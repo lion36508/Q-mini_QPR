@@ -62,9 +62,9 @@ typed instruction to ExactScratchpad. The runtime does not parse generated
 text as executable code.
 
 Operands must be written into registers by a trusted caller or an earlier
-validated ALU instruction. Number extraction from natural-language prompts,
-tokenizer integration, and supervised execution-trace generation are not
-implemented in this slice.
+validated ALU instruction. Natural-language number extraction and automatic
+trace synthesis remain outside the model; the JSONL loader accepts only
+pre-tokenized, verified traces.
 
 ## Bounded latent halting
 
@@ -89,9 +89,10 @@ validated and explicitly enqueued before it enters the agenda.
 
 ## Nano configuration
 
-QMiniLDLV4Config.nano_10m() defines a 16,384-token, 256-dimensional,
+QMiniLDLV4Config.nano_10m() defaults to a 16,384-token, 256-dimensional,
 9-layer candidate with 4 memory heads, 32-dimensional keys and values, and
-32 scratchpad registers. The instantiated parameter count is asserted in
+32 scratchpad registers. Pass the trained tokenizer's actual size as
+QMiniLDLV4Config.nano_10m(vocab_size=tokenizer.vocab_size) when it differs. The instantiated parameter count is asserted in
 tests rather than inferred from a marketing label. This count excludes
 optimizer state, activations, recurrent memory, tokenizer tables, and runtime
 buffers.
@@ -99,10 +100,9 @@ buffers.
 ## Remaining integration work
 
 Not yet implemented or claimed:
-- a production tokenizer and trusted number/span extraction;
-- cognitive action/trace dataset and joint supervised training objective;
-- end-to-end tokenizer, data loader, and sampler integration;
-- integration with a production tokenizer and full data-driven prompt formatting;
+- trusted natural-language number/span extraction and trace synthesis;
+- a bundled, licensed cognitive execution-trace corpus;
+- distributed worker-sharded sampling and large-corpus streaming optimization;
 - a token-level numeric round-trip verifier and supervised ALU execution traces;
 - full variational Active Inference / Expected Free Energy optimization;
 - sleep consolidation with shadow weights and unbiased stochastic rounding;
@@ -120,5 +120,9 @@ Checkpoint compatibility is strict across model config, trainer config, paramete
 `qz1.exact_number.encode_exact_number` converts exact integers and Fractions into canonical sign/numerator/denominator decimal-digit records using pure Python. The optional `qz1.numeric.ExactNumberEncoder` turns those records into learned feature vectors with digit-position interactions and no attention. `QMiniLDLV4Runtime.inject_alu_results` routes exact ALU values to `QMiniLDLV4.inject_exact_result`, which projects them through each layer and updates every fast-memory state with a beta=1 exact-write update. In exact arithmetic the updated state satisfies `S_next @ k = v`; finite-precision execution is checked with tolerances. The original integer/Fraction remains in the scratchpad—the neural embedding is a learned representation, not an arithmetic substitute. The encoder has a configurable decimal digit limit (128 by default).
 
 The optional `qz1.generation.QMiniLDLV4Generator` now provides greedy or top-k/top-p autoregressive generation while carrying the explicit recurrent memory state from one token to the next. When given a `QMiniLDLV4Runtime`, it decodes controller actions, executes only typed ALU instructions, injects exact results into every recurrent layer, and then samples from the updated model state. EOS handling and returned continuation states are tested. The runtime is restricted to a single batch item when an ALU scratchpad is attached; ordinary batched generation remains available without a runtime.
+
+The optional `qz1.tokenizer.QMiniLDLTokenizer` trains byte-level BPE from a caller-provided text iterator, without loading pretrained vocabulary or weights. ByteLevel uses a 256-symbol byte alphabet. The actual trained vocabulary size must match `QMiniLDLV4Config.vocab_size`; the Nano config accepts that size as `QMiniLDLV4Config.nano_10m(vocab_size=...)`.
+
+`qz1.data.QMiniLDLTraceDataset` indexes JSONL records and validates token alignment, action IDs, opcode arity, register bounds, and optional uncertainty/residual labels. Its collator right-pads inputs and assigns ignore labels to padding. Regression targets have explicit boolean masks; missing values and padding are excluded from regression loss. `QMiniLDLTrainer` moves these masks to the target device. No training corpus is bundled, and the project does not fabricate calculator traces from plain text.
 
 The current code is an executable model/runtime and training foundation, not a trained autonomous agent or a verified 10M-parameter quality model.

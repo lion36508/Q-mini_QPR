@@ -21,7 +21,12 @@
 | Bounded halting | Two-step uncertainty/residual hysteresis with a hard max-step limit | Stability reset, patience and forced-stop tests |
 | Epistemic agenda | Weighted uncertainty/contradiction/information-gain ranking with stable FIFO ties | Deterministic ordering and invalid-score tests |
 | QMiniLDLV4 | Causal core plus cognitive heads and joint language/control loss; Nano config with exact instantiated parameter count | Full forward, recurrent state, typed ALU dispatch and exact parameter-ledger test |
-| Package | Installable Python package, Python 3.10+, zero runtime dependencies | Build/install across supported operating systems |
+| Exact-number bridge | Pure-Python integer/Fraction digit records, optional learned digit encoder, per-layer beta=1 memory injection | Canonical record checks, exact-write projection invariant, gradients and state continuation |
+| Autoregressive generation | Greedy/top-k/top-p sampling, EOS handling, recurrent-state continuation and optional ALU dispatch | Generation shapes, EOS, ALU dispatch and continuation tests |
+| Byte-level BPE tokenizer | Optional Hugging Face Tokenizers trainer, special-token IDs, save/load and vocabulary fingerprint | Multilingual byte-level round trip, reload identity and input validation |
+| JSONL trace dataset | Indexed pre-tokenized records with validated action/opcode/register labels and masked regression targets | Alignment, opcode arity, register bounds, padding masks and fingerprint tests |
+| Trainer regression masks | Explicit uncertainty/residual target masks to exclude missing/padded labels | Mask validation, NaN in masked slots and gradient tests |
+| Package | Installable Python package, Python 3.10+, standard-library core with optional Torch and Tokenizers extras | Build/install across supported Python versions |
 | Tests | Boundary, exhaustive packing, matrix identity, Cayley invariants and invalid-input tests | Property tests, fuzzing, coverage and sustained numerical stress |
 
 ## Compatibility boundary
@@ -90,7 +95,7 @@ The Nano-10M reference configuration has a test-asserted instantiated parameter 
 
 ## Explicitly not implemented yet
 
-A small configurable attention-free causal-model graph is now implemented, but there are no trained weights, production tokenizer, verified legacy archive loader, end-to-end data pipeline, optimized CPU/GPU backend, model card, full benchmark harness, or Hugging Face demo. It is a trainable architecture prototype, not a trained general-purpose foundation model.
+A configurable attention-free causal model, trainable tokenizer, JSONL execution-trace loader, supervised controller loss, trainer, and generation runtime are implemented. There are still no trained weights, no bundled/licensed corpus, no verified legacy archive loader, no distributed sampler, no optimized CPU/GPU kernel, no validated quality benchmark, and no Hugging Face demo. This is an executable training foundation, not a trained general-purpose foundation model.
 
 ## Validation command
 
@@ -100,4 +105,4 @@ From the repository root:
     python -m pip install --no-deps .
     python -m unittest discover -s tests -v
 
-The standard GitHub Actions matrix executes core checks on Python 3.10–3.13. A separate CPU PyTorch job installs the optional extra and runs the differentiable model-layer and causal language-model tests.
+The GitHub Actions matrix executes core checks on Python 3.10–3.13. Separate CPU jobs install optional Tokenizers and PyTorch extras and execute their test suites.

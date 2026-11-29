@@ -81,10 +81,10 @@ class QMiniLDLV4Config:
             raise TypeError("tie_embeddings and debug_checks must be booleans")
 
     @classmethod
-    def nano_10m(cls) -> "QMiniLDLV4Config":
-        """Reference Nano configuration; instantiated parameter count is tested."""
+    def nano_10m(cls, *, vocab_size: int = 16_384) -> "QMiniLDLV4Config":
+        """Reference Nano configuration; use the trained tokenizer's actual vocab size."""
         return cls(
-            vocab_size=16_384,
+            vocab_size=vocab_size,
             model_dim=256,
             num_layers=9,
             num_heads=4,

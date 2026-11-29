@@ -18,7 +18,7 @@ class CognitiveTargets:
     """Token-aligned action and optional execution-trace supervision.
 
     Class targets use ignore_index at positions where a field is not trained.
-    Regression targets, when supplied, supervise every token position.
+    Regression masks explicitly identify valid uncertainty/residual labels.
     """
 
     actions: Tensor
@@ -28,6 +28,8 @@ class CognitiveTargets:
     dst: Optional[Tensor] = None
     uncertainty: Optional[Tensor] = None
     residual: Optional[Tensor] = None
+    uncertainty_mask: Optional[Tensor] = None
+    residual_mask: Optional[Tensor] = None
 
 
 @dataclass(frozen=True)
@@ -78,9 +80,12 @@ def _regression_loss(
     *,
     name: str,
     device: torch.device,
+    mask: Optional[Tensor] = None,
     bounded_unit: bool = False,
 ) -> Tensor:
     if target is None:
+        if mask is not None:
+            raise ValueError(f"{name} mask cannot be set without targets")
         return prediction.sum() * 0.0
     if not isinstance(target, Tensor):
         raise TypeError(f"{name} target must be a torch.Tensor")
@@ -90,13 +95,26 @@ def _regression_loss(
         raise ValueError(f"{name} target and prediction must share a device")
     if not torch.is_floating_point(target):
         raise TypeError(f"{name} target must use a floating-point dtype")
-    if not bool(torch.isfinite(target).all()):
-        raise ValueError(f"{name} target contains NaN or Inf")
-    if bool((target < 0).any()):
+
+    if mask is None:
+        valid = torch.ones_like(target, dtype=torch.bool)
+    else:
+        if not isinstance(mask, Tensor) or mask.shape != prediction.shape:
+            raise ValueError(f"{name} mask must have shape [batch, time]")
+        if mask.device != device or mask.dtype != torch.bool:
+            raise TypeError(f"{name} mask must be boolean and share prediction device")
+        valid = mask
+    if not bool(valid.any()):
+        return prediction.sum() * 0.0
+
+    selected = target[valid]
+    if not bool(torch.isfinite(selected).all()):
+        raise ValueError(f"{name} target contains NaN or Inf in supervised positions")
+    if bool((selected < 0).any()):
         raise ValueError(f"{name} target must be non-negative")
-    if bounded_unit and bool((target > 1).any()):
+    if bounded_unit and bool((selected > 1).any()):
         raise ValueError(f"{name} target must be in [0, 1]")
-    return F.smooth_l1_loss(prediction.float(), target.float())
+    return F.smooth_l1_loss(prediction.float()[valid], selected.float())
 
 
 def compute_cognitive_loss(
@@ -154,11 +172,14 @@ def compute_cognitive_loss(
     )
     uncertainty = _regression_loss(
         output.uncertainty, targets.uncertainty, name="uncertainty",
-        device=output.uncertainty.device, bounded_unit=True,
+        device=output.uncertainty.device,
+        mask=targets.uncertainty_mask,
+        bounded_unit=True,
     )
     residual = _regression_loss(
         output.residual, targets.residual, name="residual",
         device=output.residual.device,
+        mask=targets.residual_mask,
     )
 
     total = (

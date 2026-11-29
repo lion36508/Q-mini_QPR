@@ -295,6 +295,8 @@ class QMiniLDLTrainer:
                     dst=cognitive_targets.dst.to(self.device) if cognitive_targets.dst is not None else None,
                     uncertainty=cognitive_targets.uncertainty.to(self.device) if cognitive_targets.uncertainty is not None else None,
                     residual=cognitive_targets.residual.to(self.device) if cognitive_targets.residual is not None else None,
+                    uncertainty_mask=cognitive_targets.uncertainty_mask.to(self.device) if cognitive_targets.uncertainty_mask is not None else None,
+                    residual_mask=cognitive_targets.residual_mask.to(self.device) if cognitive_targets.residual_mask is not None else None,
                 )
 
             with self._autocast_context():
