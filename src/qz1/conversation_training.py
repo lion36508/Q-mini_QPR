@@ -244,6 +244,9 @@ class QZ1ConversationTrainer:
                 if output.states is None or len(output.states) != self.model.config.num_layers:
                     raise RuntimeError('Brain did not return one memory state per layer')
                 logits = output.logits
+                # Combine within-chunk and boundary targets before backward;
+                # the recurrent graph must only be traversed once per chunk.
+                chunk_loss_sum = None
                 if end - start > 1:
                     within_logits = logits[:, :-1, :]
                     within_targets = chunk_labels[:, 1:]
@@ -253,13 +256,11 @@ class QZ1ConversationTrainer:
                         & within_targets.ne(IGNORE_INDEX)
                     )
                     if bool(within_valid.any()):
-                        loss_sum = F.cross_entropy(
+                        chunk_loss_sum = F.cross_entropy(
                             within_logits[within_valid],
                             within_targets[within_valid].to(dtype=torch.long),
                             reduction='sum',
                         )
-                        (loss_sum / float(total_targets)).backward()
-                        accumulated_loss = accumulated_loss + loss_sum.detach().float()
 
                 # Include exactly one prediction across each chunk boundary.
                 if end < time:
@@ -267,14 +268,19 @@ class QZ1ConversationTrainer:
                     next_mask = attention_mask.index_select(0, active_rows)[:, end]
                     boundary_valid = chunk_mask[:, -1] & next_mask & next_labels.ne(IGNORE_INDEX)
                     if bool(boundary_valid.any()):
-                        loss_sum = F.cross_entropy(
+                        boundary_loss = F.cross_entropy(
                             logits[:, -1, :][boundary_valid],
                             next_labels[boundary_valid].to(dtype=torch.long),
                             reduction='sum',
                         )
-                        (loss_sum / float(total_targets)).backward()
-                        accumulated_loss = accumulated_loss + loss_sum.detach().float()
+                        chunk_loss_sum = (
+                            boundary_loss if chunk_loss_sum is None
+                            else chunk_loss_sum + boundary_loss
+                        )
 
+                if chunk_loss_sum is not None:
+                    (chunk_loss_sum / float(total_targets)).backward()
+                    accumulated_loss = accumulated_loss + chunk_loss_sum.detach().float()
                 # Carry numerical memory forward but detach graph at TBPTT boundary.
                 recurrent_states = tuple(state.detach() for state in output.states)
                 live_rows = active_rows
