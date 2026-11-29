@@ -17,6 +17,9 @@ if torch is not None:
     from qz1.brain_memory_40m import MAXIMUM_PARAMETERS, MINIMUM_PARAMETERS
     from qz1.package_integrity import verify_package_integrity
     from qz1.generation_40m import load_qz1_model_from_package
+    from scripts.init_qz1_40m_training_workspace import initialize_workspace
+    from qz1_training.checkpoints import export_model_weights
+    from qz1_training.inference import load_trained_qz1_model
 
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
@@ -169,6 +172,58 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 loaded_metadata["session_fingerprint"],
             )
             self.assertEqual(loaded_tokenizer.fingerprint, manifest["tokenizer_fingerprint"])
+
+            # Training artifacts live in a separate workspace. Only a
+            # weights-only export crosses back into model inference.
+            training_dir = initialize_workspace(
+                output.parent / "QZ1-40M-Training",
+                model_package=folder,
+            )
+            latest_weights = (
+                training_dir / "checkpoints" / "latest_model_weights.pt"
+            )
+            weights_digest = export_model_weights(
+                loaded_model,
+                latest_weights,
+                step=1,
+                tokenizer_fingerprint=loaded_tokenizer.fingerprint,
+            )
+            training_status = {
+                "format": "qz1-training-status-v1",
+                "status": "training_in_progress",
+                "model_package_manifest_sha256": manifest_hash,
+                "tokenizer_fingerprint": loaded_tokenizer.fingerprint,
+                "device": "cpu",
+                "precision": "float32",
+                "latest_model_weights": "checkpoints/latest_model_weights.pt",
+                "latest_model_weights_sha256": weights_digest,
+                "latest_model_weights_step": 1,
+            }
+            (training_dir / "training_status.json").write_text(
+                json.dumps(training_status), encoding="utf-8"
+            )
+            resumed_model, resumed_tokenizer, resumed_metadata = (
+                load_trained_qz1_model(folder, training_dir)
+            )
+            self.assertTrue(resumed_metadata["trained"])
+            self.assertFalse(resumed_metadata["validated"])
+            self.assertEqual(resumed_metadata["weights_kind"], "latest")
+            self.assertEqual(resumed_metadata["step"], 1)
+            self.assertEqual(
+                resumed_tokenizer.fingerprint, loaded_tokenizer.fingerprint
+            )
+            self.assertEqual(
+                resumed_model.session_fingerprint,
+                resumed_metadata["session_fingerprint"],
+            )
+
+            # A tampered export must never be accepted by the inference loader.
+            training_status["latest_model_weights_sha256"] = "0" * 64
+            (training_dir / "training_status.json").write_text(
+                json.dumps(training_status), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                load_trained_qz1_model(folder, training_dir)
 
             checksum_lines = (folder / "SHA256SUMS").read_text(
                 encoding="utf-8"
