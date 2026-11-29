@@ -95,6 +95,18 @@ class CayleyMultiPoleMemoryTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(alpha_scale.grad).all())
         self.assertTrue(torch.isfinite(beta_shift.grad).all())
 
+    def test_multipole_memory_rejects_nonfinite_hidden_and_initial_state(self):
+        memory = CayleyMultiPoleMemory(16, 2, 4, 4, num_poles=2)
+        hidden = torch.randn(1, 3, 16)
+        bad_hidden = hidden.clone()
+        bad_hidden[0, 1, 2] = float("nan")
+        with self.assertRaisesRegex(ValueError, "hidden contains NaN or Inf"):
+            memory(bad_hidden)
+        bad_state = torch.zeros(1, 2, 4, 4)
+        bad_state[0, 0, 0, 0] = float("inf")
+        with self.assertRaisesRegex(ValueError, "initial_states\\[0\\] contains NaN or Inf"):
+            memory(hidden, initial_states=(bad_state, None))
+
     def test_recurrent_poles_continue_across_chunks(self):
         torch.manual_seed(402)
         memory = CayleyMultiPoleMemory(16, 2, 4, 4, num_poles=3).eval()
