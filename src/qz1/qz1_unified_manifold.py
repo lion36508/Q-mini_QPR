@@ -506,17 +506,23 @@ class QZ1UnifiedManifoldLM(nn.Module):
         ).reshape(batch * time, 4, width)
         phases = 2.0 * math.pi * torch.sigmoid(self.phase_projection(concepts).squeeze(-1))
         binding = self.phase_binding(concepts, phases)
-        diffusion: SheafDiffusionOutput = self.sheaf.diffuse(
-            binding.bound_vectors, steps=self.config.topology_diffusion_steps
-        )
-        sheaf_output = self.sheaf(diffusion.states)
         edges = self.sheaf.edges
         phase_delta = binding.phases[:, edges[:, 0]] - binding.phases[:, edges[:, 1]]
         phase_gates = (0.5 * (1.0 + torch.cos(phase_delta))).clamp(0.0, 1.0)
-        phase_energy = 0.5 * (
-            sheaf_output.edge_residuals.square().sum(dim=-1) * phase_gates
-        ).sum(dim=-1)
-        node_weights = binding.phase_weights.mean(dim=-1)
+        diffusion: SheafDiffusionOutput = self.sheaf.diffuse(
+            binding.bound_vectors,
+            steps=self.config.topology_diffusion_steps,
+            edge_weights=phase_gates,
+        )
+        sheaf_output = self.sheaf(diffusion.states, edge_weights=phase_gates)
+        phase_energy = sheaf_output.energy
+        # The mean incoming phase weight is the contribution each concept
+        # receives from the other concepts; normalize it for stable pooling.
+        node_mass = binding.phase_weights.mean(dim=1)
+        total_mass = node_mass.sum(dim=-1, keepdim=True)
+        normalized_mass = node_mass / total_mass.clamp_min(1e-6)
+        uniform_mass = torch.full_like(node_mass, 1.0 / node_mass.shape[-1])
+        node_weights = torch.where(total_mass > 1e-6, normalized_mass, uniform_mass)
         manifold = (
             diffusion.states * node_weights.unsqueeze(-1)
         ).sum(dim=1).reshape(batch, time, width)
