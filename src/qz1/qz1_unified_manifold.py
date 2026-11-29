@@ -789,11 +789,8 @@ class QZ1UnifiedManifoldLM(nn.Module):
         )
         valid_weights = valid_mask.to(dtype=result.plasticity_gain.dtype)
         per_token_gain = result.plasticity_gain.mean(dim=(-1, -2))
-        mean_gain = (
-            ((per_token_gain - 1.0) * valid_weights).sum(dim=1)
-            / valid_weights.sum(dim=1).clamp_min(1.0)
-        )
-        residual_gate = 0.05 * torch.tanh(mean_gain)
+        residual_gate = 0.05 * torch.tanh(per_token_gain - 1.0)
+        residual_gate = residual_gate * valid_weights
         hidden = hidden + residual_gate.unsqueeze(-1) * self.neuromod_projection(hidden)
         return hidden, result
 
