@@ -50,6 +50,7 @@ def _classification_loss(
     *,
     name: str,
     ignore_index: int,
+    token_mask: Optional[Tensor] = None,
 ) -> Tensor:
     if not isinstance(targets, Tensor):
         raise TypeError(f"{name} targets must be a torch.Tensor")
@@ -59,6 +60,12 @@ def _classification_loss(
         raise TypeError(f"{name} targets must use torch.int32 or torch.int64")
     if targets.device != logits.device:
         raise ValueError(f"{name} targets and logits must share a device")
+    if token_mask is not None:
+        if not isinstance(token_mask, Tensor) or token_mask.shape != targets.shape:
+            raise ValueError(f"{name} token_mask must have shape [batch, time]")
+        if token_mask.dtype != torch.bool or token_mask.device != logits.device:
+            raise TypeError(f"{name} token_mask must be boolean and share logits device")
+        targets = targets.masked_fill(~token_mask, ignore_index)
     invalid = (targets != ignore_index) & (
         (targets < 0) | (targets >= logits.shape[-1])
     )
@@ -81,6 +88,7 @@ def _regression_loss(
     name: str,
     device: torch.device,
     mask: Optional[Tensor] = None,
+    token_mask: Optional[Tensor] = None,
     bounded_unit: bool = False,
 ) -> Tensor:
     if target is None:
@@ -104,6 +112,12 @@ def _regression_loss(
         if mask.device != device or mask.dtype != torch.bool:
             raise TypeError(f"{name} mask must be boolean and share prediction device")
         valid = mask
+    if token_mask is not None:
+        if not isinstance(token_mask, Tensor) or token_mask.shape != prediction.shape:
+            raise ValueError(f"{name} token_mask must have shape [batch, time]")
+        if token_mask.device != device or token_mask.dtype != torch.bool:
+            raise TypeError(f"{name} token_mask must be boolean and share prediction device")
+        valid = valid & token_mask
     if not bool(valid.any()):
         return prediction.sum() * 0.0
 
@@ -127,10 +141,16 @@ def compute_cognitive_loss(
     register_weight: float = 1.0,
     uncertainty_weight: float = 0.1,
     residual_weight: float = 0.1,
+    token_mask: Optional[Tensor] = None,
 ) -> CognitiveLossOutput:
     """Compute trace-supervised action, instruction, and calibration losses."""
     if not isinstance(targets, CognitiveTargets):
         raise TypeError("targets must be a CognitiveTargets instance")
+    if token_mask is not None:
+        if not isinstance(token_mask, Tensor) or token_mask.shape != output.action_logits.shape[:2]:
+            raise ValueError("token_mask must have shape [batch, time]")
+        if token_mask.dtype != torch.bool or token_mask.device != output.action_logits.device:
+            raise TypeError("token_mask must be boolean and share output device")
     for weight, name in (
         (action_weight, "action_weight"),
         (opcode_weight, "opcode_weight"),
@@ -148,38 +168,40 @@ def compute_cognitive_loss(
 
     action = _classification_loss(
         output.action_logits, targets.actions,
-        name="action", ignore_index=ignore_index,
+        name="action", ignore_index=ignore_index, token_mask=token_mask,
     )
     opcode = (
         _classification_loss(output.opcode_logits, targets.opcodes,
-                             name="opcode", ignore_index=ignore_index)
+                             name="opcode", ignore_index=ignore_index, token_mask=token_mask)
         if targets.opcodes is not None else output.opcode_logits.sum() * 0.0
     )
     src1 = (
         _classification_loss(output.src1_logits, targets.src1,
-                             name="src1", ignore_index=ignore_index)
+                             name="src1", ignore_index=ignore_index, token_mask=token_mask)
         if targets.src1 is not None else output.src1_logits.sum() * 0.0
     )
     src2 = (
         _classification_loss(output.src2_logits, targets.src2,
-                             name="src2", ignore_index=ignore_index)
+                             name="src2", ignore_index=ignore_index, token_mask=token_mask)
         if targets.src2 is not None else output.src2_logits.sum() * 0.0
     )
     dst = (
         _classification_loss(output.dst_logits, targets.dst,
-                             name="dst", ignore_index=ignore_index)
+                             name="dst", ignore_index=ignore_index, token_mask=token_mask)
         if targets.dst is not None else output.dst_logits.sum() * 0.0
     )
     uncertainty = _regression_loss(
         output.uncertainty, targets.uncertainty, name="uncertainty",
         device=output.uncertainty.device,
         mask=targets.uncertainty_mask,
+        token_mask=token_mask,
         bounded_unit=True,
     )
     residual = _regression_loss(
         output.residual, targets.residual, name="residual",
         device=output.residual.device,
         mask=targets.residual_mask,
+        token_mask=token_mask,
     )
 
     total = (
