@@ -52,15 +52,19 @@ output.joint_loss.backward()
    The two-compartment dendrite combines bottom-up token state with that
    planner context.
 5. Four per-token concepts enter Kuramoto phase binding and the existing
-   edge-specific cellular sheaf. Phase-derived edge gates weight the
-   consistency residual; the sheaf diffusion call freezes its edge weights
-   and restriction maps for that diffusion segment.
+   edge-specific cellular sheaf. Circular phase gates are passed directly as
+   the sheaf's edge weights, then held fixed together with restriction maps
+   during the diffusion segment. Their gradients remain connected to the
+   oscillator phases.
 6. A contact Hamiltonian flow refines each token state toward the planner
    state. It integrates qdot=p, pdot=-(q-goal)-gamma*p and
    Sdot=0.5*mean(p**2)-0.5*mean((q-goal)**2)-gamma*S with RK4.
 7. Neuromodulatory gain control advances from left to right over the token
-   sequence. The final controller output, ACC conflict energy and cognitive
-   energy report are computed from the refined states.
+   sequence before the multi-pole memory update. Its per-pole alpha/beta
+   outputs directly replace each pole's local decay/write gates, so the
+   recurrent update is gain-controlled rather than merely diagnosed. The
+   final controller output, ACC conflict energy and cognitive energy report
+   are computed from the refined states.
 8. The existing v4 final normalization and vocabulary head produce logits.
    Labels retain the repository's next-token shift: logits at t predict
    labels at t+1.
