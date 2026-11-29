@@ -190,6 +190,8 @@ def build_package(
         model = build_qz1_40m_model(seed=seed)
         if any(parameter.device.type != "cpu" for parameter in model.parameters()):
             raise RuntimeError("model builder must create every model parameter on CPU")
+        if any(parameter.dtype != torch.float32 for parameter in model.parameters()):
+            raise RuntimeError("initial model package must use FP32 weights")
         parameter_count = model.parameter_count()
         if not MINIMUM_PARAMETERS <= parameter_count <= MAXIMUM_PARAMETERS:
             raise RuntimeError(
@@ -200,6 +202,8 @@ def build_package(
         config_payload = {
             "format": "qz1-brain-memory-model-config-v1",
             "architecture": "QZ1-Brain-Memory-40M",
+            "build_device": "cpu",
+            "initial_weight_dtype": "float32",
             "target_parameters": TARGET_PARAMETERS,
             "actual_parameters": parameter_count,
             "parameter_tolerance": [MINIMUM_PARAMETERS, MAXIMUM_PARAMETERS],
