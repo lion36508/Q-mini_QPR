@@ -202,6 +202,9 @@ class TestQZ1BrainStandalone(unittest.TestCase):
         contaminated["last_pred_next_obs"] = torch.full_like(
             contaminated["last_pred_next_obs"], float("nan")
         )
+        contaminated["last_pred_next_vit"] = torch.full_like(
+            contaminated["last_pred_next_vit"], float("nan")
+        )
         contaminated["phase_state"] = torch.full_like(
             contaminated["phase_state"], float("nan")
         )
@@ -233,7 +236,57 @@ class TestQZ1BrainStandalone(unittest.TestCase):
             self.assertTrue(torch.isfinite(value.error_variance).all())
         self.assertTrue(torch.isfinite(memory["previous_uncertainty"]).all())
         self.assertTrue(torch.isfinite(memory["last_pred_next_obs"]).all())
+        self.assertTrue(torch.isfinite(memory["last_pred_next_vit"]).all())
         self.assertTrue(torch.isfinite(memory["phase_state"]).all())
+
+
+    def test_vitals_prediction_error_drives_intrinsic_surprise(self) -> None:
+        brain = QZ1CognitiveBrain(
+            make_config(enable_neuromod=False)
+        ).eval()
+        packet = SensoryPacket(
+            obs=torch.randn(2, 1, 5),
+            prev_action=torch.zeros(2, 1, 3),
+            vitals=torch.randn(2, 1, 4),
+        )
+        matched_state = brain.initial_memory_state(2)
+        matched_state["last_pred_next_obs"] = packet.obs[:, 0].clone()
+        matched_state["last_pred_next_vit"] = packet.vitals[:, 0].clone()
+        matched_state["has_last_prediction"] = torch.ones(
+            2, dtype=torch.bool
+        )
+        mismatched_state = dict(matched_state)
+        mismatched_state["last_pred_next_vit"] = (
+            packet.vitals[:, 0] + 20.0
+        )
+
+        with torch.no_grad():
+            matched = brain(packet, memory_state=matched_state)
+            mismatched = brain(packet, memory_state=mismatched_state)
+
+        self.assertTrue(torch.allclose(
+            matched.aux_losses["prediction_surprise"],
+            torch.nn.functional.softplus(
+                brain.vitals_stress_head(
+                    brain.vitals_stress_norm(packet.vitals[:, 0])
+                )
+            ).squeeze(-1),
+            atol=1.0e-5,
+            rtol=1.0e-5,
+        ))
+        self.assertTrue(bool((
+            mismatched.aux_losses["prediction_surprise"]
+            > matched.aux_losses["prediction_surprise"]
+        ).all()))
+        self.assertTrue(bool((
+            mismatched.uncertainty > matched.uncertainty
+        ).all()))
+        self.assertTrue(torch.allclose(
+            mismatched.memory_state["last_pred_next_vit"],
+            mismatched.pred_next_vit[:, -1],
+            atol=0.0,
+            rtol=0.0,
+        ))
 
     def test_numerical_and_grad_health(self) -> None:
         brain = QZ1CognitiveBrain(make_config())
