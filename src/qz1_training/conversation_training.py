@@ -183,7 +183,7 @@ def load_initial_checkpoint(
     if not tokenizer_fingerprint:
         raise ValueError("tokenizer_fingerprint is required")
     payload = torch.load(Path(path), map_location="cpu", weights_only=True)
-    if not isinstance(payload, dict) or payload.get("format") != "qz1-brain-memory-initial-checkpoint-v1":
+    if not isinstance(payload, dict) or payload.get("format") != "qz1-brain-memory-initial-weights-v1":
         raise ValueError("unsupported initial model checkpoint")
     if payload.get("architecture") != "QZ1-Brain-Memory-40M":
         raise ValueError("initial checkpoint architecture mismatch")
@@ -193,8 +193,8 @@ def load_initial_checkpoint(
         raise ValueError("initial checkpoint parameter count mismatch")
     if payload.get("model_config") != asdict(model.config):
         raise ValueError("initial checkpoint model configuration mismatch")
-    if payload.get("trained") is not False or payload.get("global_step") != 0:
-        raise ValueError("expected an untrained step-zero initialization checkpoint")
+    if any(key in payload for key in ("optimizer_state", "scheduler_state", "dataset_fingerprint", "data_cursor")):
+        raise ValueError("initial model artifact must not contain training state")
     model.load_state_dict(payload["model_state"], strict=True)
 
 
