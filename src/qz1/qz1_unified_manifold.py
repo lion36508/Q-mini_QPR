@@ -548,7 +548,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
             previous = current if index == 0 else current_uncertainty[:, index - 1]
             prediction_error = (
                 preliminary_control.residual[:, index]
-                + (hidden[:, index] - base_hidden[:, index]).square().mean(dim=-1).sqrt()
+                + (hidden[:, index] - base_hidden[:, index]).square().mean(dim=-1)
             )
             modulated: NeuromodulatorOutput = self.neuromodulator(
                 hidden[:, index], prediction_error, previous, current,
