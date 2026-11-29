@@ -11,6 +11,12 @@ from qz1.quantization import (
     quantize_groupwise,
     quantize_symbol,
     unpack_base5,
+    CODEBOOK_ID_V2,
+    decode_csd_scale,
+    encode_csd_scale,
+    pack_scale6bit,
+    quantize_symbol_v2,
+    unpack_scale6bit,
 )
 
 
@@ -41,6 +47,99 @@ class QuantizeSymbolTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(TypeError):
                     quantize_symbol(value)
+
+
+class QuantizeSymbolV2Tests(unittest.TestCase):
+    def test_versioned_tie_policy_and_v1_compatibility(self):
+        self.assertEqual(CODEBOOK_ID_V2, "qz1-five-level-v2")
+        cases = {
+            -1.000001: 0,
+            -1.0: 0,
+            -0.999999: 1,
+            -0.25: 1,
+            -0.249999: 2,
+            0.25: 2,
+            0.250001: 3,
+            1.0: 3,
+            1.000001: 4,
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(quantize_symbol_v2(value), expected)
+        # Version 1 has a different exact -1.0 tie; keep it unchanged.
+        self.assertEqual(quantize_symbol(-1.0), 1)
+        self.assertEqual(quantize_symbol_v2(-1.0), 0)
+
+    def test_v2_rejects_nonfinite_and_non_numeric(self):
+        for value in (math.nan, math.inf, -math.inf):
+            with self.assertRaises(ValueError):
+                quantize_symbol_v2(value)
+        for value in (True, "0.5", None):
+            with self.assertRaises(TypeError):
+                quantize_symbol_v2(value)
+
+
+class CSDScaleTests(unittest.TestCase):
+    def test_all_64_codes_decode_and_round_trip_through_bitstream(self):
+        codes = tuple(range(64))
+        decoded_scales = tuple(decode_csd_scale(code) for code in codes)
+        self.assertEqual(len(decoded_scales), 64)
+        self.assertTrue(all(math.isfinite(scale) and scale > 0 for scale in decoded_scales))
+        self.assertEqual(min(decoded_scales), 2.0 ** -12)
+        self.assertEqual(max(decoded_scales), 14.0)
+        for count in (1, 2, 3, 4, 5, 17, 65):
+            original = tuple((index * 17 + 9) % 64 for index in range(count))
+            packed = pack_scale6bit(original)
+            self.assertEqual(len(packed), ((count + 3) // 4) * 3)
+            self.assertEqual(unpack_scale6bit(packed, count), original)
+
+    def test_scale_encode_thresholds_and_exponent_edges(self):
+        # Exact powers of two map to mantissa 1.0.
+        for exponent in range(-12, 4):
+            scale = 2.0 ** exponent
+            code = encode_csd_scale(scale)
+            self.assertAlmostEqual(decode_csd_scale(code), scale, places=15)
+        # Midpoint thresholds use the explicitly specified lower/higher bins.
+        base = 1.0
+        e = -1
+        for ratio, expected_mantissa in (
+            (1.117999, 1.0),
+            (1.1180, 1.25),
+            (1.369299, 1.25),
+            (1.3693, 1.5),
+            (1.620199, 1.5),
+            (1.6202, 1.75),
+        ):
+            actual = decode_csd_scale(encode_csd_scale(base * ratio * (2.0 ** e)))
+            self.assertAlmostEqual(actual, expected_mantissa * (2.0 ** e), places=12)
+
+    def test_high_end_representation_saturates_explicitly_at_14(self):
+        self.assertEqual(decode_csd_scale(encode_csd_scale(14.0)), 14.0)
+        self.assertEqual(decode_csd_scale(encode_csd_scale(16.0)), 14.0)
+        self.assertEqual(decode_csd_scale(encode_csd_scale(100.0)), 14.0)
+        self.assertEqual(decode_csd_scale(encode_csd_scale(2.0 ** -20)), 2.0 ** -12)
+
+    def test_scale_encode_rejects_invalid_values(self):
+        for value in (0.0, -1.0, math.nan, math.inf, -math.inf):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                encode_csd_scale(value)
+        for code in (-1, 64):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                decode_csd_scale(code)
+        with self.assertRaises(TypeError):
+            decode_csd_scale(True)
+
+    def test_scale_packer_rejects_noncanonical_padding_and_bad_lengths(self):
+        with self.assertRaises(ValueError):
+            unpack_scale6bit(b"\x00\x00\x01", 1)
+        with self.assertRaises(ValueError):
+            unpack_scale6bit(b"\x00\x00", 1)
+        with self.assertRaises(ValueError):
+            unpack_scale6bit(b"", -1)
+        with self.assertRaises(ValueError):
+            pack_scale6bit((64,))
+        with self.assertRaises(TypeError):
+            pack_scale6bit((True,))
 
 
 class GroupwiseQuantizationTests(unittest.TestCase):
