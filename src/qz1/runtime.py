@@ -155,6 +155,22 @@ class QMiniLDLV4Runtime:
         )
 
 
+    def evaluate_arithmetic_prompt(self, prompt: str):
+        """Evaluate the supported arithmetic grammar through an isolated exact ALU.
+
+        This deterministic front-end is intentionally narrower than general
+        language understanding. It never executes generated code and does not
+        mutate the runtime's persistent controller scratchpad.
+        """
+        from .math_parser import execute_arithmetic_prompt
+
+        return execute_arithmetic_prompt(
+            prompt,
+            register_count=self.scratchpad.register_count,
+            max_integer_bits=self.scratchpad.max_integer_bits,
+            max_program_steps=self.scratchpad.max_program_steps,
+        )
+
     def observe_thinking_step(
         self, uncertainty: float, residual: float
     ) -> HaltingDecision:
