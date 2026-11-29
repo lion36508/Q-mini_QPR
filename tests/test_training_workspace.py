@@ -7,6 +7,15 @@ from pathlib import Path
 
 from scripts.init_qz1_40m_training_workspace import initialize_workspace
 
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
+
+if torch is not None:
+    from qz1_training.workspace import verify_workspace_binding
 
 class QZ1TrainingWorkspaceTests(unittest.TestCase):
     def make_model_package(self, root):
@@ -56,6 +65,25 @@ class QZ1TrainingWorkspaceTests(unittest.TestCase):
                 (model / "manifest.json").read_text(encoding="utf-8"),
                 original_manifest,
             )
+
+    def test_workspace_binding_detects_model_manifest_and_metadata_changes(self):
+        if torch is None:
+            self.skipTest("optional PyTorch training package is not installed")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model, _ = self.make_model_package(root)
+            training = initialize_workspace(
+                root / "training", model_package=model
+            )
+            binding = verify_workspace_binding(training, model)
+            self.assertEqual(binding["parameter_count"], 39_989_240)
+
+            workspace_file = training / "workspace.json"
+            workspace = json.loads(workspace_file.read_text(encoding="utf-8"))
+            workspace["parameter_count"] += 1
+            workspace_file.write_text(json.dumps(workspace), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not bound to this immutable"):
+                verify_workspace_binding(training, model)
 
     def test_workspace_refuses_overwrite_without_explicit_request(self):
         with tempfile.TemporaryDirectory() as directory:
