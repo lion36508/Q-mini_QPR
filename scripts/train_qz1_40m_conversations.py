@@ -516,6 +516,16 @@ def main() -> int:
     cursor = {"epoch": 0, "batch_index": 0}
     best_validation_loss = float("inf")
     best_payload = None
+    if (
+        not args.overwrite_checkpoint
+        and not checkpoint_path.is_file()
+        and isinstance(training_status.get("global_step"), int)
+        and not isinstance(training_status.get("global_step"), bool)
+        and training_status.get("global_step", 0) > 0
+    ):
+        raise ValueError(
+            "training status reports progress but latest checkpoint is missing"
+        )
     if args.overwrite_checkpoint:
         for stale in (
             checkpoint_path,
@@ -529,6 +539,23 @@ def main() -> int:
             if stale.is_file():
                 stale.unlink()
     elif checkpoint_path.is_file():
+        expected_checkpoint_digest = training_status.get("latest_checkpoint_sha256")
+        if (
+            training_status.get("latest_checkpoint") != "checkpoints/latest_checkpoint.pt"
+            or not isinstance(expected_checkpoint_digest, str)
+            or len(expected_checkpoint_digest) != 64
+            or any(character not in "0123456789abcdef" for character in expected_checkpoint_digest)
+            or sha256_file(checkpoint_path) != expected_checkpoint_digest
+        ):
+            raise ValueError(
+                "latest training checkpoint is not authenticated by training_status.json"
+            )
+        if training_status.get("dataset_fingerprint") != dataset_fingerprint:
+            raise ValueError("training status dataset fingerprint mismatch")
+        if training_status.get("tokenizer_fingerprint") != tokenizer.fingerprint:
+            raise ValueError("training status tokenizer fingerprint mismatch")
+        if training_status.get("device") != "cpu" or training_status.get("precision") != "float32":
+            raise ValueError("refusing to resume a non-CPU-FP32 training workspace")
         restored = trainer.load_checkpoint(checkpoint_path)
         if restored is not None:
             cursor = restored
