@@ -183,6 +183,8 @@ def main() -> int:
     state_path = stage4_dir / "sleep_state.pt"
     status_path = stage4_dir / "sleep_status.json"
     weights_path = stage4_dir / "consolidated_model_weights.pt"
+    if any(path.is_symlink() for path in (state_path, status_path, weights_path)):
+        raise ValueError("Stage-4 state, status and weight files cannot be symlinks")
     status = {
         "format": "qz1-stage4-sleep-status-v1",
         "status": "not_started",
