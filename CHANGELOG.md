@@ -3,6 +3,22 @@
 All notable project changes are recorded here. Version numbers refer to the
 reference software package, not to the historical Q-Mini model or .qma archive.
 
+## [0.3.0] - 2026-11-29
+
+### Added
+- Optional PyTorch differentiable multi-head Block-Cayley Delta memory.
+- Content-conditioned pairwise 2x2 Cayley rotations with O(H*d_k) rotation/gate parameters.
+- Strictly contractive decay cap and bounded delta write gates.
+- Attention-free QMiniLDLBlock with pre-norm memory path and position-wise SwiGLU.
+- Tests for baseline parity, orthogonality, exact overwrite, gradients, gradcheck,
+  long-sequence state bounds, mixed precision, non-finite propagation, and causality.
+- Separate CPU PyTorch CI job; core package remains free of mandatory Torch dependency.
+
+### Explicit limits
+- This is a trainable block, not a complete model or end-to-end trainer.
+- No tokenizer, optimizer/checkpoint orchestration, optimized CPU/GPU kernel,
+  archive loader, or quality benchmark is included.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

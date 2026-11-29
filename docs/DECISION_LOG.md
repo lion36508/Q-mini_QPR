@@ -30,19 +30,19 @@ Decisions are versioned here so that future contributors do not silently change 
 **Reason:** Prevents accidental cross-session leakage and makes tests reproducible.  
 **Consequence:** Persistent memory requires an explicit separate feature, API, and user-controlled retention policy.
 
-## ADR-005 — Nano-2M starts without hybrid attention
-
-**Status:** Proposed baseline choice  
-**Decision:** First validate the pure recurrent/delta design.  
-**Reason:** Isolates the central memory hypothesis and keeps the smallest test tractable.  
-**Consequence:** Attention is an optional later tier, not a hidden fallback.
-
-## ADR-006 — Hybrid GQA is an ablation, not a universal 3:1 rule
+## ADR-005 — Q-Mini-LDL is attention-free
 
 **Status:** Accepted  
-**Decision:** Compare all-Delta, 3:1, and alternative ratios when the Nano-10M tier is ready.  
-**Reason:** Qwen3-Next's 3:1 mixture is a result for its own system, not proof of an optimal ratio for every model.  
-**Consequence:** Cache and quality claims require exact layer/head/dtype accounting.
+**Decision:** No self-attention, cross-attention, or GQA modules are permitted in the Q-Mini-LDL model graph.  
+**Reason:** The defining architecture is recurrent/liquid computation with delta fast memory, not a Transformer hybrid.  
+**Consequence:** Transformer models may be external evaluation baselines only. They are not fallback layers or optional hidden paths inside Q-Mini-LDL.
+
+## ADR-006 — Structured Cayley transport precedes dense rotation optimization
+
+**Status:** Accepted for the first trainable prototype  
+**Decision:** Use content-conditioned 2x2 pairwise Cayley blocks as the trainable rotation path; keep dense Cayley as a mathematical reference.  
+**Reason:** The pairwise form avoids a dense d_k-by-d_k solve at every token and preserves orthogonality by construction.  
+**Consequence:** It restricts direct mixing between channel pairs. Dense/low-rank alternatives require separate experiments and parity tests.
 
 ## ADR-007 — Fixed-depth controls are mandatory for adaptive depth
 
@@ -92,3 +92,11 @@ Decisions are versioned here so that future contributors do not silently change 
 **Decision:** Use separate compatibility identifiers for architecture, archive container, and tokenizer.  
 **Reason:** Each can change independently and has different migration risk.  
 **Consequence:** Any incompatible change must fail closed unless a versioned migration exists.
+
+
+## ADR-014 — PyTorch is an optional model-development dependency
+
+**Status:** Accepted  
+**Decision:** Keep the standard-library reference package importable without PyTorch; place differentiable training modules behind the optional `torch` extra.  
+**Reason:** The codec and mathematical oracle stay lightweight while model development uses an established open-source autograd framework.  
+**Consequence:** CI has a core dependency-free matrix and a separate CPU PyTorch test job.

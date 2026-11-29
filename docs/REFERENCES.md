@@ -83,13 +83,13 @@ https://arxiv.org/abs/2611.11223
 - Reports native SwiGLU gate training for fixed-budget activation sparsity on 1B–8B LLaMA models.
 - The supplied report's 75–85% figures belong to those experimental conditions and must not be presented as achieved Nano-2M/Edge-35M results.
 
-## 8. Hybrid Gated DeltaNet and attention
+## 8. External hybrid-attention architectures (comparison context only)
 
 **Qwen team.** “Qwen3-Next.” Technical blog / model announcement.  
 https://qwen.ai/blog?id=qwen3-next
 
 - Describes a hybrid Gated DeltaNet + gated-attention architecture and reports a 3:1 layer mixture in that model family.
-- This is a product/model-specific finding, not proof that the same ratio is best for every Q-Mini-LDL tier.
+- This is a product/model-specific finding, not proof that the same ratio is best for every model. Q-Mini-LDL explicitly excludes self-attention/GQA from its model graph; this citation is retained only as external comparison context.
 
 ## 9. Sliding-window variants of delta memory
 

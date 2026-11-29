@@ -2,7 +2,7 @@
 """Q-miu QZ1 reference primitives.
 
 This package exposes small deterministic reference kernels. It is not a
-loader for the historical QMA archive and does not implement a full model.
+loader for the historical QMA archive and does not implement a full model; optional PyTorch blocks live in separate modules.
 """
 from .cayley_delta import cayley_delta_update, cayley_rotation
 from .delta_memory import delta_update, read_memory, zero_state
@@ -33,4 +33,4 @@ __all__ = [
     "zero_state",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

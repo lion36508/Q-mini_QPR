@@ -1,7 +1,7 @@
 # Implementation status and compatibility boundary
 
-**Release:** QZ1 reference foundation 0.2.0  
-**Status:** Executable reference kernels; not a complete AI model.
+**Release:** QZ1 reference foundation 0.3.0  
+**Status:** Executable reference kernels plus an experimental differentiable PyTorch model block; not a complete AI model.
 
 ## Implemented in this milestone
 
@@ -11,7 +11,9 @@
 | Base-5 codec | Three code IDs per byte, canonical zero padding, explicit symbol count | Reconcile against a verified archive specification |
 | Original delta memory | Sequential 2D gated delta-rule update and matrix read | Numeric parity against framework kernels |
 | Cayley rotation | Dense real-skew Cayley transform computed by partial-pivoted solve | Randomized orthogonality, conditioning and half-turn stress tests |
-| Cayley-Delta memory | Orthogonal key-space transport followed by gated delta update | Independent PyTorch/NumPy parity, gradients, long-sequence tests |
+| Cayley-Delta memory | Dense orthogonal key-space reference update | Independent framework parity, gradients, long-sequence tests |
+| Block-Cayley delta memory | Trainable multi-head 2x2 Cayley rotations, content-conditioned alpha/beta gates, sequential state update | CPU PyTorch forward/backward, exact overwrite, orthogonality, gradcheck, causality and long-sequence tests |
+| QMiniLDLBlock | Pre-norm memory block plus position-wise SwiGLU residual path; no self-attention | Forward/backward, state shape and future-token isolation tests |
 | Package | Installable Python package, Python 3.10+, zero runtime dependencies | Build/install across supported operating systems |
 | Tests | Boundary, exhaustive packing, matrix identity, Cayley invariants and invalid-input tests | Property tests, fuzzing, coverage and sustained numerical stress |
 
@@ -56,11 +58,21 @@ The experimental update is:
 
 Omega must be real and skew-symmetric; key must be unit-normalized. The reference uses a dense partial-pivoted solve and has no third-party runtime dependency. See the [Cayley-Delta contract](CAYLEY_DELTA.md) for proofs, bounds, cost, and test coverage.
 
-This is not an optimized backend or a trainable model layer. The original Delta-Rule remains available for parity comparisons.
+The dense Cayley implementation remains a correctness oracle. The optional PyTorch layer uses structured pairwise rotations and is differentiable, but its sequential Python loop is not yet an optimized accelerator kernel. The original Delta-Rule remains available for parity comparisons.
+
+## PyTorch model-layer contract
+
+Install with `python -m pip install '.[torch]'`. The optional package exposes
+`qz1.torch_memory.BlockCayleyDeltaMemory` and
+`qz1.model_block.QMiniLDLBlock`. Both are experimental. The memory module
+uses per-pair 2x2 Cayley rotations, a strict decay cap `alpha_max < 1`, and
+a write gate `beta = 2*sigmoid(logit)`. It accumulates fp16/bf16 inputs in
+fp32. Training autograd retains sequence intermediates; this implementation
+does not claim O(1) backward memory.
 
 ## Explicitly not implemented yet
 
-There is no language-model graph, tokenizer, archive container, training loop, optimizer, checkpoint manager, data pipeline, generation API, CPU-optimized/GPU backend, model card, benchmark harness, or Hugging Face demo in this milestone.
+There is no complete language/general-purpose model graph, tokenizer, verified legacy archive loader, end-to-end training runner, optimizer/scheduler orchestration, checkpoint manager, data pipeline, generation API, optimized CPU/GPU backend, model card, full benchmark harness, or Hugging Face demo in this milestone. The added QMiniLDLBlock is a trainable building block, not a complete model.
 
 ## Validation command
 
@@ -70,4 +82,4 @@ From the repository root:
     python -m pip install --no-deps .
     python -m unittest discover -s tests -v
 
-The GitHub Actions workflow executes these checks on Python 3.10, 3.11, 3.12 and 3.13.
+The standard GitHub Actions matrix executes these checks on Python 3.10–3.13. A separate CPU PyTorch job installs the optional extra and runs the differentiable model-layer tests.

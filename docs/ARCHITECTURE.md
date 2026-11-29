@@ -2,7 +2,7 @@
 
 **Project:** Q-miu QZ1 🫆  
 **Architecture name:** Q-Mini-LDL (Liquid-Delta-Loop Hybrid)  
-**Document status:** Theoretical design specification; no implementation is implied  
+**Document status:** Design specification with reference kernels and an experimental trainable PyTorch block  
 **Baseline:** Reported Q-Mini five-symbol Add/Sub model
 
 ## 1. Design intent
@@ -13,8 +13,9 @@ Q-Mini-LDL is a proposed hybrid of:
 2. a two-dimensional gated delta-rule fast-weight memory;
 3. a shared recurrent core with selective latent-depth iterations;
 4. sparse gated feed-forward computation;
-5. optional grouped-query attention at larger tiers;
-6. tied output embeddings and optional multi-token prediction.
+5. tied output embeddings and optional multi-token prediction.
+
+Q-Mini-LDL is intentionally attention-free: self-attention/GQA is not part of this model architecture. External attention models may be used only as comparison baselines.
 
 The design separates **slow learned parameters** from **fast test-time memory state**. The fast state is constant with respect to sequence length for fixed model width and head count, but it is not a scalar or free: a head state contains d_v × d_k values and consumes memory proportional to the matrix dimensions. The slow weights store general statistical structure. The fast matrix state stores context-specific key/value associations. Recurrent depth allocates extra compute only where evaluation shows it is useful.
 
@@ -299,19 +300,17 @@ The baseline report states Top-1 routing leaves half the two-expert parameter gr
 
 Use identical token budgets and active-FLOP accounting.
 
-## 9. Optional 3:1 hybrid GQA
+## 9. Attention-free architecture invariant
 
-The report proposes three recurrent/Delta-SSM layers for every one attention layer at Nano-10M and larger scales. Treat this as an ablation, not a fixed universal design. Qwen3-Next reports a 3:1 mixture of Gated DeltaNet and standard attention; that result does not establish that every GQA implementation or small model should use the same ratio.
+The Q-Mini-LDL model graph does not contain self-attention, cross-attention,
+or GQA blocks. Cross-token information flow is provided by causal recurrent
+updates and fast memory. Dense Transformer models may appear in evaluation
+tables only as external baselines; their operators must not be imported into
+the Q-Mini-LDL implementation.
 
-For a standard KV cache, the approximate storage is:
-
-\[
-M_{\mathrm{KV}} =
-2\,L_{\mathrm{attn}}\,T\,N_{\mathrm{KV}}\,d_{\mathrm{head}}\,
-b_{\mathrm{elem}},
-\]
-
-where \(L_{\mathrm{attn}}\) is the number of attention layers, \(T\) context length, \(N_{\mathrm{KV}}\) KV heads, \(d_{\mathrm{head}}\) head dimension, and \(b_{\mathrm{elem}}\) bytes per element. Cache savings cannot be stated until these quantities, batch size, and precision are known.
+Every model-block test must verify that changing a future token cannot change
+earlier outputs. This invariant is part of the architecture contract, not a
+temporary Nano-tier restriction.
 
 ## 10. Multi-token prediction
 
@@ -347,8 +346,8 @@ The supplied report proposes these broad tiers:
 | Tier | Proposed role | Main experiment |
 |---|---|---|
 | Nano-2M | Pure recurrent/delta core, no attention | Quantization, overwrite, parity, context baselines |
-| Nano-10M | Add limited hybrid attention and adaptive loops | Long-context retrieval and loop ablations |
-| Edge-35M | Sparse FFN/shared+routed experts and MTP | Mobile runtime and accuracy/latency Pareto |
+| Nano-10M | Wider attention-free recurrent core and adaptive loops | Long-context retrieval and loop ablations |
+| Edge-35M | Sparse FFN/shared+routed experts and MTP | Mobile runtime and accuracy/latency Pareto without self-attention |
 | Core-387M | Wider hybrid model | Longer reasoning/retrieval evaluations |
 | Frontier-18B-MoE | Large-scale research target | Distributed training and full hardware study |
 
@@ -360,6 +359,7 @@ Parameter counts, layer splits, storage estimates, context lengths, and energy f
 - No claim that a fixed-size fast state guarantees exact arbitrary-length verbatim recall.
 - No claim that five-symbol quantization is better at equal quality or equal bit budget until measured.
 - No claim that Add/Sub accumulation eliminates all multiplications in the model.
+- No self-attention/GQA operators in the Q-Mini-LDL model graph.
 - No claim of measured device energy without physical measurement.
 - No claim of parity/modular counting from a spectral condition alone; test the actual finite-precision network.
 - No migration of old weights into new shapes without a documented conversion and equivalence test.
@@ -384,3 +384,40 @@ The dense reference implementation and detailed proof contract live in
 [CAYLEY_DELTA.md](CAYLEY_DELTA.md). It is not yet a trainable layer and its
 dense linear solve is not an optimized runtime. The original Delta-Rule
 remains the baseline for controlled comparisons.
+
+
+## 15. Trainable attention-free PyTorch reference block
+
+The optional PyTorch extra adds two executable components:
+
+- `BlockCayleyDeltaMemory`: multi-head differentiable fast memory with
+  content-conditioned pairwise 2x2 Cayley rotations and bounded gates;
+- `QMiniLDLBlock`: pre-normalized query/key/value projections, recurrent
+  memory, an output projection, and a position-wise SwiGLU residual path.
+
+For adjacent key channels, define a local skew block
+
+    Omega_j = [[0, omega_j], [-omega_j, 0]]
+
+and its Cayley rotation
+
+    a_j = omega_j / 2
+    c_j = (1 - a_j^2) / (1 + a_j^2)
+    s_j = 2*a_j / (1 + a_j^2)
+    Q_j = [[c_j, -s_j], [s_j, c_j]]
+
+Each block is in SO(2), so the block-diagonal transport is orthogonal. If
+key_dim is odd, the final unpaired channel is left unchanged.
+
+The learned local generator is conditioned on the corresponding normalized
+key pair. Per-head gates use alpha = alpha_max * sigmoid(g_alpha(k)) with
+alpha_max < 1 and beta = 2 * sigmoid(g_beta(k)). The state update preserves
+exact overwrite at beta=1.
+
+This is a structured pairwise subset of SO(d_k), not a full dense Cayley
+operator. It trades cross-pair expressivity for linear-in-key-width rotation
+work and O(H*d_k) learned rotation/gate parameters. The dense reference and
+the pairwise trainable form must be compared experimentally.
+
+See [TORCH_MODEL_LAYER.md](TORCH_MODEL_LAYER.md) for tensor contracts,
+complexity, proof conditions, training-memory caveats, and examples.

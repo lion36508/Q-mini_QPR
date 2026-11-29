@@ -25,7 +25,7 @@ This diagram is conceptual. The final order of delta-memory update/read, recurre
 | Recurrent core | current latent state and anchor | refined latent state | Shared iterative computation |
 | Halting controller | state/logits/iteration | continue or halt | Compute allocation and maximum-depth enforcement |
 | Sparse FFN | normalized activations | transformed activations | Dense/sparse feed-forward ablation |
-| Optional GQA | query and KV state | attended representation | Verbatim retrieval path for larger tiers |
+| Block-Cayley fast memory | projected query/key/value and per-session state | memory read and updated state | Attention-free causal associative memory |
 | Coda | halted latent state | hidden output | Final prediction representation |
 | Output head | hidden output | vocabulary logits | Next-token prediction |
 | Sampler | logits and generation config | next token | Temperature/top-k/top-p/repetition policy |
@@ -37,7 +37,7 @@ Each module must have documented tensor shapes, dtype behavior, state ownership,
 
 1. Load model config, tokenizer, and archive.
 2. Verify format version, config hash, tokenizer hash, archive checksum, tensor names, shapes, lengths, and scale tables.
-3. Allocate the runtime state explicitly (recurrent state, delta matrices, optional attention KV cache).
+3. Allocate the runtime state explicitly (recurrent state and delta-memory matrices).
 4. Encode the prompt; reject unknown token IDs and enforce context policy.
 5. Run prefill in causal order or the validated chunk-parallel implementation.
 6. For each generated token, update fast memory in the documented order and evaluate the halting policy.
@@ -81,7 +81,14 @@ Fast state must:
 - support explicit reset and inspection;
 - never leak content between users or sessions.
 
-## 6. Mathematical subsystem contracts
+## 6. Attention-free architecture invariant
+
+The model graph contains no self-attention, cross-attention, or GQA. Temporal
+interactions are carried through causal local features, recurrent computation,
+and per-session fast memory. Transformer models may be used as external
+baselines but must not be imported as hidden fallback layers.
+
+## 7. Mathematical subsystem contracts
 
 ### 6.1 Five-symbol quantizer
 
@@ -109,13 +116,13 @@ The archive contract must define digit order, tensor boundaries, padding, checks
           + beta_t v_t k_hat_t^T
     y_t = S_t q_hat_t
 
-The implementation must state matrix orientation, head partitioning, normalization epsilon, gate parameterization, update order, precision, state initialization, and reset semantics. Sequential update is the numerical oracle for any chunkwise implementation.
+The implementation must state matrix orientation, head partitioning, normalization epsilon, gate parameterization, update order, precision, state initialization, and reset semantics. The optional PyTorch layer uses structured pairwise Cayley rotations and remains sequential; the original Delta-Rule and dense Cayley references remain correctness oracles.
 
 ### 6.4 Recurrent refinement
 
 The core receives both previous latent state and the original prelude anchor at each iteration. The halting policy is bounded by a hard R_max; it must always terminate even if the learned gate fails. A learned gate is not allowed to remove the last valid output path.
 
-## 7. Numerical and API errors
+## 8. Numerical and API errors
 
 The runtime must raise explicit errors for:
 - unsupported archive version;
@@ -133,7 +140,7 @@ The runtime must raise explicit errors for:
 
 Error messages must identify the failing component and relevant tensor/config key without printing secrets or raw private prompt content.
 
-## 8. Generation contract
+## 9. Generation contract
 
 The public generation API should accept:
 - prompt text or token IDs (never both without explicit precedence);
@@ -148,7 +155,7 @@ The public generation API should accept:
 
 The API must define deterministic behavior for temperature zero, empty prompt, EOS on first step, repeated stop strings, and overlong context. Generation settings used in benchmarks must be saved with results.
 
-## 9. Archive and compatibility versioning
+## 10. Archive and compatibility versioning
 
 Maintain three independent version values:
 

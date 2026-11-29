@@ -138,17 +138,19 @@
 
 **Exit gate:** clone/install/load/generate workflow works without manual path edits.
 
-## Epic E8 — Optional attention and MTP (P2)
+## Epic E8 — Optional multi-token prediction and auxiliary objectives (P2)
 
 | ID | Task | Acceptance criteria |
 |---|---|---|
-| E8-01 | Establish all-Delta baseline | Retrieval and language metrics recorded |
-| E8-02 | Add GQA experimental block | KV head shapes and cache formula verified |
-| E8-03 | Compare Delta:attention ratios | Same data and compute budget |
-| E8-04 | Add MTP auxiliary head | Causal shift and loss masking tests |
-| E8-05 | Test speculative acceptance separately | No speed claim without measured end-to-end result |
+| E8-01 | Add MTP auxiliary head | Causal shift and loss masking tests pass |
+| E8-02 | Add configurable auxiliary loss weighting | Main next-token objective remains independently measurable |
+| E8-03 | Compare no-MTP and MTP variants | Same model graph, data, tokens and compute accounting |
+| E8-04 | Evaluate speculative decoding separately | Correct acceptance/rejection protocol and measured end-to-end benefit |
+| E8-05 | Verify all auxiliary paths can be disabled | Baseline output path remains unchanged |
 
-**Exit gate:** optional components remain modular and can be disabled without altering the baseline.
+**Architecture invariant:** no self-attention, cross-attention, or GQA block is part of Q-Mini-LDL. Transformer models can be external baselines only.
+
+**Exit gate:** optional auxiliary objectives remain modular and can be disabled without changing the core recurrent/delta architecture.
 
 ## Epic E9 — Evaluation and scientific reporting (P0/P1)
 
@@ -201,7 +203,7 @@ Execute in this order; do not skip prerequisites:
 3. E5 tokenizer/data contracts and E6 training reliability.
 4. E3 Nano-2M core and depth ablations.
 5. E7 CPU runtime and E9 evaluation.
-6. E4 sparsity/MoE and E8 optional attention/MTP.
+6. E4 sparsity/MoE and E8 optional MTP/auxiliary objectives.
 7. E10 public demo and release.
 
 This order prevents expensive training or UI work from hiding fundamental archive, tokenizer, gradient, or memory errors.
