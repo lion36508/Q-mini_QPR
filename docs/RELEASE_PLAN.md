@@ -55,7 +55,7 @@ Exit criteria: all mathematical tests pass, training target shift verified, chec
 Deliverables:
 - expanded config and exact parameter ledger;
 - adaptive halting experiments;
-- optional hybrid GQA experiment;
+- structured pairwise Cayley-vs-baseline Delta memory ablation;
 - context retrieval, MQAR, parity and language evaluation.
 
 Exit criteria: results compared against matched baselines, failure analysis included, and memory/latency measured.

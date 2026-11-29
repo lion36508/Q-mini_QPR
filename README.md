@@ -2,40 +2,129 @@
 
 **Research architecture:** Q-Mini-LDL (Liquid-Delta-Loop Hybrid)  
 **License:** Apache-2.0  
-**Status:** Research specification / design phase — not an implemented or trained model
+**Status:** Early research-engineering implementation — reference kernels and experimental trainable PyTorch blocks
 
-Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies a five-symbol, base-5 packed Add/Sub weight representation alongside gated delta-rule fast memory and adaptive recurrent depth. The long-term objective is a reproducible, CPU-first model/runtime and developer playground—not an unsupported claim of beating frontier models.
+Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies a five-symbol, base-5 packed Add/Sub weight representation alongside gated delta-rule fast memory and adaptive recurrent depth. The long-term objective is a reproducible, CPU-first general-purpose AI model/runtime—not an unsupported claim of beating frontier models.
 
-> **Important:** This repository currently contains the research specification and validation plan. It does not yet contain a runnable model implementation, trained checkpoint, inference runtime, verified benchmark results, or a Hugging Face demo. Numerical figures carried over from the supplied Q-Mini report are labelled as reported claims until reproduced from source artifacts and scripts.
+> **Important:** This repository contains an installable reference package and an experimental, trainable attention-free causal-model graph. It is not a trained foundation model: pretrained weights, a tokenizer, a full training/checkpoint pipeline, a production generation runtime, and verified quality benchmarks are not yet present. The historical .qma archive format remains unverified. The new base-5 reference codec must not be treated as a legacy archive decoder.
 
 ## Current scope
 
-- Preserve the supplied Q-Mini five-symbol codebook as a research baseline: `{-1.5, -0.5, 0, +0.5, +1.5}`.
+- Preserve the supplied Q-Mini five-symbol codebook as a research baseline: {-1.5, -0.5, 0, +0.5, +1.5}.
 - Specify Group-64 quantization and base-5 packing with explicit metadata and decoding rules.
-- Define a gated 2D delta-rule memory update and its stability conditions.
-- Evaluate selective recurrent depth rather than assuming extra loops improve every token.
-- Treat hybrid GQA, sparse FFNs, MoE, and multi-token prediction as scale-dependent experiments.
-- Require reproducible data provenance, archive validation, CPU inference, and held-out evaluation before any performance claims.
+- Implement baseline gated delta-rule memory and an experimental Cayley-Delta transport variant.
+- Trainable model blocks use content-conditioned 2x2 Cayley rotations, bounded per-head gates, recurrent fast memory, and a position-wise SwiGLU path.
+- Keep Q-Mini-LDL attention-free: no Transformer self-attention is part of this model track.
+- Develop a shared recurrent core with selective latent-depth iterations.
+- Evaluate the architecture across language, code, mathematics, time-series, audio, and algorithmic tasks; these are target domains, not demonstrated capabilities.
+- Require reproducible data provenance, archive validation, CPU inference, and held-out evaluation before performance claims.
+
+## Executable reference foundation
+
+Current implementation milestones:
+- deterministic five-symbol quantization with Group-N scaling;
+- strict base-5 reference packer/unpacker;
+- sequential 2D gated delta-memory reference kernel;
+- dense Cayley rotation and Cayley-Delta correctness references;
+- optional PyTorch `BlockCayleyDeltaMemory`, `QMiniLDLBlock`, and `QMiniLDLForCausalLM`;
+- unit tests, PyTorch gradient/causality tests, and CPU CI.
+
+Install and test from the repository root:
+
+~~~bash
+python -m pip install --no-deps .
+python -m unittest discover -s tests -v
+
+# Optional differentiable PyTorch model layer
+python -m pip install '.[torch]'
+~~~
+
+Minimal use:
+
+~~~python
+from qz1 import cayley_delta_update, cayley_rotation
+
+omega = ((0.0, -0.8), (0.8, 0.0))
+rotation = cayley_rotation(omega)
+
+state = ((0.0, 0.0),)
+key = (1.0, 0.0)
+value = (2.0,)
+next_state = cayley_delta_update(
+    state, key, value, omega, alpha=0.95, beta=1.0
+)
+~~~
+
+Optional trainable block usage:
+
+~~~python
+import torch
+from qz1.model_block import QMiniLDLBlock
+
+block = QMiniLDLBlock(model_dim=128, num_heads=4, key_dim=32, value_dim=32)
+hidden = torch.randn(2, 16, 128)
+next_hidden, fast_state = block(hidden, return_state=True)
+~~~
+
+Causal model usage:
+
+~~~python
+import torch
+from qz1.language_model import QMiniLDLForCausalLM
+
+model = QMiniLDLForCausalLM(
+    vocab_size=264, model_dim=128, num_layers=2,
+    num_heads=4, key_dim=32, value_dim=32,
+)
+input_ids = torch.randint(0, 264, (2, 32))
+result = model(input_ids, labels=input_ids, return_states=True)
+result.loss.backward()
+~~~
+
+The model shifts labels internally by one token. The example uses random IDs
+only to illustrate tensor/API usage; it is not a training dataset.
+
+See the [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [PyTorch model layer](docs/TORCH_MODEL_LAYER.md), [causal model graph](docs/MODEL_GRAPH.md), and [implementation status](docs/IMPLEMENTATION_STATUS.md). The new reference mapping is not verified against the old QMA file.
+
+## Q-Mini-LDL v4 cognitive runtime
+
+The v4 slice adds an exact standard-library scratchpad and a typed ALU protocol. The optional PyTorch model predicts THINK, CALL_ALU, or EMIT and learns those actions from token-aligned execution traces. Low-confidence commands fail closed to THINK. The scratchpad executes only a closed opcode set; it does not evaluate generated code. Exact ALU integer/rational results can be encoded as digit features and injected into every recurrent layer using a beta=1 exact-write update. The resumable AdamW trainer supports gradient accumulation and atomic, fingerprint-checked checkpoints; there is no hidden maximum training-step limit. See [the v4 runtime contract](docs/QMINI_LDL_V4.md) for limits and remaining integration work.
 
 ## Repository map
 
 | Path | Purpose |
 |---|---|
-| `docs/FORENSIC_AUDIT.md` | Evidence status, supplied archive claims, arithmetic checks, and unresolved defects |
-| `docs/ARCHITECTURE.md` | Mathematical specification for the proposed Q-Mini-LDL components |
-| `docs/VALIDATION_AND_ROADMAP.md` | Reproducible tests, ablations, release gates, and staged roadmap |
-| `docs/REFERENCES.md` | Research references and the specific claims they support |
-| `docs/NUMERICAL_CROSSCHECK.md` | Arithmetic, loss-floor, delta-memory, and compute-claim cross-checks |
-| `docs/PROJECT_CHARTER.md` | Why the project exists, mission, users, objectives, scope and success criteria |
-| `docs/SYSTEM_SPECIFICATION.md` | End-to-end system components, inference/training lifecycle and interfaces |
-| `docs/ENGINEERING_BACKLOG.md` | 12 epics with work-package IDs, dependencies and acceptance criteria |
-| `docs/RESEARCH_METHOD.md` | Controlled experiments, baselines, metrics and result-reporting protocol |
-| `docs/DATA_AND_LICENSE_POLICY.md` | Dataset admission, privacy, provenance and licensing rules |
-| `docs/ENVIRONMENT_AND_DEPENDENCIES.md` | CPU/GPU/demo environments and dependency-pinning policy |
-| `docs/DECISION_LOG.md` | Architecture and compatibility decisions |
-| `docs/RELEASE_PLAN.md` | Baseline, Nano, Edge, Hugging Face and public-release gates |
-| `CONTRIBUTING.md` | Contributor workflow and evidence requirements |
-| `SECURITY.md` | Security reporting and runtime/data safety controls |
+| src/qz1/ | Executable mathematical reference kernels |
+| src/qz1/exact_number.py | Pure-Python canonical exact integer/rational digit records |
+| src/qz1/numeric.py | Optional learned digit encoder for exact ALU results |
+| src/qz1/scratchpad.py | Exact register scratchpad and deterministic arithmetic/logic ALU |
+| src/qz1/agenda.py | Epistemic agenda scheduler |
+| src/qz1/cognitive.py | Cognitive control heads and bounded hysteresis halting |
+| src/qz1/cognitive_training.py | Supervised action/opcode/register and uncertainty/residual objectives |
+| src/qz1/v4.py | Attention-free Q-Mini-LDL v4 model wrapper and Nano configuration |
+| src/qz1/runtime.py | Typed ALU dispatch and internal agenda runtime |
+| src/qz1/training.py | Gradient accumulation, optimizer/scheduler, atomic strict-resume checkpoints |
+| tests/ | Automated unit and boundary tests |
+| .github/workflows/ci.yml | Python test/install matrix |
+| docs/CAYLEY_DELTA.md | Dense Cayley-Delta equations, invariants, limits, and test protocol |
+| docs/TORCH_MODEL_LAYER.md | Trainable block-Cayley memory and attention-free model block |
+| docs/MODEL_GRAPH.md | Token IDs to logits causal-model graph and training contract |
+| docs/IMPLEMENTATION_STATUS.md | What is implemented and what remains blocked |
+| docs/FORENSIC_AUDIT.md | Evidence status, supplied archive claims, unresolved defects |
+| docs/ARCHITECTURE.md | Mathematical specification for proposed Q-Mini-LDL components |
+| docs/VALIDATION_AND_ROADMAP.md | Reproducible tests, ablations, release gates and staged roadmap |
+| docs/REFERENCES.md | Research references and the claims they support |
+| docs/NUMERICAL_CROSSCHECK.md | Arithmetic, loss-floor, delta-memory and compute-claim checks |
+| docs/PROJECT_CHARTER.md | Mission, users, objectives, scope and success criteria |
+| docs/SYSTEM_SPECIFICATION.md | System components, inference/training lifecycle and interfaces |
+| docs/ENGINEERING_BACKLOG.md | Work packages, dependencies and acceptance criteria |
+| docs/RESEARCH_METHOD.md | Controlled experiments, baselines, metrics and reporting |
+| docs/DATA_AND_LICENSE_POLICY.md | Dataset admission, privacy, provenance and licensing |
+| docs/ENVIRONMENT_AND_DEPENDENCIES.md | CPU/GPU/demo environments and dependency policy |
+| docs/DECISION_LOG.md | Architecture and compatibility decisions |
+| docs/RELEASE_PLAN.md | Staged baseline, Nano, Edge and public release gates |
+| CONTRIBUTING.md | Contributor workflow and evidence requirements |
+| SECURITY.md | Security reporting and runtime/data safety controls |
 
 ## Project principles
 
@@ -43,28 +132,32 @@ Q-miu QZ1 is an open research-engineering project. Its Q-Mini-LDL track studies 
 2. **No silent architecture substitution.** The baseline archive, proposed LDL design, and any later model tiers must have separate versioned configurations.
 3. **No silent data reuse.** Every dataset and checkpoint must carry provenance, content hashes, tokenizer identity, and compatibility metadata.
 4. **Reproducibility.** Seeds, dependency versions, evaluation splits, hardware, precision, and generation settings must be recorded.
-5. **Honest efficiency accounting.** Report packed weight bytes, scales, metadata, activations, caches, and actual measured latency separately.
+5. **Honest efficiency accounting.** Report packed weight bytes, scales, metadata, activations, caches, and measured latency separately.
 6. **Apache-2.0 notices.** Keep the license and copyright notices with redistributed source and preserve third-party dataset/model licenses independently.
 
-## Research status
+## Research and implementation status
 
 | Workstream | Status |
 |---|---|
-| Repository and baseline provenance inventory | Started |
-| Five-symbol quantizer specification | Drafted |
-| Group-64 packed-format specification | Drafted |
-| Gated delta memory specification | Drafted |
-| Adaptive-depth specification | Drafted |
-| Full archive decoder and binary verification | Not started |
-| Model implementation | Not started |
-| Training pipeline | Not started |
-| CPU/GPU runtime | Not started |
-| Evaluation and benchmark reproduction | Not started |
-| Hugging Face interactive demo | Not started |
+| Repository/project governance | Implemented |
+| Five-symbol reference quantizer | Implemented; baseline compatibility unverified |
+| Base-5 reference packer/unpacker | Implemented; legacy archive compatibility unverified |
+| Sequential 2D delta-memory reference | Implemented; framework parity pending |
+| Cayley-Delta dense reference | Implemented; correctness oracle, not production kernel |
+| Differentiable block-Cayley memory | Implemented in v0.3.0; CPU PyTorch tests pass, accelerator profiling pending |
+| Attention-free QMiniLDLBlock | Implemented as an experimental trainable block |
+| QMiniLDLForCausalLM | Implemented as a configurable causal forward graph with shifted next-token loss; no tokenizer or trained checkpoint |
+| Automated Python tests and CI | Added; see latest workflow run |
+| Historical QMA decoder and source recovery | Blocked on verified source/artifact format |
+| Tokenizer and trained general-purpose model | Not implemented; a configurable causal model graph is now available |
+| Training/checkpoint pipeline | Not implemented |
+| CPU/GPU generation runtime | Not implemented |
+| Cross-domain evaluation and benchmarks | Not implemented |
+| Hugging Face interactive demo | Not implemented |
 
 ## Start here
 
-New contributors should read the [project charter](docs/PROJECT_CHARTER.md), then the [system specification](docs/SYSTEM_SPECIFICATION.md), [architecture](docs/ARCHITECTURE.md), and [engineering backlog](docs/ENGINEERING_BACKLOG.md). The charter explains why the project exists, what it is intended to build, who it serves, and what counts as a successful result.
+New contributors should read the [project charter](docs/PROJECT_CHARTER.md), then the [system specification](docs/SYSTEM_SPECIFICATION.md), [architecture](docs/ARCHITECTURE.md), [implementation status](docs/IMPLEMENTATION_STATUS.md), and [engineering backlog](docs/ENGINEERING_BACKLOG.md).
 
 ## Quick links
 
@@ -73,6 +166,10 @@ New contributors should read the [project charter](docs/PROJECT_CHARTER.md), the
 - [Engineering backlog](docs/ENGINEERING_BACKLOG.md)
 - [Research method](docs/RESEARCH_METHOD.md)
 - [Release plan](docs/RELEASE_PLAN.md)
+- [Implementation status](docs/IMPLEMENTATION_STATUS.md)
+- [Cayley-Delta contract](docs/CAYLEY_DELTA.md)
+- [PyTorch model layer](docs/TORCH_MODEL_LAYER.md)
+- [Causal model graph](docs/MODEL_GRAPH.md)
 - [Data and license policy](docs/DATA_AND_LICENSE_POLICY.md)
 - [Environment and dependencies](docs/ENVIRONMENT_AND_DEPENDENCIES.md)
 - [Architecture decision log](docs/DECISION_LOG.md)
@@ -86,4 +183,4 @@ New contributors should read the [project charter](docs/PROJECT_CHARTER.md), the
 
 ## License
 
-This project is distributed under the Apache License 2.0. See [LICENSE](LICENSE). Dataset and external checkpoint rights are separate; the repository license does not relicense third-party material.
+This project is distributed under the Apache License 2.0. See LICENSE. Dataset and external checkpoint rights are separate; the repository license does not relicense third-party material.

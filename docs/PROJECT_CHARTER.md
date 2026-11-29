@@ -13,7 +13,7 @@ Q-miu QZ1 investigates whether a compact language-model architecture can combine
 2. group-wise scales that reduce quantization damage in heterogeneous weight matrices;
 3. an online 2D gated delta-rule memory for context-dependent key/value updates;
 4. recurrent latent refinement with a learned, selective halting policy;
-5. sparse feed-forward computation and, only when justified by measurements, a hybrid attention path.
+5. sparse feed-forward computation in an explicitly attention-free recurrent/delta model graph.
 
 The project is not founded on the assumption that these ideas are automatically superior to Transformers. Its purpose is to implement, measure, reproduce, and publish the trade-offs honestly.
 
@@ -25,7 +25,7 @@ The supplied Q-Mini report identifies several specific questions:
 - Does Group-64 scaling reduce channel-wise quantization damage compared with the reported per-tensor scale?
 - Does a 2D delta-rule state improve overwrite and associative retrieval compared with an additive or positive-diagonal state?
 - Can a shared recurrent core spend additional compute only on hard tokens without harming easy-token predictions?
-- At what model size, if any, do sparse FFN gates or a small amount of attention provide a measurable benefit?
+- Do structured recurrent-memory variants and sparse FFN gates provide a measurable benefit at matched compute?
 - Can the full system run reproducibly on a CPU before optional accelerator-specific optimization?
 
 These are open engineering and research questions. Each requires a controlled experiment, not a claim by design.
@@ -106,7 +106,7 @@ These tiers are planning targets from the supplied report, not verified model co
 |---|---|---|
 | Nano-2M | Minimum proof of concept | Can the quantized core and delta state pass correctness and synthetic recall tests? |
 | Nano-10M | Recurrent-depth study | Does selective latent iteration help under a fixed compute budget? |
-| Edge-35M | Deployment-oriented candidate | Do sparsity, a shared/routed FFN, and limited GQA improve the mobile accuracy/latency frontier? |
+| Edge-35M | Deployment-oriented candidate | Do structured recurrent memory and sparse/shared-routed FFN improve the mobile accuracy/latency frontier without self-attention? |
 | Core-387M | Scaling study | Which architecture choices remain useful as width/depth increase? |
 | Frontier-18B-MoE | Long-term research target | Can the design scale under distributed training and rigorous hardware accounting? |
 
@@ -115,7 +115,7 @@ No tier is considered available until its parameter count is generated from an e
 ## 7. Design principles
 
 1. **Baseline preservation:** freeze the original Q-Mini model and decoder before making architecture changes.
-2. **One change at a time:** quantization, memory, recurrent depth, sparse FFN, and attention each need separate ablations.
+2. **One change at a time:** quantization, memory transport, recurrent depth, and sparse FFN each need separate ablations; self-attention is excluded from this model track.
 3. **No silent migrations:** never load a checkpoint merely because tensor shapes happen to match.
 4. **CPU reference first:** the simple reference implementation defines correctness; optimized kernels must match it.
 5. **Reproducible data:** every dataset has a source, license, hash, split, tokenizer, and processing record.
@@ -146,6 +146,10 @@ Each external asset must retain its own license and attribution.
 
 ## 9. Current truth
 
-At the time of this charter, the repository is in the documentation/research-definition stage. It contains the Apache-2.0 license and research documents. The raw QMA artifact, baseline source revision, verified tokenizer file, training data manifests, executable model, training runtime, inference loader, and benchmark artifacts are still required.
+Q-Mini-LDL is attention-free. Self-attention, cross-attention, and GQA are
+excluded from the model graph. Transformer models may be used as external,
+separately configured comparison baselines only.
+
+The repository now contains standard-library quantization/codec/delta references plus an experimental differentiable PyTorch attention-free model block. The raw QMA artifact, baseline source revision, verified tokenizer, complete model configuration, end-to-end trainer, checkpoint/resume manager, inference loader, and benchmark artifacts are still required.
 
 Do not describe Q-Mini-LDL as implemented, trained, or benchmark-validated until those deliverables exist and their tests pass.

@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Compile package and tests
+        run: python -m compileall -q src tests
+
+      - name: Install package without runtime dependencies
+        run: python -m pip install --no-deps .
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Verify installed public API
+        run: |
+          python - <<'PY'
+          import qz1
+          assert qz1.__version__ == "0.3.0"
+          packed = qz1.pack_base5((0, 1, 2, 3, 4))
+          assert qz1.unpack_base5(packed, 5) == (0, 1, 2, 3, 4)
+          identity = qz1.cayley_rotation(((0.0, 0.0), (0.0, 0.0)))
+          assert identity == ((1.0, 0.0), (0.0, 1.0))
+          print("installed API smoke test: OK")
+          PY
+
+
+  torch-model:
+    name: PyTorch attention-free model layer
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install optional CPU PyTorch extra
+        run: python -m pip install --no-cache-dir ".[torch]" --extra-index-url https://download.pytorch.org/whl/cpu
+
+      - name: Compile package and tests
+        run: python -m compileall -q src tests
+
+      - name: Run full test suite with PyTorch
+        run: python -m unittest discover -s tests -v

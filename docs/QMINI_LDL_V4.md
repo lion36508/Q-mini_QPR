@@ -1,0 +1,122 @@
+# Q-Mini-LDL v4 runtime contract
+
+This document describes the implemented v4 vertical slice. It separates
+implemented behavior from later research targets.
+
+## Architecture invariant
+
+The language core remains attention-free. Token embeddings pass through
+recurrent Block-Cayley Delta memory and position-wise SwiGLU blocks, then a
+vocabulary projection. There is no self-attention, cross-attention, or GQA
+module in this implementation.
+
+The v4 wrapper adds controller heads to the normalized causal hidden states.
+The controller predicts:
+- THINK, CALL_ALU, or EMIT;
+- one opcode from the closed ALU opcode set;
+- source and destination register addresses;
+- latent uncertainty in [0, 1];
+- a non-negative residual estimate.
+
+The controller output is a prediction only. It does not execute source text,
+Python, shell commands, network calls, or arbitrary tools.
+
+## Exact scratchpad and ALU
+
+The standard-library ExactScratchpad defaults to 32 registers named R0-R31.
+Each register stores an integer, a reduced rational Fraction, a boolean, or
+an uninitialized marker. Floating-point values are rejected.
+
+Supported operations are SET, COPY, ADD, SUB, MUL, DIV, IDIV, MOD, POW, SQRT,
+EQ, LT, LE, GT, GE, AND, OR, NOT, and XOR.
+
+Arithmetic rules:
+- DIV returns an exact rational result.
+- IDIV and MOD accept integer operands and use floor-division/modulo semantics,
+  including negative operands.
+- POW requires an integer exponent and enforces configured bit/exponent limits.
+- SQRT returns only a rational exact square root. Irrational roots fail closed
+  with InexactOperationError; no hidden floating-point approximation occurs.
+- Boolean logic accepts bool values only; bool is not silently treated as 0/1.
+
+Each program executes against a private register snapshot. All instructions
+must succeed before the scratchpad commits the new state. A failed instruction
+rolls the entire program back. A successful program increments the version
+once, so an observer never sees a partially executed trace.
+
+Resource limits bound integer/rational bit growth and program length. The ALU
+is deterministic over its supported input domain; it is not a universal
+symbolic algebra system and does not claim to solve arbitrary equations.
+
+## Model-to-ALU protocol
+
+The neural controller emits a typed ALUInstruction:
+- opcode: one member of the fixed ALUOp enum;
+- src1: a RegisterRef;
+- src2: a RegisterRef for binary operations, otherwise omitted;
+- dst: a RegisterRef.
+
+The runtime decodes logits with confidence thresholds. Low-confidence action
+or instruction predictions fail closed to THINK. CALL_ALU dispatches only the
+typed instruction to ExactScratchpad. The runtime does not parse generated
+text as executable code.
+
+Operands must be written into registers by a trusted caller or an earlier
+validated ALU instruction. Number extraction from natural-language prompts,
+tokenizer integration, and supervised execution-trace generation are not
+implemented in this slice.
+
+## Bounded latent halting
+
+EpistemicHaltController halts after both uncertainty and residual estimates
+remain below thresholds for a configurable number of consecutive steps.
+An instability resets the consecutive-stability counter. A hard max_steps
+limit guarantees that a latent loop cannot run indefinitely.
+
+This is a hysteresis-based engineering controller. It is not a proof that a
+model has reached a globally optimal answer. Threshold calibration and
+learned uncertainty calibration require training and evaluation.
+
+## Internal agenda
+
+EpistemicAgenda selects caller-supplied unresolved items using a bounded,
+weighted salience score over uncertainty, contradiction, and expected
+information gain. It resolves ties in insertion order.
+
+This is an auditable DMN-like task scheduler, not a full Active Inference
+implementation and not a background process. A model-generated task must be
+validated and explicitly enqueued before it enters the agenda.
+
+## Nano configuration
+
+QMiniLDLV4Config.nano_10m() defines a 16,384-token, 256-dimensional,
+9-layer candidate with 4 memory heads, 32-dimensional keys and values, and
+32 scratchpad registers. The instantiated parameter count is asserted in
+tests rather than inferred from a marketing label. This count excludes
+optimizer state, activations, recurrent memory, tokenizer tables, and runtime
+buffers.
+
+## Remaining integration work
+
+Not yet implemented or claimed:
+- a production tokenizer and trusted number/span extraction;
+- cognitive action/trace dataset and joint supervised training objective;
+- end-to-end tokenizer, data loader, and sampler integration;
+- autoregressive generation loop that consumes controller decisions;
+- a token-level numeric round-trip verifier and supervised ALU execution traces;
+- full variational Active Inference / Expected Free Energy optimization;
+- sleep consolidation with shadow weights and unbiased stochastic rounding;
+- 6-bit CSD scale packing and measured multiplier-free kernels;
+- parallelized recurrent kernels, mobile profiling, and hardware energy tests.
+
+## Training engine
+
+The optional `qz1.training.QMiniLDLTrainer` provides AdamW, configurable gradient accumulation, optional CUDA fp16/bf16 autocast, constant/cosine scheduling, and atomic checkpoint writes. There is no hidden maximum-step setting: `max_steps=None` consumes the supplied iterable; callers may set an explicit per-run limit. By default the trainer requires cognitive trace targets so the controller cannot be silently left untrained.
+
+Checkpoint compatibility is strict across model config, trainer config, parameter count, tokenizer fingerprint, and dataset fingerprint. Checkpoints include optimizer/scheduler/scaler state, Python and Torch CPU/CUDA RNG states, progress counters, and a caller-provided JSON-safe data cursor. Exact data-order resumption still depends on the caller restoring its sampler/iterator from that cursor. Checkpoints use PyTorch pickle serialization and must only be loaded from trusted local sources.
+
+## Exact ALU-to-memory bridge
+
+`qz1.exact_number.encode_exact_number` converts exact integers and Fractions into canonical sign/numerator/denominator decimal-digit records using pure Python. The optional `qz1.numeric.ExactNumberEncoder` turns those records into learned feature vectors with digit-position interactions and no attention. `QMiniLDLV4Runtime.inject_alu_results` routes exact ALU values to `QMiniLDLV4.inject_exact_result`, which projects them through each layer and updates every fast-memory state with a beta=1 exact-write update. In exact arithmetic the updated state satisfies `S_next @ k = v`; finite-precision execution is checked with tolerances. The original integer/Fraction remains in the scratchpad—the neural embedding is a learned representation, not an arithmetic substitute. The encoder has a configurable decimal digit limit (128 by default).
+
+The current code is an executable model/runtime and training foundation, not a trained autonomous agent or a verified 10M-parameter quality model.

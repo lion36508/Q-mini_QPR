@@ -59,3 +59,24 @@ A change can be rejected when:
 ## 6. License
 
 By contributing, you agree that your original contribution is submitted under the repository's Apache-2.0 license, unless the contribution is explicitly identified as third-party material with its own compatible terms. Do not submit material you do not have rights to contribute.
+
+
+## Running the reference implementation checks
+
+Use Python 3.10 or later. The current reference package has no runtime
+dependencies.
+
+~~~bash
+python -m compileall -q src tests
+python -m unittest discover -s tests -v
+python -m pip install --no-deps .
+~~~
+
+The CI workflow runs these commands on Python 3.10, 3.11, 3.12 and 3.13.
+New numerical kernels must include deterministic boundary tests, shape and
+finite-value validation, and a simple reference implementation before an
+optimized backend is proposed.
+
+Do not claim compatibility with the historical QMA archive unless a known-good
+binary fixture and the original format contract are available. Keep speculative
+architecture changes behind explicit versioned APIs and configuration.

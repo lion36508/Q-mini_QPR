@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Supervised objectives for Q-Mini-LDL cognitive execution traces."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Optional
+
+import torch
+from torch import Tensor
+from torch.nn import functional as F
+
+from .cognitive import CognitiveControlOutput
+
+
+@dataclass(frozen=True)
+class CognitiveTargets:
+    """Token-aligned action and optional execution-trace supervision.
+
+    Class targets use ignore_index at positions where a field is not trained.
+    Regression targets, when supplied, supervise every token position.
+    """
+
+    actions: Tensor
+    opcodes: Optional[Tensor] = None
+    src1: Optional[Tensor] = None
+    src2: Optional[Tensor] = None
+    dst: Optional[Tensor] = None
+    uncertainty: Optional[Tensor] = None
+    residual: Optional[Tensor] = None
+
+
+@dataclass(frozen=True)
+class CognitiveLossOutput:
+    total: Tensor
+    action: Tensor
+    opcode: Tensor
+    src1: Tensor
+    src2: Tensor
+    dst: Tensor
+    uncertainty: Tensor
+    residual: Tensor
+
+
+def _classification_loss(
+    logits: Tensor,
+    targets: Tensor,
+    *,
+    name: str,
+    ignore_index: int,
+) -> Tensor:
+    if not isinstance(targets, Tensor):
+        raise TypeError(f"{name} targets must be a torch.Tensor")
+    if targets.shape != logits.shape[:2]:
+        raise ValueError(f"{name} targets must have shape [batch, time]")
+    if targets.dtype not in (torch.int32, torch.int64):
+        raise TypeError(f"{name} targets must use torch.int32 or torch.int64")
+    if targets.device != logits.device:
+        raise ValueError(f"{name} targets and logits must share a device")
+    invalid = (targets != ignore_index) & (
+        (targets < 0) | (targets >= logits.shape[-1])
+    )
+    if bool(invalid.any()):
+        raise ValueError(f"{name} targets contain an out-of-range class")
+    flattened = targets.to(dtype=torch.long).reshape(-1)
+    if not bool((flattened != ignore_index).any()):
+        return logits.sum() * 0.0
+    return F.cross_entropy(
+        logits.float().reshape(-1, logits.shape[-1]),
+        flattened,
+        ignore_index=ignore_index,
+    )
+
+
+def _regression_loss(
+    prediction: Tensor,
+    target: Optional[Tensor],
+    *,
+    name: str,
+    device: torch.device,
+    bounded_unit: bool = False,
+) -> Tensor:
+    if target is None:
+        return prediction.sum() * 0.0
+    if not isinstance(target, Tensor):
+        raise TypeError(f"{name} target must be a torch.Tensor")
+    if target.shape != prediction.shape:
+        raise ValueError(f"{name} target must have shape [batch, time]")
+    if target.device != device:
+        raise ValueError(f"{name} target and prediction must share a device")
+    if not torch.is_floating_point(target):
+        raise TypeError(f"{name} target must use a floating-point dtype")
+    if not bool(torch.isfinite(target).all()):
+        raise ValueError(f"{name} target contains NaN or Inf")
+    if bool((target < 0).any()):
+        raise ValueError(f"{name} target must be non-negative")
+    if bounded_unit and bool((target > 1).any()):
+        raise ValueError(f"{name} target must be in [0, 1]")
+    return F.smooth_l1_loss(prediction.float(), target.float())
+
+
+def compute_cognitive_loss(
+    output: CognitiveControlOutput,
+    targets: CognitiveTargets,
+    *,
+    ignore_index: int = -100,
+    action_weight: float = 1.0,
+    opcode_weight: float = 1.0,
+    register_weight: float = 1.0,
+    uncertainty_weight: float = 0.1,
+    residual_weight: float = 0.1,
+) -> CognitiveLossOutput:
+    """Compute trace-supervised action, instruction, and calibration losses."""
+    if not isinstance(targets, CognitiveTargets):
+        raise TypeError("targets must be a CognitiveTargets instance")
+    for weight, name in (
+        (action_weight, "action_weight"),
+        (opcode_weight, "opcode_weight"),
+        (register_weight, "register_weight"),
+        (uncertainty_weight, "uncertainty_weight"),
+        (residual_weight, "residual_weight"),
+    ):
+        if (
+            isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not math.isfinite(float(weight))
+            or weight < 0.0
+        ):
+            raise ValueError(f"{name} must be finite and non-negative")
+
+    action = _classification_loss(
+        output.action_logits, targets.actions,
+        name="action", ignore_index=ignore_index,
+    )
+    opcode = (
+        _classification_loss(output.opcode_logits, targets.opcodes,
+                             name="opcode", ignore_index=ignore_index)
+        if targets.opcodes is not None else output.opcode_logits.sum() * 0.0
+    )
+    src1 = (
+        _classification_loss(output.src1_logits, targets.src1,
+                             name="src1", ignore_index=ignore_index)
+        if targets.src1 is not None else output.src1_logits.sum() * 0.0
+    )
+    src2 = (
+        _classification_loss(output.src2_logits, targets.src2,
+                             name="src2", ignore_index=ignore_index)
+        if targets.src2 is not None else output.src2_logits.sum() * 0.0
+    )
+    dst = (
+        _classification_loss(output.dst_logits, targets.dst,
+                             name="dst", ignore_index=ignore_index)
+        if targets.dst is not None else output.dst_logits.sum() * 0.0
+    )
+    uncertainty = _regression_loss(
+        output.uncertainty, targets.uncertainty, name="uncertainty",
+        device=output.uncertainty.device, bounded_unit=True,
+    )
+    residual = _regression_loss(
+        output.residual, targets.residual, name="residual",
+        device=output.residual.device,
+    )
+
+    total = (
+        action_weight * action
+        + opcode_weight * opcode
+        + register_weight * (src1 + src2 + dst)
+        + uncertainty_weight * uncertainty
+        + residual_weight * residual
+    )
+    return CognitiveLossOutput(
+        total, action, opcode, src1, src2, dst, uncertainty, residual
+    )

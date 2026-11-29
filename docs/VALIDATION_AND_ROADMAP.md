@@ -113,11 +113,19 @@ Track:
 
 Include a no-random-state control and a deterministic state initialization. Do not use latent KL stability as a proxy for correctness without a calibration study.
 
-## 5. Hybrid attention and sparsity ablations
+## 5. Attention-free memory and sparsity ablations
 
-For hybrid attention, compare all-Delta, 3:1 Delta-to-attention, and at least one alternative ratio. Define whether the attention layer is full or grouped-query, and publish \(N_{\mathrm{KV}}\), \(d_{\mathrm{head}}\), precision, and exact cache bytes.
+Compare the original Delta-Rule, dense Cayley reference, and trainable
+pairwise block-Cayley memory at matched state size and compute. Report
+rotation orthogonality, overwrite accuracy, interference, state norms,
+gradient parity, and measured latency. The Q-Mini-LDL graph must not contain
+self-attention, cross-attention, or GQA; Transformer systems may appear only
+as external baselines.
 
-For FFN sparsity, compare dense FFN, top-k channel gating, shared-plus-routed MoE, and Top-1/Top-2 expert routing. Use the same data, optimizer schedule, and active-FLOP reporting. Do not assume 60–85% sparsity is achievable at Nano scale.
+For FFN sparsity, compare dense FFN, top-k channel gating, shared-plus-routed
+MoE, and Top-1/Top-2 expert routing. Use the same data, optimizer schedule,
+and active-FLOP reporting. Do not assume 60–85% sparsity is achievable at
+Nano scale.
 
 ## 6. Benchmark suite
 
@@ -202,7 +210,7 @@ No benchmark value should be added to README/model cards without a corresponding
 
 ### Phase 3 — Nano-10M / Edge-35M experiments
 
-- Evaluate hybrid attention ratios.
+- Compare structured pairwise Cayley transport against baseline Delta memory.
 - Test sparse gated FFN and shared/routed MoE.
 - Add MTP only after next-token baseline is stable.
 - Profile CPU/mobile memory and latency.

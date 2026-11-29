@@ -13,7 +13,7 @@
 | RQ-03 | Does delta-rule memory overwrite a selected association more cleanly? | additive memory and diagonal recurrent state | gated 2D delta update |
 | RQ-04 | Does adaptive depth help at equal compute? | fixed 1/2/4/8/16 loops | learned halting |
 | RQ-05 | Does sparse FFN improve actual inference speed? | dense FFN | event-driven gated sparse FFN |
-| RQ-06 | Is hybrid GQA useful at larger tiers? | all-Delta and all-attention controls | tested mixed ratios |
+| RQ-06 | Does pairwise Cayley transport improve memory behavior at matched cost? | baseline Delta-Rule | content-conditioned block-Cayley Delta |
 | RQ-07 | Does the architecture generalize beyond a narrow repeated corpus? | baseline and matched small Transformer/SSM | LDL variants |
 | RQ-08 | Can the reference run efficiently on CPU/mobile? | unoptimized CPU reference | optimized kernel/runtime |
 
@@ -126,15 +126,13 @@ Report:
 
 A sparse activation percentage is not a speed-up unless the implementation avoids the inactive work on the target hardware.
 
-## 7. Hybrid attention protocol
+## 7. Attention-free architecture protocol
 
-Compare:
-- all recurrent/delta;
-- all attention at a matched size where feasible;
-- 3:1 Delta-to-attention;
-- at least one alternative ratio.
-
-For each attention configuration, report attention-layer count, query heads, KV heads, head dimension, dtype, batch, maximum context and exact KV-cache bytes. Evaluate retrieval and language modeling separately. Keep GQA optional until the tests justify it.
+The Q-Mini-LDL model graph must not contain self-attention, cross-attention, or
+GQA. Temporal interactions are provided by causal recurrent state and fast
+memory. Test future-token isolation at every model block. Transformer models
+may be run only as external, separately configured baselines; their operators
+must not be included in Q-Mini-LDL.
 
 ## 8. Dataset and evaluation protocol
 
