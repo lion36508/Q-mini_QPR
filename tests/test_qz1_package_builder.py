@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import hashlib
 import json
 import tempfile
 import unittest
@@ -41,6 +42,7 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 "data/dataset_manifest.json",
                 "source_snapshot/src/qz1/brain_memory_40m.py",
                 "source_snapshot/scripts/train_qz1_40m_conversations.py",
+                "source_snapshot/scripts/chat_qz1_40m.py",
             )
             for relative in required:
                 with self.subTest(path=relative):
@@ -71,6 +73,14 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 checkpoint["tokenizer_fingerprint"],
                 manifest["tokenizer_fingerprint"],
             )
+
+            checksum_lines = (folder / "SHA256SUMS").read_text(
+                encoding="utf-8"
+            ).splitlines()
+            manifest_hash = hashlib.sha256(
+                (folder / "manifest.json").read_bytes()
+            ).hexdigest()
+            self.assertIn(f"{manifest_hash}  manifest.json", checksum_lines)
 
 
 if __name__ == "__main__":
