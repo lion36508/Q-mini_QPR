@@ -10,6 +10,7 @@ from pathlib import Path
 from qz1.generation_40m import load_qz1_model_from_package
 
 from .checkpoints import sha256_file, validate_training_status
+from .workspace import verify_workspace_binding
 
 
 def _resolve_artifact(training_dir: Path, relative: object, expected_digest: object) -> Path:
@@ -47,35 +48,15 @@ def load_trained_qz1_model(
         raise FileNotFoundError(model_root)
     if not training_root.is_dir():
         raise FileNotFoundError(training_root)
-    if (
-        model_root == training_root
-        or model_root in training_root.parents
-        or training_root in model_root.parents
-    ):
-        raise ValueError("model package and training workspace must be separate directories")
-
-    workspace_manifest_path = training_root / "workspace.json"
-    if not workspace_manifest_path.is_file():
-        raise FileNotFoundError(workspace_manifest_path)
-    workspace_manifest = json.loads(
-        workspace_manifest_path.read_text(encoding="utf-8")
-    )
+    workspace_binding = verify_workspace_binding(training_root, model_root)
     status_path = training_root / "training_status.json"
     if not status_path.is_file():
         raise FileNotFoundError(status_path)
     status = validate_training_status(json.loads(status_path.read_text(encoding="utf-8")))
 
-    manifest_path = model_root / "manifest.json"
     expected_manifest_digest = status.get("model_package_manifest_sha256")
-    actual_manifest_digest = sha256_file(manifest_path)
-    if (
-        not isinstance(workspace_manifest, dict)
-        or workspace_manifest.get("format") != "qz1-training-workspace-v1"
-        or workspace_manifest.get("model_package_manifest_sha256") != actual_manifest_digest
-        or not isinstance(expected_manifest_digest, str)
-        or expected_manifest_digest != actual_manifest_digest
-    ):
-        raise ValueError("training workspace belongs to a different model package")
+    if expected_manifest_digest != workspace_binding["model_package_manifest_sha256"]:
+        raise ValueError("training status is bound to a different model package")
 
     selected_kind = None
     selected_step = None
