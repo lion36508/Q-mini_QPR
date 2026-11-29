@@ -178,6 +178,18 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 [line.split("  ", 1)[1] for line in checksum_lines],
             )
 
+            unexpected_training_file = folder / "training_status.json"
+            unexpected_training_file.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "training assets must remain outside"):
+                verify_package_integrity(folder)
+            unexpected_training_file.unlink()
+
+            untracked_file = folder / "extra.txt"
+            untracked_file.write_text("not in manifest", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "untracked files"):
+                verify_package_integrity(folder)
+            untracked_file.unlink()
+
             with (folder / "model_config.json").open("a", encoding="utf-8") as handle:
                 handle.write(" ")
             with self.assertRaisesRegex(ValueError, "checksum mismatch"):
