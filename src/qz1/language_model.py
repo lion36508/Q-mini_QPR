@@ -111,7 +111,13 @@ class QMiniLDLForCausalLM(nn.Module):
             if (parameter.requires_grad or not trainable_only)
         )
 
-    def _validate_ids(self, input_ids: Tensor, *, name: str) -> None:
+    def _validate_ids(
+        self,
+        input_ids: Tensor,
+        *,
+        name: str,
+        validate_values: bool = True,
+    ) -> None:
         if not isinstance(input_ids, Tensor):
             raise TypeError(f"{name} must be a torch.Tensor")
         if input_ids.ndim != 2:
@@ -120,7 +126,7 @@ class QMiniLDLForCausalLM(nn.Module):
             raise TypeError(f"{name} must use torch.int32 or torch.int64")
         if input_ids.device != self.token_embedding.weight.device:
             raise ValueError(f"{name} must be on the same device as model parameters")
-        if input_ids.numel() > 0:
+        if input_ids.numel() > 0 and validate_values:
             minimum = int(input_ids.min().item())
             maximum = int(input_ids.max().item())
             if name == "input_ids":
@@ -213,8 +219,15 @@ class QMiniLDLForCausalLM(nn.Module):
         return_hidden: bool = False,
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         attention_mask: Optional[Tensor] = None,
+        validate_input_ids: bool = True,
     ) -> QMiniLDLOutput:
-        self._validate_ids(input_ids, name="input_ids")
+        if not isinstance(validate_input_ids, bool):
+            raise TypeError("validate_input_ids must be boolean")
+        self._validate_ids(
+            input_ids,
+            name="input_ids",
+            validate_values=validate_input_ids,
+        )
         batch, time = input_ids.shape
         if batch <= 0:
             raise ValueError("input_ids batch dimension must be greater than zero")
