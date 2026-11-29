@@ -55,7 +55,8 @@ output.joint_loss.backward()
    edge-specific cellular sheaf. Circular phase gates are passed directly as
    the sheaf's edge weights, then held fixed together with restriction maps
    during the diffusion segment. Their gradients remain connected to the
-   oscillator phases.
+   oscillator phases. Every returned phase-binding tensor preserves the
+   leading [batch, time] dimensions.
 6. A contact Hamiltonian flow refines each token state toward the planner
    state. It integrates qdot=p, pdot=-(q-goal)-gamma*p and
    Sdot=0.5*mean(p**2)-0.5*mean((q-goal)**2)-gamma*S with RK4.
@@ -122,8 +123,11 @@ not a diagnostic-only output.
 The runtime wraps the existing ExactScratchpad and closed typed opcode set.
 Its default CGCM integer budget is 256 bits. It has no shell, filesystem,
 network, or arbitrary-code execution. A CALL_ALU decision is decoded through
-the existing fail-closed v4 controller contract. ALU results can be injected
-into both the base and CGCM recurrent memories.
+the existing fail-closed v4 controller contract. Integer and Fraction results
+use the exact-number digit encoder; boolean results use a separate typed
+boolean embedding. ALU result values remain exact in the scratchpad and their
+neural feature representations are learned approximations. Results can be
+injected into both the base and CGCM recurrent memories.
 
 ## SWR and Fisher sleep
 
