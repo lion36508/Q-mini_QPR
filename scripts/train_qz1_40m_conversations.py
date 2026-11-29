@@ -345,15 +345,14 @@ def main() -> int:
     stop = False
     for epoch in range(cursor["epoch"], args.epochs):
         skipped = cursor["batch_index"] if epoch == cursor["epoch"] else 0
-        for batch_index, raw_batch in enumerate(
-            iter_batches(
-                dataset_path,
-                tokenizer,
-                args.batch_size,
-                shuffle_seed=args.seed + epoch,
-                shuffle_buffer_size=args.shuffle_buffer_size,
-            )
-        ):
+        batch_iterator = iter(iter_batches(
+            dataset_path,
+            tokenizer,
+            args.batch_size,
+            shuffle_seed=args.seed + epoch,
+            shuffle_buffer_size=args.shuffle_buffer_size,
+        ))
+        for batch_index, raw_batch in enumerate(batch_iterator):
             if batch_index < skipped:
                 continue
             batch = {key: value.to(device) for key, value in raw_batch.items()}
@@ -372,8 +371,16 @@ def main() -> int:
                     "checkpoint_sha256": digest,
                 }), flush=True)
             if args.max_steps is not None and metrics.step >= args.max_steps:
-                trainer.save_checkpoint(checkpoint_path, data_cursor=next_cursor)
-                stop = True
+                # If this was the final batch of the epoch, still run held-out
+                # validation and mark the epoch complete. Otherwise leave the
+                # next untrained batch as the exact resume cursor.
+                try:
+                    next(batch_iterator)
+                except StopIteration:
+                    stop = False
+                else:
+                    trainer.save_checkpoint(checkpoint_path, data_cursor=next_cursor)
+                    stop = True
                 break
         if stop:
             break
