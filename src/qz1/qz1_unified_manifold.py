@@ -189,6 +189,7 @@ class CayleyMultiPoleMemory(nn.Module):
         *,
         initial_states: Optional[Sequence[Optional[Tensor]]] = None,
         return_state: bool = False,
+        valid_mask: Optional[Tensor] = None,
         alpha_modulation: Optional[Tensor] = None,
         beta_modulation: Optional[Tensor] = None,
     ):
@@ -201,6 +202,11 @@ class CayleyMultiPoleMemory(nn.Module):
         if not bool(torch.isfinite(hidden).all()):
             raise ValueError("hidden contains NaN or Inf")
         batch, time, _ = hidden.shape
+        if valid_mask is not None:
+            if not isinstance(valid_mask, Tensor) or tuple(valid_mask.shape) != (batch, time):
+                raise ValueError(f"valid_mask must have shape {(batch, time)}")
+            if valid_mask.dtype != torch.bool or valid_mask.device != hidden.device:
+                raise TypeError("valid_mask must be boolean and share hidden device")
         if initial_states is None:
             states_in: tuple[Optional[Tensor], ...] = (None,) * self.num_poles
         else:
@@ -263,6 +269,7 @@ class CayleyMultiPoleMemory(nn.Module):
                 query, key, value,
                 initial_state=initial_state,
                 return_state=True,
+                valid_mask=valid_mask,
                 alpha_scale=None if alpha_scale is None else alpha_scale[:, :, pole_index, :],
                 beta_shift=None if beta_shift is None else beta_shift[:, :, pole_index, :],
             )
@@ -688,6 +695,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         *,
         initial_state: Optional[NeuromodulatorState],
         initial_previous_uncertainty: Optional[Tensor],
+        valid_mask: Optional[Tensor] = None,
     ):
         batch, time, _ = hidden.shape
         heads = self.config.base.num_heads
@@ -701,6 +709,17 @@ class QZ1UnifiedManifoldLM(nn.Module):
                 batch, device=hidden.device, dtype=torch.float32
             )
         current_uncertainty = preliminary_control.uncertainty
+        if valid_mask is None:
+            valid_mask = torch.ones((batch, time), dtype=torch.bool, device=hidden.device)
+        elif (
+            not isinstance(valid_mask, Tensor)
+            or tuple(valid_mask.shape) != (batch, time)
+            or valid_mask.dtype != torch.bool
+            or valid_mask.device != hidden.device
+        ):
+            raise ValueError("valid_mask must be boolean [batch, time] on the model device")
+        if not bool(valid_mask.any(dim=1).all()):
+            raise ValueError("each sequence must contain at least one valid token")
         if initial_previous_uncertainty is not None:
             if (
                 not isinstance(initial_previous_uncertainty, Tensor)
@@ -714,13 +733,19 @@ class QZ1UnifiedManifoldLM(nn.Module):
             ):
                 raise ValueError("initial_previous_uncertainty must be finite and in [0, 1]")
         ach, ne, da, alphas, betas, gains, bounds = [], [], [], [], [], [], []
+        previous_value = (
+            initial_previous_uncertainty
+            if initial_previous_uncertainty is not None
+            else torch.zeros(batch, device=hidden.device, dtype=current_uncertainty.dtype)
+        )
+        has_previous = torch.full(
+            (batch,), initial_previous_uncertainty is not None,
+            dtype=torch.bool, device=hidden.device,
+        )
         for index in range(time):
             current = current_uncertainty[:, index]
-            previous = (
-                current if index == 0 and initial_previous_uncertainty is None
-                else initial_previous_uncertainty if index == 0
-                else current_uncertainty[:, index - 1]
-            )
+            active = valid_mask[:, index]
+            previous = torch.where(has_previous, previous_value, current)
             prediction_error = (
                 preliminary_control.residual[:, index]
                 + (hidden[:, index] - base_hidden[:, index]).square().mean(dim=-1)
@@ -729,7 +754,14 @@ class QZ1UnifiedManifoldLM(nn.Module):
                 hidden[:, index], prediction_error, previous, current,
                 base_alpha, base_beta, state=state,
             )
-            state = modulated.next_state
+            candidate_state = modulated.next_state
+            state = NeuromodulatorState(
+                torch.where(active, candidate_state.fast_error, state.fast_error),
+                torch.where(active, candidate_state.slow_error, state.slow_error),
+                torch.where(active, candidate_state.error_variance, state.error_variance),
+            )
+            previous_value = torch.where(active, current, previous_value)
+            has_previous = has_previous | active
             ach.append(modulated.acetylcholine)
             ne.append(modulated.norepinephrine)
             da.append(modulated.dopamine)
@@ -753,9 +785,15 @@ class QZ1UnifiedManifoldLM(nn.Module):
             torch.stack(ach, dim=1), torch.stack(ne, dim=1), torch.stack(da, dim=1),
             torch.stack(alphas, dim=1), torch.stack(betas, dim=1),
             torch.stack(gains, dim=1), torch.stack(bounds, dim=1), state,
-            current_uncertainty[:, -1],
+            previous_value,
         )
-        residual_gate = 0.05 * torch.tanh(result.plasticity_gain.mean(dim=(-1, -2)) - 1.0)
+        valid_weights = valid_mask.to(dtype=result.plasticity_gain.dtype)
+        per_token_gain = result.plasticity_gain.mean(dim=-1)
+        mean_gain = (
+            ((per_token_gain - 1.0) * valid_weights).sum(dim=1)
+            / valid_weights.sum(dim=1).clamp_min(1.0)
+        )
+        residual_gate = 0.05 * torch.tanh(mean_gain)
         hidden = hidden + residual_gate.unsqueeze(-1) * self.neuromod_projection(hidden)
         return hidden, result
 
@@ -771,6 +809,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         initial_previous_uncertainty: Optional[Tensor] = None,
         return_states: bool = False,
         cognitive_targets: Optional[CognitiveTargets] = None,
+        attention_mask: Optional[Tensor] = None,
     ) -> QZ1UnifiedManifoldOutput:
         if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
             raise ValueError("input_ids must have shape [batch, time]")
@@ -788,6 +827,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
             initial_power_law_states=initial_power_law_states,
             return_states=return_states,
             cognitive_targets=None,
+            attention_mask=attention_mask,
         )
         if base_output.hidden_states is None:
             raise RuntimeError("QZ1 v4 base did not return hidden states")
@@ -796,6 +836,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
             base_hidden, base_hidden, base_output.control,
             initial_state=initial_neuromod_state,
             initial_previous_uncertainty=initial_previous_uncertainty,
+            valid_mask=attention_mask,
         )
 
         if return_states:
@@ -805,6 +846,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
                 return_state=True,
                 alpha_modulation=neuromodulation.alpha_effective,
                 beta_modulation=neuromodulation.beta_effective,
+                valid_mask=attention_mask,
             )
             multipole_states: Optional[tuple[Tensor, ...]] = multipole.states
             hidden = hidden + torch.tanh(self.multipole_residual_scale) * multipole.output
@@ -815,6 +857,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
                 return_state=True,
                 alpha_modulation=neuromodulation.alpha_effective,
                 beta_modulation=neuromodulation.beta_effective,
+                valid_mask=attention_mask,
             )
             hidden = hidden + torch.tanh(self.multipole_residual_scale) * multipole.output
             multipole_states = None
@@ -823,6 +866,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
                 hidden,
                 alpha_modulation=neuromodulation.alpha_effective,
                 beta_modulation=neuromodulation.beta_effective,
+                valid_mask=attention_mask,
             )
             hidden = hidden + torch.tanh(self.multipole_residual_scale) * multipole_output
             multipole_states = None
@@ -878,6 +922,11 @@ class QZ1UnifiedManifoldLM(nn.Module):
                 raise ValueError("at least two time steps are required to compute shifted next-token loss")
             shifted_logits = logits[:, :-1, :].contiguous()
             shifted_labels = labels[:, 1:].to(dtype=torch.long).contiguous()
+            if attention_mask is not None:
+                valid_transition = attention_mask[:, :-1] & attention_mask[:, 1:]
+                shifted_labels = shifted_labels.masked_fill(
+                    ~valid_transition, self.base.core.ignore_index
+                )
             valid_count = int((shifted_labels != self.base.core.ignore_index).sum().item())
             if valid_count == 0:
                 loss = shifted_logits.sum() * 0.0
@@ -888,11 +937,19 @@ class QZ1UnifiedManifoldLM(nn.Module):
                     ignore_index=self.base.core.ignore_index,
                 )
         cognitive_loss = (
-            compute_cognitive_loss(control, cognitive_targets)
+            compute_cognitive_loss(control, cognitive_targets, token_mask=attention_mask)
             if cognitive_targets is not None else None
         )
+        if attention_mask is None:
+            mean_cognitive_energy = cognitive_energy.total.mean()
+        else:
+            energy_weights = attention_mask.to(dtype=cognitive_energy.total.dtype)
+            mean_cognitive_energy = (
+                (cognitive_energy.total * energy_weights).sum()
+                / energy_weights.sum().clamp_min(1.0)
+            )
         cognitive_energy_loss = (
-            cognitive_energy.total.mean() * self.config.cognitive_energy_weight
+            mean_cognitive_energy * self.config.cognitive_energy_weight
         )
         loss_terms = []
         if loss is not None:
