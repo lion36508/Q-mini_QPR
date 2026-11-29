@@ -25,6 +25,38 @@ class HopfieldCacheTests(unittest.TestCase):
         options.update(kwargs)
         return HopfieldCache(**options)
 
+    def test_integer_queries_and_write_keys_are_rejected(self):
+        cache = self.make_cache()
+        state = cache.init_state(1, "cpu")
+        with self.assertRaisesRegex(TypeError, "query must be floating point"):
+            cache.read(torch.tensor([[1, 0, 0]]), state)
+        with self.assertRaisesRegex(TypeError, "key must be floating point"):
+            cache.write(
+                torch.tensor([[1, 0, 0]]),
+                torch.tensor([[1.0, 2.0]]),
+                state,
+                step=0,
+            )
+        with self.assertRaisesRegex(TypeError, "value must be floating point"):
+            cache.write(
+                torch.tensor([[1.0, 0.0, 0.0]]),
+                torch.tensor([[1, 2]]),
+                state,
+                step=0,
+            )
+
+    def test_malformed_state_fields_raise_type_error_not_attribute_error(self):
+        cache = self.make_cache()
+        state = cache.init_state(1, "cpu")
+        malformed = HopfieldCacheState(
+            keys=state.keys,
+            values=None,
+            valid=state.valid,
+            last_access_step=state.last_access_step,
+        )
+        with self.assertRaisesRegex(TypeError, "state.values must be a tensor"):
+            cache.read(torch.tensor([[1.0, 0.0, 0.0]]), malformed)
+
     def test_empty_read_returns_zero_and_does_not_claim_a_retrieval(self):
         cache = self.make_cache()
         state = cache.init_state(2, "cpu")
