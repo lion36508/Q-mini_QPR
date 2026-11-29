@@ -90,4 +90,73 @@ def verify_workspace_binding(
     }
 
 
-__all__ = ["verify_workspace_binding"]
+
+
+
+def ensure_workspace_directory(
+    training_dir: str | Path,
+    relative: str,
+) -> Path:
+    """Create one real directory under a workspace, rejecting symlinks."""
+    root = Path(training_dir).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(root)
+    candidate = Path(relative)
+    if (
+        not relative
+        or candidate.is_absolute()
+        or any(part in ("", ".", "..") for part in candidate.parts)
+        or candidate.as_posix() != relative
+    ):
+        raise ValueError("workspace directory must be a canonical relative path")
+    current = root
+    for part in candidate.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"workspace directory cannot contain symlinks: {current}")
+        if current.exists() and not current.is_dir():
+            raise NotADirectoryError(current)
+        current.mkdir(exist_ok=True)
+        resolved = current.resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("workspace directory escapes its root") from exc
+        current = resolved
+    return current
+
+
+def workspace_file_path(
+    training_dir: str | Path,
+    relative: str,
+) -> Path:
+    """Resolve a real workspace file target without following symlink leaves."""
+    root = Path(training_dir).expanduser().resolve()
+    candidate = Path(relative)
+    if (
+        not relative
+        or candidate.is_absolute()
+        or any(part in ("", ".", "..") for part in candidate.parts)
+        or candidate.as_posix() != relative
+    ):
+        raise ValueError("workspace file must be a canonical relative path")
+    current = root
+    for index, part in enumerate(candidate.parts):
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"workspace file path cannot contain symlinks: {current}")
+        if index < len(candidate.parts) - 1 and current.exists() and not current.is_dir():
+            raise NotADirectoryError(current)
+    resolved = current.parent.resolve() / current.name
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("workspace file escapes its root") from exc
+    return resolved
+
+
+__all__ = [
+    "ensure_workspace_directory",
+    "verify_workspace_binding",
+    "workspace_file_path",
+]
