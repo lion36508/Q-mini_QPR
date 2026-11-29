@@ -119,7 +119,7 @@ def hillis_steele_affine_scan(
     """
     time, _, _ = _validate_affine_inputs(matrices, biases, initial_state)
     if time == 0:
-        return biases.new_empty(tuple(biases.shape[:-1])), initial_state
+        return biases.new_empty(biases.shape), initial_state
 
     prefix_matrices = matrices
     prefix_biases = biases
@@ -143,8 +143,10 @@ def hillis_steele_affine_scan(
         )
         offset *= 2
 
+    # [..., D] -> [..., 1, D, 1]; the singleton axis aligns with time.
+    initial_column = initial_state.unsqueeze(-1).unsqueeze(-3)
     states = (
-        torch.matmul(prefix_matrices, initial_state.unsqueeze(-1)).squeeze(-1)
+        torch.matmul(prefix_matrices, initial_column).squeeze(-1)
         + prefix_biases
     )
     final_state = states[..., -1, :]
