@@ -247,6 +247,35 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         )
         self.assertTrue(torch.allclose(result.joint_loss, expected_joint, atol=1e-6, rtol=1e-6))
 
+    def test_padding_mask_freezes_cgcm_and_neuromodulator_states(self):
+        torch.manual_seed(415)
+        model = self.make_model(power_law_poles=2).eval()
+        tokens = torch.randint(0, model.vocab_size, (2, 6))
+        mask = torch.tensor([[True, True, True, False, False, False],
+                             [True, True, True, True, True, True]])
+        with torch.no_grad():
+            padded = model(tokens, attention_mask=mask, return_states=True)
+            alone = model(tokens[:1, :3], return_states=True)
+        torch.testing.assert_close(padded.logits[0, :3], alone.logits[0],
+                                   atol=3e-6, rtol=3e-6)
+        for actual, expected in zip(padded.states, alone.states):
+            torch.testing.assert_close(actual[0], expected[0], atol=3e-6, rtol=3e-6)
+        for actual, expected in zip(padded.power_law_states, alone.power_law_states):
+            torch.testing.assert_close(actual[0], expected[0], atol=3e-6, rtol=3e-6)
+        for actual, expected in zip(padded.multipole_states, alone.multipole_states):
+            torch.testing.assert_close(actual[0], expected[0], atol=3e-6, rtol=3e-6)
+        for name in ("fast_error", "slow_error", "error_variance"):
+            torch.testing.assert_close(
+                getattr(padded.neuromodulation.final_state, name)[0],
+                getattr(alone.neuromodulation.final_state, name)[0],
+                atol=3e-6, rtol=3e-6,
+            )
+        torch.testing.assert_close(
+            padded.neuromodulation.final_previous_uncertainty[0],
+            alone.neuromodulation.final_previous_uncertainty[0],
+            atol=3e-6, rtol=3e-6,
+        )
+
     def test_future_token_cannot_change_earlier_outputs(self):
         torch.manual_seed(405)
         model = self.make_model().eval()
