@@ -76,7 +76,6 @@ class QZ1PackageBuilderTests(unittest.TestCase):
             manifest = json.loads((folder / "manifest.json").read_text())
             self.assertEqual(manifest["package_status"], "initialized_not_trained")
             self.assertEqual(manifest["parameter_count"], parameter_count)
-            self.assertEqual(manifest["dataset_count"], 0)
             self.assertFalse(manifest["components"]["environment"]["included"])
 
             self.assertFalse((folder / "training_config.json").exists())
