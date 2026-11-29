@@ -59,7 +59,7 @@ class QZ1CognitiveTraceTrainerTests(unittest.TestCase):
             for name, value in model.number_encoder.state_dict().items()
         }
         trainer = QZ1CognitiveTraceTrainer(
-            model, learning_rate=1e-3, language_loss_weight=0.1
+            model, learning_rate=1e-3, language_loss_weight=0.0
         )
         metrics = trainer.train_trace(trace)
 
