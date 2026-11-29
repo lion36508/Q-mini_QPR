@@ -18,6 +18,7 @@ if torch is not None:
     from qz1.conversation_training import (
         ConversationTrainerConfig,
         QZ1ConversationTrainer,
+        evaluate_conversations,
         load_initial_checkpoint,
     )
     from qz1.v4 import QMiniLDLV4Config
@@ -114,6 +115,41 @@ class QZ1ConversationTrainerTests(unittest.TestCase):
         self.assertEqual(metrics.step, 1)
         self.assertTrue(torch.isfinite(torch.tensor(metrics.loss)))
         self.assertTrue(torch.isfinite(torch.tensor(metrics.gradient_norm)))
+
+    def test_held_out_validation_counts_targets_without_changing_weights(self):
+        batch, tokenizer = self.make_batch()
+        model = self.make_model(709)
+        before = {
+            name: value.detach().clone()
+            for name, value in model.state_dict().items()
+        }
+        metrics = evaluate_conversations(
+            model,
+            [batch],
+            chunk_size=8,
+            device="cpu",
+        )
+        expected_targets = int((
+            batch["attention_mask"][:, :-1]
+            & batch["attention_mask"][:, 1:]
+            & batch["labels"][:, 1:].ne(-100)
+        ).sum().item())
+        self.assertEqual(metrics.supervised_tokens, expected_targets)
+        self.assertEqual(metrics.batches, 1)
+        self.assertTrue(torch.isfinite(torch.tensor(metrics.loss)))
+        self.assertTrue(torch.isfinite(torch.tensor(metrics.perplexity)))
+        for name, value in model.state_dict().items():
+            torch.testing.assert_close(value, before[name])
+
+    def test_validation_rejects_split_without_assistant_targets(self):
+        model = self.make_model(710)
+        batch = {
+            "input_ids": torch.tensor([[257, 259, 262, 72]]),
+            "labels": torch.full((1, 4), -100, dtype=torch.long),
+            "attention_mask": torch.ones((1, 4), dtype=torch.bool),
+        }
+        with self.assertRaisesRegex(ValueError, "no supervised assistant tokens"):
+            evaluate_conversations(model, [batch], chunk_size=2, device="cpu")
 
     def test_checkpoint_round_trip_and_fingerprint_guard(self):
         batch, tokenizer = self.make_batch()
