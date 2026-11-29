@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+import torch
+
 from .v4 import QMiniLDLV4, QMiniLDLV4Config
 
 
@@ -106,6 +108,11 @@ class QZ1BrainMemory40M(QMiniLDLV4):
         super().__init__(selected)
         if enforce_40m_budget:
             count = self.parameter_count()
+            if config is None and count != EXPECTED_PARAMETER_COUNT:
+                raise ValueError(
+                    "default 40M architecture parameter count drifted: "
+                    f"{count:,} != {EXPECTED_PARAMETER_COUNT:,}"
+                )
             if not MINIMUM_PARAMETERS <= count <= MAXIMUM_PARAMETERS:
                 raise ValueError(
                     "configured model is outside the 40M parameter budget: "
