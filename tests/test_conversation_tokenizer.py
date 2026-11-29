@@ -31,9 +31,9 @@ class ByteConversationTokenizerTests(unittest.TestCase):
         ])
         ids, labels = encoded["input_ids"], encoded["labels"]
         self.assertEqual(len(ids), len(labels))
-        user_positions = [i for i, value in enumerate(ids) if value == ord("H")]
-        self.assertTrue(user_positions)
-        self.assertTrue(all(labels[i] == IGNORE_INDEX for i in user_positions))
+        user_only_positions = [i for i, value in enumerate(ids) if value == ord("i")]
+        self.assertTrue(user_only_positions)
+        self.assertTrue(all(labels[i] == IGNORE_INDEX for i in user_only_positions))
         assistant_positions = [
             i for i, value in enumerate(ids) if value == ROLE_TOKEN_IDS["assistant"]
         ]
