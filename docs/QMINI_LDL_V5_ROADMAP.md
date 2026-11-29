@@ -77,6 +77,33 @@ Hopfield slots, induction copying, or the nonlinear micro-brain.
 The Lorentz module is not wired into language-model blocks: no hierarchy-labelled
 training objective currently justifies enabling it in the baseline.
 
+## Claims that need formal correction before benchmarks
+
+9. Under standard threshold-circuit definitions, PARITY is in TC0. Fixed
+   MOD-m predicates (including MOD-3) are also represented through ACC0,
+   which is contained in TC0. Therefore parity and mod-3 are useful empirical
+   recurrent-state tests, but they are not witnesses that TC0 cannot compute
+   these functions and cannot establish a TC0-to-NC1 separation. See
+   [Hoza's circuit-complexity lecture notes](https://williamhoza.com/teaching/autumn2024-circuit-complexity/parity-vs-majority.pdf)
+   and the [ECCC circuit-class definitions](https://eccc.weizmann.ac.il/report/2026/249/download/).
+10. The base-5 reciprocal decoder expression (B * 205) >> 10 avoids integer
+    division and modulo; it still uses integer multiplication. A shift/add
+    replacement must be separately implemented and measured before claiming
+    multiplier-free decoding.
+11. The proposed two-accumulator identity
+    0.5*A1 + 1.5*A3 = ((A1 + A3) >> 1) + A3 is exact only when the
+    accumulator sum is even, or when the discarded low bit is carried into a
+    correction term. For arbitrary integer accumulators, a right shift loses
+    fractional information; the kernel must define and test its rounding rule.
+12. Complex eigenvalues in a recurrent state do not by themselves prove that
+    the architecture computes NC1 functions or escapes a circuit-complexity
+    class. Any such claim needs a formal computational model and a simulation
+    or lower-bound argument.
+13. Lyapunov growth is a dynamical-sensitivity signal, not a calibrated
+    probability of semantic error. A chaos gate needs separate calibration
+    against labelled correct, incorrect, ambiguous and out-of-distribution
+    answers, with precision/recall and false-positive reporting.
+
 ## Validation policy
 
 Unit tests establish local invariants, not production readiness. CPU speed,
