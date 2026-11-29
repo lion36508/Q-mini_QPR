@@ -365,10 +365,16 @@ class FisherSleepConsolidator:
             if not isinstance(values, list) or len(values) != len(self.parameters):
                 raise ValueError(f"{name} must match the tracked parameter count")
             for current, value, parameter in zip(getattr(self, name), values, self.parameters):
-                if not isinstance(value, Tensor) or value.shape != parameter.shape:
-                    raise ValueError(f"{name} tensor shape mismatch")
+                if (
+                    not isinstance(value, Tensor)
+                    or value.shape != parameter.shape
+                    or not torch.is_floating_point(value)
+                ):
+                    raise ValueError(f"{name} tensor shape or dtype mismatch")
                 if value.device != parameter.device or not torch.isfinite(value).all():
                     raise ValueError(f"{name} tensor device or value is invalid")
+                if name == "fisher" and not bool((value >= 0).all()):
+                    raise ValueError("Fisher diagonal must be non-negative")
                 current.copy_(value.to(dtype=current.dtype))
 
     @torch.no_grad()
@@ -414,6 +420,12 @@ class FisherSleepConsolidator:
         for index, (parameter, gradients, scale) in enumerate(
             zip(self.parameters, log_probability_gradients, scales)
         ):
+            if not bool(torch.isfinite(parameter.detach()).all()):
+                raise ValueError(f"parameter[{index}] contains NaN or Inf")
+            if not bool(torch.isfinite(self.fisher[index]).all() and (self.fisher[index] >= 0).all()):
+                raise ValueError(f"fisher[{index}] is invalid")
+            if not bool(torch.isfinite(self.shadow_residual[index]).all()):
+                raise ValueError(f"shadow_residual[{index}] contains NaN or Inf")
             if not isinstance(gradients, Tensor) or gradients.shape != (batch, *parameter.shape):
                 raise ValueError(f"log_probability_gradients[{index}] has the wrong shape")
             if gradients.device != device or not torch.is_floating_point(gradients):
