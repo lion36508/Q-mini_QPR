@@ -135,8 +135,11 @@ def main() -> int:
     config_payload = json.loads(
         (package / "model_config.json").read_text(encoding="utf-8")
     )
-    if config_payload.get("actual_parameters") != config_payload.get("target_parameters") and not (
-        39_900_000 <= int(config_payload.get("actual_parameters", 0)) <= 40_100_000
+    actual_parameters = config_payload.get("actual_parameters")
+    if (
+        isinstance(actual_parameters, bool)
+        or not isinstance(actual_parameters, int)
+        or not 39_900_000 <= actual_parameters <= 40_100_000
     ):
         raise ValueError("package parameter count is outside the approved 40M budget")
     model_config = QMiniLDLV4Config(**config_payload["model_config"])
@@ -177,6 +180,7 @@ def main() -> int:
         "chunk_size": args.chunk_size,
     }, indent=2))
 
+    starting_step = trainer.step_count
     stop = False
     for epoch in range(cursor["epoch"], args.epochs):
         skipped = cursor["batch_index"] if epoch == cursor["epoch"] else 0
@@ -209,6 +213,8 @@ def main() -> int:
         cursor = {"epoch": epoch + 1, "batch_index": 0}
         trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
 
+    if trainer.step_count == starting_step and starting_step == 0:
+        raise ValueError("the approved dataset produced no trainable conversation batches")
     final_cursor = cursor if not stop else next_cursor
     digest = trainer.save_checkpoint(checkpoint_path, data_cursor=final_cursor)
     print(json.dumps({
