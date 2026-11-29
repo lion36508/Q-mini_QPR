@@ -788,7 +788,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
             previous_value,
         )
         valid_weights = valid_mask.to(dtype=result.plasticity_gain.dtype)
-        per_token_gain = result.plasticity_gain.mean(dim=-1)
+        per_token_gain = result.plasticity_gain.mean(dim=(-1, -2))
         mean_gain = (
             ((per_token_gain - 1.0) * valid_weights).sum(dim=1)
             / valid_weights.sum(dim=1).clamp_min(1.0)
