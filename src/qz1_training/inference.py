@@ -23,7 +23,10 @@ def _resolve_artifact(training_dir: Path, relative: object, expected_digest: obj
     ):
         raise ValueError("training status has an invalid inference-weight SHA-256")
     root = training_dir.resolve()
-    source = (root / relative).resolve()
+    requested = root / relative
+    if requested.is_symlink():
+        raise ValueError("inference weight artifacts must not be symlinks")
+    source = requested.resolve()
     try:
         source.relative_to(root)
     except ValueError as exc:
