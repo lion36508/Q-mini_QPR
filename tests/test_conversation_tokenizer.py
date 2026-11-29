@@ -48,6 +48,14 @@ class ByteConversationTokenizerTests(unittest.TestCase):
             restored = ByteConversationTokenizer.load(path)
             self.assertEqual(restored.fingerprint, self.tokenizer.fingerprint)
 
+    def test_prompt_omits_bos_when_reusing_live_conversation_memory(self):
+        messages = [{"role": "user", "content": "Next turn"}]
+        fresh = self.tokenizer.encode_prompt(messages)
+        continued = self.tokenizer.encode_prompt(messages, add_bos=False)
+        self.assertEqual(fresh[0], self.tokenizer.bos_token_id)
+        self.assertEqual(continued[0], SPECIAL_TOKEN_IDS["message_start"])
+        self.assertEqual(fresh[1:], continued)
+
     def test_invalid_roles_and_empty_conversations_rejected(self):
         with self.assertRaises(ValueError):
             self.tokenizer.encode_messages([])
