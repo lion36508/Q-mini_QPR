@@ -995,25 +995,32 @@ class QZ1UnifiedManifoldLM(nn.Module):
         learning_rate = consolidator.learning_rate
         latest: Optional[FisherCommitResult] = None
         after = before
-        for attempt in range(1, rollback_attempts + 1):
-            if attempt > 1:
-                with torch.no_grad():
-                    for parameter, saved in zip(parameters, parameter_snapshot):
-                        parameter.copy_(saved)
-                consolidator.load_state_dict(fisher_snapshot)
-                learning_rate *= 0.5
-            latest = consolidator.consolidate(
-                log_probability_gradients, advantages, importance_weights,
-                scales, learning_rate=learning_rate, generator=generator,
-            )
-            after = anchor_value()
-            if after <= before + float(maximum_anchor_increase):
-                return SleepConsolidationReport(latest, True, attempt, before, after)
 
-        with torch.no_grad():
-            for parameter, saved in zip(parameters, parameter_snapshot):
-                parameter.copy_(saved)
-        consolidator.load_state_dict(fisher_snapshot)
+        def restore_snapshot() -> None:
+            with torch.no_grad():
+                for parameter, saved in zip(parameters, parameter_snapshot):
+                    parameter.copy_(saved)
+            consolidator.load_state_dict(fisher_snapshot)
+
+        try:
+            for attempt in range(1, rollback_attempts + 1):
+                if attempt > 1:
+                    restore_snapshot()
+                    learning_rate *= 0.5
+                latest = consolidator.consolidate(
+                    log_probability_gradients, advantages, importance_weights,
+                    scales, learning_rate=learning_rate, generator=generator,
+                )
+                # Anchor evaluators are user-supplied code. Any exception or
+                # invalid scalar must also roll back the just-committed update.
+                after = anchor_value()
+                if after <= before + float(maximum_anchor_increase):
+                    return SleepConsolidationReport(latest, True, attempt, before, after)
+        except Exception:
+            restore_snapshot()
+            raise
+
+        restore_snapshot()
         if latest is None:
             raise RuntimeError("sleep consolidation did not execute")
         return SleepConsolidationReport(latest, False, rollback_attempts, before, after)
