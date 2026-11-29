@@ -291,15 +291,13 @@ def build_package(
         )
 
         copied = _copy_source_snapshot(package)
+        # The manifest lists hashes for every payload file except its own
+        # self-referential hash and the checksum file. SHA256SUMS is then
+        # generated over all payload files plus manifest.json itself.
         file_hashes = {}
         for path in sorted(item for item in package.rglob("*") if item.is_file()):
             relative = path.relative_to(package).as_posix()
             file_hashes[relative] = _sha256(path)
-        sums = "".join(
-            f"{digest}  {name}\n"
-            for name, digest in sorted(file_hashes.items())
-        )
-        (package / "SHA256SUMS").write_text(sums, encoding="utf-8")
 
         manifest = {
             "format": "qz1-model-package-manifest-v1",
@@ -318,6 +316,16 @@ def build_package(
             "components": model.component_manifest(),
         }
         _write_json(package / "manifest.json", manifest)
+
+        checksum_files = sorted(
+            path for path in package.rglob("*")
+            if path.is_file() and path.name != "SHA256SUMS"
+        )
+        sums = "".join(
+            f"{_sha256(path)}  {path.relative_to(package).as_posix()}\n"
+            for path in checksum_files
+        )
+        (package / "SHA256SUMS").write_text(sums, encoding="utf-8")
 
         temporary_archive = temporary_root / archive.name
         with zipfile.ZipFile(
