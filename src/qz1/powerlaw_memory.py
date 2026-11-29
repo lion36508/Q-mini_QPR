@@ -161,7 +161,8 @@ class PowerLawMultiPoleMemory(nn.Module):
             raise TypeError("gamma must be a floating-point tensor")
         if gamma.device != self.rates.device:
             raise ValueError("gamma and module parameters must share a device")
-        log_weight = gamma.float().unsqueeze(-1) * self.log_rates
+        log_rates = self.log_rates.to(device=gamma.device, dtype=torch.float32)
+        log_weight = gamma.float().unsqueeze(-1) * log_rates
         return torch.softmax(log_weight, dim=-1)
 
     def forward(
@@ -211,6 +212,8 @@ class PowerLawMultiPoleMemory(nn.Module):
         ).float()
         # Bounded values make the additive state injection auditable.
         value = torch.tanh(value)
+        if self.debug_checks and not bool(torch.isfinite(value).all()):
+            raise ValueError("value contains NaN or Inf")
         query = self._safe_unit(query, name="query")
         key = self._safe_unit(key, name="key")
 

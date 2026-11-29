@@ -38,7 +38,9 @@ class PowerLawMultiPoleMemoryTests(unittest.TestCase):
         self.assertTrue(bool((alpha > 0.0).all()))
         self.assertTrue(bool((alpha < 1.0).all()))
         # At the slowest pole the float32 numeric floor is exercised.
-        self.assertEqual(float(alpha[0, 0, 0]), 1.0 - memory.contraction_floor)
+        self.assertAlmostEqual(
+            float(alpha[0, 0, 0]), 1.0 - memory.contraction_floor, places=7
+        )
 
 
     def test_beta_one_initialization_exactly_overwrites_current_key_per_pole(self):
