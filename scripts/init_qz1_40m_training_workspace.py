@@ -19,13 +19,14 @@ def initialize_workspace(
 ) -> Path:
     if not isinstance(overwrite, bool):
         raise TypeError("overwrite must be boolean")
-    target = output.expanduser().resolve()
+    requested = output.expanduser()
+    if requested.is_symlink():
+        raise ValueError("training workspace target cannot be a symlink")
+    target = requested.resolve()
     if target.exists() and not overwrite:
         raise FileExistsError(
             f"{target} already exists; pass --overwrite to replace it"
         )
-    if target.is_symlink():
-        raise ValueError("training workspace target cannot be a symlink")
     target.parent.mkdir(parents=True, exist_ok=True)
     staging_root = Path(tempfile.mkdtemp(
         prefix=f".{target.name}.workspace-",
