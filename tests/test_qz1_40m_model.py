@@ -24,6 +24,7 @@ if torch is not None:
 class QZ1BrainMemory40MTests(unittest.TestCase):
     def test_default_model_is_approximately_40m_and_tied(self):
         model = build_qz1_40m_model(seed=99)
+        self.assertTrue(all(parameter.device.type == "cpu" for parameter in model.parameters()))
         count = model.parameter_count()
         self.assertGreaterEqual(count, MINIMUM_PARAMETERS)
         self.assertLessEqual(count, MAXIMUM_PARAMETERS)
