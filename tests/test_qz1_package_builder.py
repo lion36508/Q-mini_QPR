@@ -66,7 +66,6 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 "MODEL_CARD.md",
                 "SHA256SUMS",
                 "source_snapshot/src/qz1/brain_memory_40m.py",
-                "source_snapshot/scripts/chat_qz1_40m.py",
                 "source_snapshot/src/qz1/package_integrity.py",
             )
             for relative in required:
@@ -84,6 +83,11 @@ class QZ1PackageBuilderTests(unittest.TestCase):
             self.assertFalse(
                 (folder / "source_snapshot" / "scripts" / "train_qz1_40m_conversations.py").exists()
             )
+            self.assertFalse(
+                (folder / "source_snapshot" / "scripts" / "chat_qz1_40m.py").exists()
+            )
+            self.assertFalse((folder / "source_snapshot" / "tests").exists())
+            self.assertFalse((folder / "source_snapshot" / "src" / "qmini").exists())
             self.assertFalse(manifest["training_system"]["included"])
             self.assertEqual(manifest["training_system"]["framework"], "PyTorch")
 
