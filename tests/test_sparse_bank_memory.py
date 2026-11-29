@@ -15,15 +15,16 @@ if torch is not None:
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
 class SparseBankDeltaMemoryTests(unittest.TestCase):
     def make_memory(self, **kwargs):
-        return SparseBankDeltaMemory(
-            model_dim=16,
-            num_banks=8,
-            active_banks=2,
-            num_heads=2,
-            key_dim=5,
-            value_dim=4,
-            **kwargs,
-        )
+        options = {
+            "model_dim": 16,
+            "num_banks": 8,
+            "active_banks": 2,
+            "num_heads": 2,
+            "key_dim": 5,
+            "value_dim": 4,
+        }
+        options.update(kwargs)
+        return SparseBankDeltaMemory(**options)
 
     def test_shapes_and_fixed_state_size(self):
         torch.manual_seed(601)
