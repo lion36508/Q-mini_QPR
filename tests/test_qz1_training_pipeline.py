@@ -134,7 +134,7 @@ class QZ1TrainingPipelineTests(unittest.TestCase):
                 json.dumps({"messages": [
                     {"role": "user", "content": "outside"},
                     {"role": "assistant", "content": "outside"},
-                ]}) + "\\n",
+                ]}) + "\n",
                 encoding="utf-8",
             )
             train = package / "data" / "train.jsonl"
@@ -164,7 +164,7 @@ class QZ1TrainingPipelineTests(unittest.TestCase):
     def test_dataset_path_rejects_noncanonical_forms(self):
         with tempfile.TemporaryDirectory() as directory:
             package = self.make_package(directory)
-            for path in ("./train.jsonl", "data/train.jsonl", "train\\\\file.jsonl", ""):
+            for path in ("./train.jsonl", "data/train.jsonl", "train\\file.jsonl", ""):
                 with self.subTest(path=path):
                     with self.assertRaisesRegex(ValueError, "canonical relative path"):
                         resolve_approved_dataset(package, path)
