@@ -24,6 +24,7 @@ class GenerationConfig:
     top_p: float = 1.0
     eos_token_id: Optional[int] = None
     pad_token_id: Optional[int] = None
+    allowed_token_ids: Optional[tuple[int, ...]] = None
     min_action_confidence: float = 0.50
     min_instruction_confidence: float = 0.20
 
@@ -66,6 +67,21 @@ class GenerationConfig:
                 isinstance(value, bool) or not isinstance(value, int) or value < 0
             ):
                 raise ValueError(f"{name} must be a non-negative integer or None")
+        if self.allowed_token_ids is not None:
+            if (
+                not isinstance(self.allowed_token_ids, tuple)
+                or not self.allowed_token_ids
+                or any(
+                    isinstance(value, bool)
+                    or not isinstance(value, int)
+                    or value < 0
+                    for value in self.allowed_token_ids
+                )
+                or len(set(self.allowed_token_ids)) != len(self.allowed_token_ids)
+            ):
+                raise ValueError(
+                    "allowed_token_ids must be a non-empty tuple of unique non-negative integers"
+                )
 
 
 @dataclass(frozen=True)
@@ -92,11 +108,19 @@ def _sample_next_token(logits: Tensor, config: GenerationConfig) -> Tensor:
     scores = logits.float()
     if not bool(torch.isfinite(scores).all()):
         raise FloatingPointError("generation logits contain NaN or Inf")
+    vocab_size = scores.shape[-1]
+    if config.allowed_token_ids is not None:
+        if max(config.allowed_token_ids) >= vocab_size:
+            raise ValueError(
+                f"allowed_token_ids must be smaller than vocab_size={vocab_size}"
+            )
+        allowed = torch.zeros(vocab_size, dtype=torch.bool, device=scores.device)
+        allowed[list(config.allowed_token_ids)] = True
+        scores = scores.masked_fill(~allowed.unsqueeze(0), float("-inf"))
     if not config.do_sample:
         return scores.argmax(dim=-1, keepdim=True)
 
     scores = scores / float(config.temperature)
-    vocab_size = scores.shape[-1]
     if config.top_k > 0 and config.top_k < vocab_size:
         # Stable ordering makes ties deterministic and enforces exactly k
         # retained token IDs rather than retaining every token at the kth score.
