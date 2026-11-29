@@ -234,23 +234,16 @@ def build_package(
         _write_json(package / "model_config.json", config_payload)
         tokenizer.save(package / "tokenizer.json")
 
+        # This is a model-only initializer: no optimizer, scheduler, RNG,
+        # dataset identity, or training cursor is stored in the model artifact.
         checkpoint = {
-            "format": "qz1-brain-memory-initial-checkpoint-v1",
+            "format": "qz1-brain-memory-initial-weights-v1",
             "architecture": "QZ1-Brain-Memory-40M",
             "model_config": config_payload["model_config"],
             "parameter_count": parameter_count,
             "seed": seed,
-            "trained": False,
-            "global_step": 0,
             "tokenizer_fingerprint": tokenizer.fingerprint,
-            "dataset_fingerprint": None,
             "model_state": model.state_dict(),
-            "optimizer_state": None,
-            "scheduler_state": None,
-            "resume_note": (
-                "Initialization checkpoint only. Create an optimizer and a "
-                "dataset fingerprint when the first real training run begins."
-            ),
         }
         torch.save(checkpoint, package / "initial_checkpoint.pt")
 
