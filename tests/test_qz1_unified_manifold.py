@@ -159,7 +159,7 @@ class ContactGaugeTests(unittest.TestCase):
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
 class QZ1UnifiedManifoldTests(unittest.TestCase):
-    def make_model(self):
+    def make_model(self, *, power_law_poles=0):
         base = QMiniLDLV4Config(
             vocab_size=37,
             model_dim=16,
@@ -170,7 +170,7 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
             ffn_multiplier=1.5,
             register_count=8,
             numeric_max_digits=8,
-            power_law_poles=0,
+            power_law_poles=power_law_poles,
             dropout=0.0,
         )
         return QZ1UnifiedManifoldLM(
@@ -280,7 +280,7 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
 
     def test_chunked_forward_matches_full_model_with_all_recurrent_states(self):
         torch.manual_seed(411)
-        model = self.make_model().eval()
+        model = self.make_model(power_law_poles=2).eval()
         tokens = torch.randint(0, model.vocab_size, (2, 8))
         with torch.no_grad():
             full = model(tokens, return_states=True)
@@ -301,6 +301,10 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
             full.hidden_states[:, 3:], second.hidden_states, atol=2e-6, rtol=2e-6
         ))
         for left, right in zip(full.states, second.states):
+            self.assertTrue(torch.allclose(left, right, atol=2e-6, rtol=2e-6))
+        self.assertEqual(len(full.power_law_states), 1)
+        self.assertEqual(len(second.power_law_states), 1)
+        for left, right in zip(full.power_law_states, second.power_law_states):
             self.assertTrue(torch.allclose(left, right, atol=2e-6, rtol=2e-6))
         for left, right in zip(full.multipole_states, second.multipole_states):
             self.assertTrue(torch.allclose(left, right, atol=2e-6, rtol=2e-6))
