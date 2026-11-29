@@ -49,6 +49,7 @@ def initialize_workspace(
     )
     if (
         not isinstance(model_manifest, dict)
+        or model_manifest.get("format") != "qz1-model-package-manifest-v1"
         or model_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
         or model_manifest.get("package_status") != "initialized_not_trained"
         or model_manifest.get("training_system", {}).get("included") is not False
