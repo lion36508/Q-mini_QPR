@@ -299,17 +299,23 @@ def build_qz1_40m_model(
     *,
     seed: int = 3407,
     config: Optional[QMiniLDLV4Config] = None,
+    enforce_40m_budget: bool = True,
 ) -> QZ1BrainMemory40M:
     """Build the model deterministically on CPU, independent of accelerators."""
     import torch
 
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise TypeError("seed must be an integer")
+    if not isinstance(enforce_40m_budget, bool):
+        raise TypeError("enforce_40m_budget must be boolean")
     # Keep deterministic initialization local to this builder; a helper
     # must not silently change the caller's global random-number stream.
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
-        model = QZ1BrainMemory40M(config=config)
+        model = QZ1BrainMemory40M(
+            config=config,
+            enforce_40m_budget=enforce_40m_budget,
+        )
     return model.to(device=torch.device("cpu"))
 
 
