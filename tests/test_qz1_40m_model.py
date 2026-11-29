@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+import unittest
+
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
+
+if torch is not None:
+    from qz1.brain_memory_40m import (
+        MAXIMUM_PARAMETERS,
+        MINIMUM_PARAMETERS,
+        QZ1BrainMemory40M,
+        build_qz1_40m_model,
+        qz1_40m_config,
+    )
+    from qz1.v4 import QMiniLDLV4Config
+
+
+@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
+class QZ1BrainMemory40MTests(unittest.TestCase):
+    def test_default_model_is_approximately_40m_and_tied(self):
+        model = build_qz1_40m_model(seed=99)
+        count = model.parameter_count()
+        self.assertGreaterEqual(count, MINIMUM_PARAMETERS)
+        self.assertLessEqual(count, MAXIMUM_PARAMETERS)
+        self.assertIs(model.core.token_embedding.weight, model.core.lm_head.weight)
+        self.assertEqual(model.config.model_dim, 512)
+        self.assertEqual(model.config.num_layers, 16)
+        self.assertGreater(model.memory_state_bytes_per_stream_fp32, 0)
+        self.assertFalse(model.component_manifest()["environment"]["included"])
+
+    def test_memory_state_is_explicit_and_resettable(self):
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=32,
+            num_layers=2,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            register_count=4,
+            numeric_max_digits=8,
+            tie_embeddings=True,
+        )
+        model = QZ1BrainMemory40M(config, enforce_40m_budget=False)
+        self.assertEqual(model.initial_memory_state(), (None, None))
+        self.assertEqual(model.reset_memory_state(), (None, None))
+
+        input_ids = torch.tensor([[257, 259, 263, 72]], dtype=torch.long)
+        output = model(input_ids, return_states=True)
+        self.assertEqual(tuple(output.logits.shape), (1, 4, 272))
+        self.assertEqual(len(output.states), 2)
+        for layer_state in output.states:
+            self.assertEqual(tuple(layer_state.shape), (1, 2, 8, 8))
+        self.assertEqual(model.memory_state_bytes_per_stream_fp32, 2 * 2 * 8 * 8 * 4)
+
+    def test_config_has_no_optional_power_law_or_environment_component(self):
+        config = qz1_40m_config()
+        self.assertEqual(config.power_law_poles, 0)
+        self.assertFalse(config.debug_checks)
+        model = QZ1BrainMemory40M(config)
+        self.assertFalse(any("environment" in name.lower() for name, _ in model.named_modules()))
+
+
+if __name__ == "__main__":
+    unittest.main()
