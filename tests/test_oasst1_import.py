@@ -28,6 +28,12 @@ def row(message_id, parent_id, role, content, *, rank=None, lang="en",
         "tree_state": "ready_for_export",
         "rank": rank,
         "labels": labels,
+        "detoxify": {
+            "toxicity": 0.001, "severe_toxicity": 0.0001,
+            "obscene": 0.001, "identity_attack": 0.0001,
+            "insult": 0.001, "threat": 0.0001,
+            "sexual_explicit": 0.0001,
+        },
         "created_date": f"2023-01-01T00:00:0{len(message_id)}+00:00",
     }
 
@@ -62,6 +68,24 @@ class OASST1EnglishImporterTests(unittest.TestCase):
         ])
         self.assertEqual(report["exported_conversations"], 1)
         self.assertEqual(report["eligible_english_messages"], 4)
+
+    def test_actual_oasst_nested_label_schema_is_supported(self):
+        nested = {
+            name: {"value": 0.0, "count": 3}
+            for name in SAFETY_LABELS
+        }
+        candidate = row("u1", None, "prompter", "Clean English prompt", labels=nested)
+        self.assertTrue(_row_is_usable(candidate))
+        candidate["labels"]["pii"] = {"value": 1.0, "count": 3}
+        self.assertFalse(_row_is_usable(candidate))
+
+    def test_detoxify_scores_above_threshold_fail_closed(self):
+        candidate = row("u1", None, "prompter", "Potentially unsafe")
+        candidate["detoxify"]["threat"] = 0.2
+        self.assertFalse(_row_is_usable(candidate))
+        candidate = row("u2", None, "prompter", "Clean")
+        candidate["detoxify"]["toxicity"] = 0.2
+        self.assertFalse(_row_is_usable(candidate))
 
     def test_missing_safety_labels_fail_closed(self):
         candidate = row("u1", None, "prompter", "Hi", labels={})
