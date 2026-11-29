@@ -57,7 +57,14 @@ def export_model_weights(
     ):
         raise ValueError("tokenizer_fingerprint must be a lowercase SHA-256 digest")
 
-    target = Path(path).expanduser().resolve()
+    requested = Path(path).expanduser()
+    if requested.is_symlink():
+        raise ValueError(f"inference weight target cannot be a symlink: {requested}")
+    if requested.parent.is_symlink():
+        raise ValueError(f"inference weight directory cannot be a symlink: {requested.parent}")
+    if requested.exists() and requested.is_dir():
+        raise IsADirectoryError(requested)
+    target = requested.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "format": MODEL_WEIGHTS_FORMAT,
