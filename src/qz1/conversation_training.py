@@ -144,7 +144,12 @@ class QZ1ConversationTrainer:
             raise TypeError("config must be ConversationTrainerConfig")
 
         self.model = model
-        if device is not None and str(device) == "tpu":
+        requested_device_type = (
+            device.type if isinstance(device, torch.device)
+            else str(device).split(":", 1)[0] if device is not None
+            else None
+        )
+        if requested_device_type == "tpu":
             try:
                 import torch_tpu  # noqa: F401 - registers the native PyTorch TPU backend
             except ImportError as exc:
