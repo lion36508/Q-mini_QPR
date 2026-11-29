@@ -37,6 +37,49 @@ class QZ1BrainMemoryState:
             ),
         )
 
+    def state_dict(self) -> dict[str, object]:
+        """Return a CPU-portable snapshot for application-owned session storage."""
+        return {
+            "format": self.format,
+            "batch_size": self.batch_size,
+            "layer_states": tuple(
+                state.detach().cpu().clone() if state is not None else None
+                for state in self.layer_states
+            ),
+        }
+
+    @classmethod
+    def from_state_dict(cls, payload: dict[str, object]) -> "QZ1BrainMemoryState":
+        """Restore a versioned state snapshot; the model validates dimensions."""
+        required = {"format", "batch_size", "layer_states"}
+        if not isinstance(payload, dict) or set(payload) != required:
+            raise ValueError("Brain+Memory state snapshot has an invalid schema")
+        format_id = payload["format"]
+        batch_size = payload["batch_size"]
+        layers = payload["layer_states"]
+        if not isinstance(format_id, str) or not format_id:
+            raise ValueError("Brain+Memory state snapshot format is invalid")
+        if batch_size is not None and (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size <= 0
+        ):
+            raise ValueError("Brain+Memory state snapshot batch size is invalid")
+        if not isinstance(layers, (tuple, list)):
+            raise TypeError("Brain+Memory state snapshot layers must be a sequence")
+        for index, tensor in enumerate(layers):
+            if tensor is not None and (
+                not isinstance(tensor, Tensor) or not torch.is_floating_point(tensor)
+            ):
+                raise TypeError(
+                    f"Brain+Memory state snapshot layer {index} must be a floating tensor or None"
+                )
+        return cls(
+            format=format_id,
+            batch_size=batch_size,
+            layer_states=tuple(layers),
+        )
+
     def to(self, device) -> "QZ1BrainMemoryState":
         return QZ1BrainMemoryState(
             format=self.format,
