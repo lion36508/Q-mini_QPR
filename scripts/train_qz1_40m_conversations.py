@@ -147,8 +147,11 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = _parse_args()
-    if args.batch_size <= 0 or args.epochs <= 0 or args.save_every <= 0 or args.chunk_size <= 0:
-        raise ValueError("batch-size, epochs, save-every and chunk-size must be positive")
+    if (
+        args.batch_size <= 0 or args.epochs <= 0 or args.save_every <= 0
+        or args.chunk_size <= 0 or args.shuffle_buffer_size <= 0
+    ):
+        raise ValueError("batch-size, epochs, save-every, chunk-size and shuffle-buffer-size must be positive")
     if args.max_steps is not None and args.max_steps <= 0:
         raise ValueError("max-steps must be positive when supplied")
 
@@ -186,9 +189,20 @@ def main() -> int:
     ):
         raise ValueError("package manifest is not a valid environment-free QZ1 40M model")
     tokenizer = ByteConversationTokenizer.load(package / "tokenizer.json")
-    dataset_path, dataset_fingerprint = resolve_approved_dataset(
-        package, args.train_jsonl
+    dataset_path, train_fingerprint = resolve_approved_dataset(
+        package, args.train_jsonl, expected_split="train"
     )
+    validation_path, validation_fingerprint = resolve_approved_dataset(
+        package, args.validation_jsonl, expected_split="validation"
+    )
+    if dataset_path == validation_path or train_fingerprint == validation_fingerprint:
+        raise ValueError("training and validation data must be distinct files with distinct content")
+    dataset_fingerprint = hashlib.sha256(json.dumps({
+        "train_sha256": train_fingerprint,
+        "validation_sha256": validation_fingerprint,
+        "shuffle_seed": args.seed,
+        "shuffle_buffer_size": args.shuffle_buffer_size,
+    }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     config_payload = json.loads(
         (package / "model_config.json").read_text(encoding="utf-8")
     )
