@@ -50,14 +50,15 @@ def make_packet(
     action: torch.Tensor,
     vitals: torch.Tensor,
     reset: torch.Tensor | None = None,
+    alu: torch.Tensor | None = None,
 ) -> SensoryPacket:
+    if alu is None:
+        alu = torch.randn(obs.shape[0], obs.shape[1], 7, dtype=obs.dtype)
     return SensoryPacket(
         obs=obs,
         prev_action=action,
         vitals=vitals,
-        alu_feedback=torch.randn(
-            obs.shape[0], obs.shape[1], 7, dtype=obs.dtype
-        ),
+        alu_feedback=alu,
         episode_reset=reset,
     )
 
@@ -92,10 +93,11 @@ class TestQZ1BrainStandalone(unittest.TestCase):
         obs = torch.randn(2, 6, 5)
         actions = torch.randn(2, 6, 3)
         vitals = torch.randn(2, 6, 4)
-        original = make_packet(obs, actions, vitals)
+        alu = torch.randn(2, 6, 7)
+        original = make_packet(obs, actions, vitals, alu=alu)
         changed_obs = obs.clone()
         changed_obs[:, 3:] = torch.randn_like(changed_obs[:, 3:]) * 100.0
-        changed = make_packet(changed_obs, actions, vitals)
+        changed = make_packet(changed_obs, actions, vitals, alu=alu)
 
         with torch.no_grad():
             left = brain(original)
@@ -127,9 +129,10 @@ class TestQZ1BrainStandalone(unittest.TestCase):
         reset = torch.zeros(batch, time, dtype=torch.bool)
         reset[:, reset_at] = True
 
+        alu = torch.randn(batch, time, 7)
         with torch.no_grad():
-            out_a = brain(make_packet(obs_a, actions, vitals, reset))
-            out_b = brain(make_packet(obs_b, actions, vitals, reset))
+            out_a = brain(make_packet(obs_a, actions, vitals, reset, alu))
+            out_b = brain(make_packet(obs_b, actions, vitals, reset, alu))
 
         self.assertTrue(torch.allclose(
             out_a.pred_next_obs[:, reset_at:],
