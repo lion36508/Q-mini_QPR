@@ -123,8 +123,58 @@ The chat loader consumes only the weights-only model export. It does not load op
 
 The CLI selects the best validated inference weights. It refuses unvalidated weights unless --allow-unvalidated is explicitly supplied for debugging. Step-zero random weights are blocked unless --allow-untrained is used for an interface smoke test. The session file stores only this conversation's recurrent memory; it must be kept outside both model and training directories and must not be shared between conversations/users.
 
+## Stage 2 — exact supervised cognitive traces
+
+Stage-2 utilities are in the separate `qz1_training` package:
+
+- `verify_cognitive_trace_record` rejects unaligned labels, unsupported commands, uninitialized registers and resource violations.
+- Every ALU event is executed by `ExactScratchpad` and cross-checked against an independent Python `int`/`Fraction` oracle. The declared expected result must match both.
+- `QZ1CognitiveTraceTrainer` freezes the language backbone by default, trains THINK/CALL_ALU/EMIT and typed ALU register/opcode heads, and trains the exact-number feedback encoder.
+- For each verified CALL_ALU event, the exact oracle result is injected into recurrent memory immediately after that action token and before the next token (teacher forcing).
+- Stage-2 checkpoints bind model configuration, tokenizer fingerprint, dataset fingerprint, optimizer state and trace cursor.
+
+The trace JSONL contains pre-tokenized IDs plus explicit position-aligned targets. Example:
+
+    {
+      "input_ids": [257, 259, 262, 65, 66],
+      "language_labels": [-100, -100, -100, 65, 66],
+      "initial_registers": [2, 3],
+      "actions": [
+        {"position": 2, "action": "CALL_ALU", "opcode": "ADD",
+         "src1": 0, "src2": 1, "dst": 2, "expected_result": 5},
+        {"position": 4, "action": "EMIT"}
+      ]
+    }
+
+The trace labels must be generated and curated independently; plain chat text is not automatically converted into trusted cognitive labels. Boolean ALU feedback is verified by the trace reader but the present exact-number encoder does not yet encode boolean values, so the Stage-2 memory-injection trainer rejects those traces.
+
+## Stage 3 — bounded verifier-backed rejection sampling
+
+`bounded_verified_rejection_sample` accepts 4–8 candidate trajectories from a caller-supplied generator. It enforces explicit THINK/ALU-call budgets, rejects malformed or duplicate candidates, and retains only candidates accepted by a separate verifier. It chooses among accepted candidates by declared compute cost, not model confidence.
+
+The current integrated chat generator emits ordinary text, not full candidate action traces. Therefore this is a verified sampling utility for a trace-producing generator; end-to-end generation of candidate cognitive trajectories and calibration/accuracy-versus-compute evaluation remain outstanding.
+
+## Stage 4 — CPU anchored Fisher replay consolidation
+
+`QZ1SleepConsolidator` provides an explicit offline update for the integrated 40M model. It requires non-empty, distinct replay and anchor conversation sets; rejects overlapping prompt fingerprints; measures held-out anchor loss; accumulates a diagonal Fisher estimate from replay gradients; applies a bounded CPU update; and rolls back model/Fisher/anchor state when the same anchor protocol regresses beyond tolerance or evaluation fails.
+
+This is a caller-invoked consolidation operation, not an automatic wake/sleep scheduler. It does not synthesize trusted rewards or replay data. The separate Phase-1 `PlasticityHook` remains a distinct API for the non-verbal `qmini` Brain.
+
 ## What is and is not complete
 
-Implemented: CPU model builder, 40M parameter guard, deterministic initialization, separate PyTorch training package, assistant-only next-token training, chunked TBPTT with carried recurrent state, padding masks, exact data fingerprints, resume checkpoints, warmup/cosine schedule, held-out validation, and weights-only inference exports.
+Implemented as code and tested on CPU:
+- deterministic CPU/FP32 model builder with exact 39,989,240 parameter guard;
+- immutable model package and one-way separated PyTorch training package/workspace;
+- Stage-1 assistant-only next-token training, chunked TBPTT, recurrent state carry, padding/reset guards, validation, strict resume and weights-only inference exports;
+- Stage-2 exact ALU trace verifier, controller/number-encoder trainer, teacher-forced exact feedback and strict-resume trace checkpoints;
+- Stage-3 bounded rejection-sampling gate requiring an external verifier;
+- Stage-4 explicit CPU Fisher replay consolidation with disjoint anchors and full rollback.
 
-Not yet implemented or proven: an approved English corpus in this workspace, a completed training run, Stage-2 supervised THINK/CALL_ALU/EMIT traces, Stage-3 verifier-backed rejection sampling, Stage-4 end-to-end SWR consolidation, mobile/ARM inference kernels, TPU/GPU training, or measured model quality. Code and green CI do not imply a trained or intelligent assistant.
+Not yet complete or proven:
+- no approved English training corpus has been supplied, and no actual Stage-1 or Stage-2 training run has completed;
+- Stage 2 currently rejects boolean result injection and has no curated, split-by-problem-template trace corpus;
+- Stage 3 is not yet connected to a model-native structured trajectory generator; broad logic verifiers and calibration/evaluation curves are absent;
+- Stage 4 requires caller-supplied replay/anchor sets and is not an automatic online wake-to-sleep service;
+- no demonstrated assistant quality, ARM/mobile inference kernel, or measured training/inference throughput is available.
+
+Green tests verify code contracts, not model intelligence. The initial 40M weights remain random until a real licensed English corpus is approved and training completes.
