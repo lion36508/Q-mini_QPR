@@ -46,6 +46,7 @@ def load_qz1_model_from_package(
         not isinstance(manifest, dict)
         or manifest.get("package_name") != "QZ1-Brain-Memory-40M"
         or manifest.get("components", {}).get("environment", {}).get("included") is not False
+        or manifest.get("training_system", {}).get("included") is not False
     ):
         raise ValueError("invalid or non-environment-free QZ1 model package")
     tokenizer = ByteConversationTokenizer.load(package / "tokenizer.json")
