@@ -280,6 +280,10 @@ class QMiniLDLTraceDataset(Dataset):
             return result
 
         input_ids = padded_int("input_ids", self.pad_token_id)
+        attention_mask = (
+            torch.arange(max_length).unsqueeze(0)
+            < torch.tensor(lengths, dtype=torch.long).unsqueeze(1)
+        )
         labels = padded_int("labels", IGNORE_INDEX)
         actions = padded_int("actions", IGNORE_INDEX)
         opcodes = padded_int("opcodes", IGNORE_INDEX)
@@ -309,6 +313,7 @@ class QMiniLDLTraceDataset(Dataset):
 
         return {
             "input_ids": input_ids,
+            "attention_mask": attention_mask,
             "labels": labels,
             "cognitive_targets": CognitiveTargets(
                 actions=actions,
