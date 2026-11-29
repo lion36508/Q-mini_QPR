@@ -55,6 +55,41 @@ class QMiniLDLTrainerTests(unittest.TestCase):
             "cognitive_targets": CognitiveTargets(actions=actions, opcodes=opcodes),
         }
 
+    def test_token_weighted_accumulation_matches_combined_padded_batch(self):
+        short = torch.tensor([[1, 4, 5]], dtype=torch.long)
+        long = torch.tensor([[2, 8, 10, 3, 4]], dtype=torch.long)
+        first = {
+            "input_ids": short,
+            "labels": short.clone(),
+            "attention_mask": torch.ones_like(short, dtype=torch.bool),
+        }
+        second = {
+            "input_ids": long,
+            "labels": long.clone(),
+            "attention_mask": torch.ones_like(long, dtype=torch.bool),
+        }
+        combined_batch = {
+            "input_ids": torch.tensor([[1, 4, 5, 0, 0], [2, 8, 10, 3, 4]]),
+            "labels": torch.tensor([[1, 4, 5, -100, -100], [2, 8, 10, 3, 4]]),
+            "attention_mask": torch.tensor([
+                [True, True, True, False, False],
+                [True, True, True, True, True],
+            ]),
+        }
+        accumulated_model = self.make_model()
+        accumulated_trainer = self.make_trainer(
+            accumulated_model, accumulation=2, require_cognitive_targets=False
+        )
+        accumulated_trainer.train([first, second])
+        combined_model = self.make_model()
+        combined_trainer = self.make_trainer(
+            combined_model, accumulation=1, require_cognitive_targets=False
+        )
+        combined_trainer.train([combined_batch])
+        for left, right in zip(accumulated_model.parameters(), combined_model.parameters()):
+            torch.testing.assert_close(left, right, atol=2e-6, rtol=2e-6)
+        self.assertEqual(accumulated_trainer.tokens_seen, 8)
+
     def test_gradient_accumulation_and_partial_final_group(self):
         model = self.make_model()
         trainer = self.make_trainer(model, accumulation=2)
