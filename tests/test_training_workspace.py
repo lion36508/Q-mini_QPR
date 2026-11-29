@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.init_qz1_40m_training_workspace import initialize_workspace
-import hashlib
 
 
 class QZ1TrainingWorkspaceTests(unittest.TestCase):
@@ -36,29 +36,31 @@ class QZ1TrainingWorkspaceTests(unittest.TestCase):
 
             self.assertTrue((workspace / "data" / "dataset_manifest.json").is_file())
             self.assertTrue((workspace / "training_config.json").is_file())
-            manifest = json.loads(
+            dataset_manifest = json.loads(
                 (workspace / "data" / "dataset_manifest.json").read_text(encoding="utf-8")
             )
             config = json.loads(
                 (workspace / "training_config.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(manifest["status"], "no_training_corpus_supplied")
-            self.assertEqual(manifest["datasets"], [])
-            self.assertEqual(config["framework"], "PyTorch")
-            self.assertEqual(config["device"], "cpu")
-            self.assertFalse((workspace / "initial_checkpoint.pt").exists())
             workspace_manifest = json.loads(
                 (workspace / "workspace.json").read_text(encoding="utf-8")
             )
+            self.assertEqual(dataset_manifest["status"], "no_training_corpus_supplied")
+            self.assertEqual(dataset_manifest["datasets"], [])
+            self.assertEqual(config["framework"], "PyTorch")
+            self.assertEqual(config["device"], "cpu")
+            self.assertEqual(workspace_manifest["model_package_manifest_sha256"], model_digest)
+            self.assertFalse((workspace / "initial_checkpoint.pt").exists())
             self.assertEqual(
-                workspace_manifest["model_package_manifest_sha256"], model_digest
+                (model / "manifest.json").read_text(encoding="utf-8"),
+                original_manifest,
             )
-            self.assertEqual((model / "manifest.json").read_text(encoding="utf-8"), original_manifest)
 
     def test_workspace_refuses_overwrite_without_explicit_request(self):
         with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "training"
+            root = Path(directory)
             model, _ = self.make_model_package(root)
+            target = root / "training"
             initialize_workspace(target, model_package=model)
             with self.assertRaises(FileExistsError):
                 initialize_workspace(target, model_package=model)
@@ -66,6 +68,7 @@ class QZ1TrainingWorkspaceTests(unittest.TestCase):
     def test_workspace_rejects_symlink_target(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            model, _ = self.make_model_package(root)
             real = root / "real"
             real.mkdir()
             link = root / "link"
@@ -74,21 +77,29 @@ class QZ1TrainingWorkspaceTests(unittest.TestCase):
             except (OSError, NotImplementedError):
                 self.skipTest("directory symlinks are unavailable on this platform")
             with self.assertRaisesRegex(ValueError, "cannot be a symlink"):
-                model, _ = self.make_model_package(root)
-            with self.assertRaisesRegex(ValueError, "cannot be a symlink"):
                 initialize_workspace(link, model_package=model)
+
+    def test_workspace_rejects_nested_model_and_training_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model, _ = self.make_model_package(root)
+            with self.assertRaisesRegex(ValueError, "non-nested"):
+                initialize_workspace(
+                    model / "training", model_package=model
+                )
 
     def test_workspace_overwrite_is_explicit_and_replaces_atomically(self):
         with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "training"
+            root = Path(directory)
             model, _ = self.make_model_package(root)
+            target = root / "training"
             initialize_workspace(target, model_package=model)
             marker = target / "old-marker"
             marker.write_text("old", encoding="utf-8")
             initialize_workspace(target, model_package=model, overwrite=True)
             self.assertFalse(marker.exists())
             self.assertTrue((target / "training_config.json").is_file())
-            self.assertFalse(list(Path(directory).glob(".training.workspace-*")))
+            self.assertFalse(list(root.glob(".training.workspace-*")))
 
 
 if __name__ == "__main__":
