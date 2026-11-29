@@ -303,49 +303,56 @@ def write_validation_record(path: Path, record: dict) -> None:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train the QZ1 40M Brain+Memory conversational model."
+        description="Train the QZ1 40M model using a separate CPU-only PyTorch workspace."
     )
     parser.add_argument("--model-package", type=Path, required=True)
     parser.add_argument("--training-dir", type=Path, required=True)
     parser.add_argument("--train-jsonl", required=True, help="path relative to TRAINING_DIR/data")
-    parser.add_argument("--validation-jsonl", required=True, help="held-out validation file relative to TRAINING_DIR/data")
-    parser.add_argument("--cpu-threads", type=int, default=max(1, min(4, os.cpu_count() or 1)))
-    parser.add_argument("--batch-size", type=int, default=2)
-    parser.add_argument("--epochs", type=int, default=1)
-    parser.add_argument("--save-every", type=int, default=25)
+    parser.add_argument("--validation-jsonl", required=True, help="held-out path relative to TRAINING_DIR/data")
+    parser.add_argument("--cpu-threads", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--save-every", type=int, default=None)
     parser.add_argument("--max-steps", type=int, default=None)
-    parser.add_argument("--chunk-size", type=int, default=128)
-    parser.add_argument("--max-conversation-tokens", type=int, default=32_768)
-    parser.add_argument("--learning-rate", type=float, default=3.0e-4)
-    parser.add_argument("--warmup-steps", type=int, default=100)
-    parser.add_argument("--min-learning-rate-ratio", type=float, default=0.1)
-    parser.add_argument("--seed", type=int, default=3407)
-    parser.add_argument("--shuffle-buffer-size", type=int, default=1024)
+    parser.add_argument("--chunk-size", type=int, default=None)
+    parser.add_argument("--max-conversation-tokens", type=int, default=None)
+    parser.add_argument("--learning-rate", type=float, default=None)
+    parser.add_argument("--warmup-steps", type=int, default=None)
+    parser.add_argument("--min-learning-rate-ratio", type=float, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--shuffle-buffer-size", type=int, default=None)
     parser.add_argument("--overwrite-checkpoint", action="store_true")
     return parser.parse_args()
 
 
+def _load_workspace_config(training_dir: Path) -> dict[str, object]:
+    config_path = training_dir / "training_config.json"
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            f"{config_path} is missing; initialize the separate training workspace first"
+        )
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(payload, dict)
+        or payload.get("format") != "qz1-training-config-v1"
+        or payload.get("framework") != "PyTorch"
+        or payload.get("device") != "cpu"
+        or payload.get("precision") != "float32"
+    ):
+        raise ValueError("training_config.json must specify CPU-only PyTorch FP32 training")
+    required = (
+        "cpu_threads", "batch_size", "epochs", "save_every", "chunk_size",
+        "max_conversation_tokens", "learning_rate", "warmup_steps",
+        "min_learning_rate_ratio", "seed", "shuffle_buffer_size",
+    )
+    missing = [key for key in required if key not in payload]
+    if missing:
+        raise ValueError("training_config.json is missing: " + ", ".join(missing))
+    return payload
+
+
 def main() -> int:
     args = _parse_args()
-    if (
-        args.batch_size <= 0 or args.epochs <= 0 or args.save_every <= 0
-        or args.chunk_size <= 0 or args.shuffle_buffer_size <= 0
-        or args.max_conversation_tokens < 2
-    ):
-        raise ValueError(
-            "batch-size, epochs, save-every, chunk-size and shuffle-buffer-size "
-            "must be positive; max-conversation-tokens must be at least 2"
-        )
-    if args.max_steps is not None and args.max_steps <= 0:
-        raise ValueError("max-steps must be positive when supplied")
-    if args.warmup_steps < 0:
-        raise ValueError("warmup-steps must be non-negative")
-    if (
-        not math.isfinite(args.min_learning_rate_ratio)
-        or not 0.0 <= args.min_learning_rate_ratio <= 1.0
-    ):
-        raise ValueError("min-learning-rate-ratio must be finite and in [0, 1]")
-
     model_package = args.model_package.expanduser().resolve()
     training_dir = args.training_dir.expanduser().resolve()
     if not model_package.is_dir():
@@ -361,8 +368,37 @@ def main() -> int:
         or training_dir in model_package.parents
     ):
         raise ValueError("model package and training workspace must be separate, non-nested directories")
-    if args.cpu_threads <= 0:
-        raise ValueError("cpu-threads must be a positive integer")
+
+    workspace_config = _load_workspace_config(training_dir)
+    for name in (
+        "cpu_threads", "batch_size", "epochs", "save_every", "chunk_size",
+        "max_conversation_tokens", "learning_rate", "warmup_steps",
+        "min_learning_rate_ratio", "seed", "shuffle_buffer_size",
+    ):
+        if getattr(args, name) is None:
+            setattr(args, name, workspace_config[name])
+
+    if (
+        args.batch_size <= 0 or args.epochs <= 0 or args.save_every <= 0
+        or args.chunk_size <= 0 or args.shuffle_buffer_size <= 0
+        or args.max_conversation_tokens < 2 or args.cpu_threads <= 0
+    ):
+        raise ValueError(
+            "CPU threads, batch size, epochs, save interval, chunk size and "
+            "shuffle buffer must be positive; max conversation tokens must be at least 2"
+        )
+    if args.max_steps is not None and args.max_steps <= 0:
+        raise ValueError("max-steps must be positive when supplied")
+    if args.warmup_steps < 0:
+        raise ValueError("warmup-steps must be non-negative")
+    if (
+        not math.isfinite(args.min_learning_rate_ratio)
+        or not 0.0 <= args.min_learning_rate_ratio <= 1.0
+    ):
+        raise ValueError("min-learning-rate-ratio must be finite and in [0, 1]")
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
+        raise ValueError("learning-rate must be finite and positive")
+
     torch.set_num_threads(args.cpu_threads)
     device = torch.device("cpu")
     package_integrity = verify_package_integrity(model_package)
