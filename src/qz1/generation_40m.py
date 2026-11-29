@@ -195,6 +195,9 @@ class QZ1BrainMemoryGenerator:
             top_p=top_p,
             eos_token_id=SPECIAL_TOKEN_IDS["message_end"],
             pad_token_id=SPECIAL_TOKEN_IDS["pad"],
+            allowed_token_ids=tuple(range(256)) + (
+                SPECIAL_TOKEN_IDS["message_end"],
+            ),
         )
 
         was_training = self.model.training
