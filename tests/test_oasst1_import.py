@@ -13,7 +13,7 @@ def row(message_id, parent_id, role, content, *, rank=None, lang="en",
     if labels is None:
         labels = {
             "name": list(SAFETY_LABELS) + ["quality"],
-            "value": [0, 0, 0, 0, 0, 0, 0.9],
+            "value": [0.0] * len(SAFETY_LABELS) + [0.9],
         }
     return {
         "message_id": message_id,
@@ -54,7 +54,10 @@ class OASST1EnglishImporterTests(unittest.TestCase):
                 "u-pii", None, "prompter", "unsafe",
                 labels={
                     "name": list(SAFETY_LABELS),
-                    "value": [0, 0, 0, 0, 1, 0],
+                    "value": [
+                        1.0 if name == "pii" else 0.0
+                        for name in SAFETY_LABELS
+                    ],
                 },
             ),
         ]
