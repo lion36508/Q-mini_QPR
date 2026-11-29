@@ -147,9 +147,9 @@ class SparseBankDeltaMemory(nn.Module):
 
     def _safe_unit(self, tensor: Tensor, *, name: str) -> Tensor:
         scale = tensor.abs().amax(dim=-1, keepdim=True)
+        if not bool(torch.isfinite(tensor).all()):
+            raise ValueError(f"{name} contains NaN or Inf")
         if self.debug_checks:
-            if not bool(torch.isfinite(tensor).all()):
-                raise ValueError(f"{name} contains NaN or Inf")
             if bool((scale <= self.eps).any()):
                 raise ValueError(f"{name} contains a zero or near-zero vector")
         scaled = tensor / scale.clamp_min(self.eps)
@@ -162,9 +162,14 @@ class SparseBankDeltaMemory(nn.Module):
     def _route(self, hidden_t: Tensor) -> tuple[Tensor, Tensor]:
         """Return differentiable top-k routing weights and discrete bank IDs."""
         logits = self._stable_linear(self.router, hidden_t)
-        selected_logits, indices = torch.topk(
-            logits, k=self.active_banks, dim=-1, largest=True, sorted=True
-        )
+        if not bool(torch.isfinite(logits).all()):
+            raise FloatingPointError("router logits contain NaN or Inf")
+        # Stable sort gives deterministic lower-index tie breaking. torch.topk
+        # does not promise a stable order for exactly tied bank scores.
+        indices = torch.argsort(
+            logits, dim=-1, descending=True, stable=True
+        )[:, :self.active_banks]
+        selected_logits = logits.gather(dim=-1, index=indices)
         weights = torch.softmax(selected_logits / self.temperature, dim=-1)
         return weights, indices
 
@@ -182,6 +187,8 @@ class SparseBankDeltaMemory(nn.Module):
         if hidden.device != self.router.weight.device:
             raise ValueError("hidden and module parameters must share a device")
         batch, time, _ = hidden.shape
+        if not bool(torch.isfinite(hidden).all()):
+            raise ValueError("hidden contains NaN or Inf")
         dtype = torch.float64 if hidden.dtype == torch.float64 else torch.float32
         if initial_state is not None:
             if not isinstance(initial_state, Tensor):
@@ -197,6 +204,8 @@ class SparseBankDeltaMemory(nn.Module):
                 raise TypeError("initial_state must be floating point")
             if initial_state.dtype == torch.float64:
                 dtype = torch.float64
+            if not bool(torch.isfinite(initial_state).all()):
+                raise ValueError("initial_state contains NaN or Inf")
         return batch, time, dtype
 
     def forward(
@@ -205,8 +214,16 @@ class SparseBankDeltaMemory(nn.Module):
         *,
         initial_state: Optional[Tensor] = None,
         return_state: bool = False,
+        valid_mask: Optional[Tensor] = None,
     ):
         batch, time, work_dtype = self._validate(hidden, initial_state)
+        if valid_mask is not None:
+            if not isinstance(valid_mask, Tensor) or tuple(valid_mask.shape) != (batch, time):
+                raise ValueError(f"valid_mask must have shape {(batch, time)}")
+            if valid_mask.dtype != torch.bool or valid_mask.device != hidden.device:
+                raise TypeError("valid_mask must be boolean and share hidden device")
+            if not bool(valid_mask.any(dim=1).all()):
+                raise ValueError("each sequence must contain at least one valid token")
         state_shape = (
             batch, self.num_banks, self.num_heads, self.value_dim, self.key_dim
         )
@@ -262,10 +279,16 @@ class SparseBankDeltaMemory(nn.Module):
 
             # Scatter only the selected banks. All inactive banks are exactly
             # unchanged; importantly, no all-bank decay is applied here.
-            state = state.scatter(dim=1, index=gather_index, src=updated)
+            candidate_state = state.scatter(dim=1, index=gather_index, src=updated)
+            if valid_mask is None:
+                state = candidate_state
+            else:
+                active = valid_mask[:, step].view(batch, 1, 1, 1, 1)
+                state = torch.where(active, candidate_state, state)
 
+            selected_after = state.gather(dim=1, index=gather_index)
             read_selected = torch.einsum(
-                "bmhvk,bhk->bmhv", updated, query_t
+                "bmhvk,bhk->bmhv", selected_after, query_t
             )
             read = (
                 read_selected * route_weights.unsqueeze(-1).unsqueeze(-1)

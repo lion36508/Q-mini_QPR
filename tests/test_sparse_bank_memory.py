@@ -53,6 +53,75 @@ class SparseBankDeltaMemoryTests(unittest.TestCase):
         self.assertTrue(torch.equal(final[~active_mask], initial[~active_mask]))
         self.assertTrue(bool((final[active_mask] != initial[active_mask]).any()))
 
+    def test_router_ties_choose_lowest_bank_indices_deterministically(self):
+        memory = self.make_memory(num_banks=8, active_banks=3)
+        with torch.no_grad():
+            memory.router.weight.zero_()
+            memory.router.bias.zero_()
+        hidden = torch.randn(4, 16)
+        weights_a, ids_a = memory._route(hidden)
+        weights_b, ids_b = memory._route(hidden)
+        self.assertTrue(torch.equal(ids_a, torch.tensor([[0, 1, 2]] * 4)))
+        self.assertTrue(torch.equal(ids_a, ids_b))
+        self.assertTrue(torch.equal(weights_a, weights_b))
+        self.assertTrue(torch.allclose(
+            weights_a, torch.full((4, 3), 1.0 / 3.0), atol=1e-7, rtol=1e-7
+        ))
+
+    def test_rejects_nonfinite_inputs_and_initial_state_without_debug_mode(self):
+        memory = self.make_memory()
+        hidden = torch.randn(1, 3, 16)
+        bad_hidden = hidden.clone()
+        bad_hidden[0, 1, 2] = float("nan")
+        with self.assertRaisesRegex(ValueError, "hidden contains NaN or Inf"):
+            memory(bad_hidden)
+        bad_state = torch.zeros(1, 8, 2, 4, 5)
+        bad_state[0, 0, 0, 0, 0] = float("inf")
+        with self.assertRaisesRegex(ValueError, "initial_state contains NaN or Inf"):
+            memory(hidden, initial_state=bad_state)
+
+    def test_padding_mask_freezes_bank_state_and_matches_unpadded_streams(self):
+        torch.manual_seed(606)
+        memory = self.make_memory().eval()
+        hidden = torch.randn(2, 7, 16)
+        mask = torch.tensor([
+            [True, True, True, False, False, False, False],
+            [True, True, True, True, True, True, True],
+        ])
+        padded_output, padded_state = memory(hidden, valid_mask=mask, return_state=True)
+        for row, length in ((0, 3), (1, 7)):
+            single_output, single_state = memory(
+                hidden[row:row + 1, :length], return_state=True
+            )
+            torch.testing.assert_close(
+                padded_output[row:row + 1, :length], single_output,
+                atol=2e-6, rtol=2e-6,
+            )
+            torch.testing.assert_close(
+                padded_state[row:row + 1], single_state,
+                atol=2e-6, rtol=2e-6,
+            )
+
+    def test_router_and_recurrent_memory_are_causal_and_batch_independent(self):
+        torch.manual_seed(607)
+        memory = self.make_memory().eval()
+        first = torch.randn(1, 9, 16)
+        changed_future = first.clone()
+        changed_future[:, 6:] += 5.0
+        output_a = memory(first)
+        output_b = memory(changed_future)
+        torch.testing.assert_close(output_a[:, :6], output_b[:, :6],
+                                   atol=2e-6, rtol=2e-6)
+
+        other = torch.randn(1, 9, 16)
+        alone = memory(first)
+        together = memory(torch.cat((first, other), dim=0))
+        torch.testing.assert_close(alone[0], together[0],
+                                   atol=2e-6, rtol=2e-6)
+        permuted = memory(torch.cat((other, first), dim=0))
+        torch.testing.assert_close(together[0], permuted[1],
+                                   atol=2e-6, rtol=2e-6)
+
     def test_beta_one_exactly_overwrites_selected_bank_key(self):
         torch.manual_seed(603)
         memory = self.make_memory().eval()
