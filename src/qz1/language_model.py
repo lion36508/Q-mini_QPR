@@ -220,9 +220,12 @@ class QMiniLDLForCausalLM(nn.Module):
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         attention_mask: Optional[Tensor] = None,
         validate_input_ids: bool = True,
+        validate_attention_mask: bool = True,
     ) -> QMiniLDLOutput:
         if not isinstance(validate_input_ids, bool):
             raise TypeError("validate_input_ids must be boolean")
+        if not isinstance(validate_attention_mask, bool):
+            raise TypeError("validate_attention_mask must be boolean")
         self._validate_ids(
             input_ids,
             name="input_ids",
@@ -241,7 +244,7 @@ class QMiniLDLForCausalLM(nn.Module):
             # A right-padded row may be entirely inactive in a later chunk.
             # The recurrent memory freezes that row's state at every masked
             # timestep, so fixed-shape batches can safely retain finished rows.
-            if not bool(attention_mask.any()):
+            if validate_attention_mask and not bool(attention_mask.any()):
                 raise ValueError("batch must contain at least one valid token")
 
         if labels is not None:
