@@ -451,7 +451,7 @@ def evaluate_conversations(
     model.to(target_device)
     was_training = model.training
     model.eval()
-    total_loss = 0.0
+    total_loss = torch.zeros((), device=target_device, dtype=torch.float32)
     total_targets = 0
     batch_count = 0
     try:
@@ -483,7 +483,7 @@ def evaluate_conversations(
                 continue
 
             memory_state = model.initial_memory_state(batch_size=input_ids.shape[0])
-            batch_loss = 0.0
+            batch_loss = torch.zeros((), device=target_device, dtype=torch.float32)
             time = input_ids.shape[1]
             for start in range(0, time, chunk_size):
                 end = min(time, start + chunk_size)
@@ -533,10 +533,10 @@ def evaluate_conversations(
                         else chunk_loss + boundary_loss
                     )
                 if chunk_loss is not None:
-                    batch_loss += float(chunk_loss.float().cpu().item())
+                    batch_loss = batch_loss + chunk_loss.detach().float()
                 memory_state = run.memory_state.detach()
 
-            total_loss += batch_loss
+            total_loss = total_loss + batch_loss
             total_targets += batch_targets
             batch_count += 1
     finally:
@@ -544,7 +544,7 @@ def evaluate_conversations(
 
     if total_targets == 0:
         raise ValueError("validation split contains no supervised assistant tokens")
-    mean_loss = total_loss / float(total_targets)
+    mean_loss = float((total_loss / float(total_targets)).cpu().item())
     perplexity = math.exp(mean_loss) if mean_loss < 700.0 else float("inf")
     return ConversationValidationMetrics(
         loss=mean_loss,
