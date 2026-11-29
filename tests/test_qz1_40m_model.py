@@ -11,6 +11,7 @@ except ModuleNotFoundError as exc:
 if torch is not None:
     from qz1.brain_memory_40m import (
         EXPECTED_PARAMETER_COUNT,
+        EXPECTED_PARAMETER_COUNT,
         MAXIMUM_PARAMETERS,
         MINIMUM_PARAMETERS,
         QZ1BrainMemory40M,
@@ -27,6 +28,7 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
         count = model.parameter_count()
         self.assertGreaterEqual(count, MINIMUM_PARAMETERS)
         self.assertLessEqual(count, MAXIMUM_PARAMETERS)
+        self.assertEqual(count, EXPECTED_PARAMETER_COUNT)
         self.assertEqual(count, EXPECTED_PARAMETER_COUNT)
         self.assertIs(model.core.token_embedding.weight, model.core.lm_head.weight)
         self.assertEqual(model.config.model_dim, 512)
@@ -48,16 +50,27 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
             tie_embeddings=True,
         )
         model = QZ1BrainMemory40M(config, enforce_40m_budget=False)
-        self.assertEqual(model.initial_memory_state(), (None, None))
-        self.assertEqual(model.reset_memory_state(), (None, None))
+        state = model.initial_memory_state(batch_size=1)
+        self.assertEqual(state.format, model.MEMORY_STATE_FORMAT)
+        self.assertEqual(state.batch_size, 1)
+        self.assertEqual(state.layer_states, (None, None))
+        self.assertEqual(model.reset_memory_state(batch_size=1).layer_states, (None, None))
 
         input_ids = torch.tensor([[257, 259, 263, 72]], dtype=torch.long)
-        output = model(input_ids, return_states=True)
+        run = model.forward_with_memory_state(input_ids, state)
+        output = run.output
         self.assertEqual(tuple(output.logits.shape), (1, 4, 272))
         self.assertEqual(len(output.states), 2)
-        for layer_state in output.states:
+        self.assertEqual(run.memory_state.format, model.MEMORY_STATE_FORMAT)
+        self.assertEqual(run.memory_state.batch_size, 1)
+        for layer_state in run.memory_state.layer_states:
             self.assertEqual(tuple(layer_state.shape), (1, 2, 8, 8))
         self.assertEqual(model.memory_state_bytes_per_stream_fp32, 2 * 2 * 8 * 8 * 4)
+        with self.assertRaisesRegex(ValueError, 'unsupported Brain\+Memory state format'):
+            model.forward_with_memory_state(
+                input_ids,
+                type(state)(format='old-state', batch_size=1, layer_states=(None, None)),
+            )
 
     def test_config_has_no_optional_power_law_or_environment_component(self):
         config = qz1_40m_config()
