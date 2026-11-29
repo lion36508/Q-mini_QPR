@@ -133,6 +133,34 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contains NaN or Inf"):
             type(first.memory_state).from_state_dict(corrupt)
 
+    def test_memory_state_is_bound_to_exact_checkpoint_identity(self):
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=32,
+            num_layers=2,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            register_count=4,
+            numeric_max_digits=8,
+            tie_embeddings=True,
+        )
+        first = QZ1BrainMemory40M(config, enforce_40m_budget=False)
+        second = QZ1BrainMemory40M(config, enforce_40m_budget=False)
+        first.session_fingerprint = "a" * 64
+        second.session_fingerprint = "b" * 64
+        state = first.initial_memory_state(batch_size=1)
+        self.assertEqual(state.model_fingerprint, "a" * 64)
+        with self.assertRaisesRegex(ValueError, "different model checkpoint"):
+            second.forward_with_memory_state(
+                torch.tensor([[257, 259, 262, 72]], dtype=torch.long),
+                state,
+            )
+
+        restored = type(state).from_state_dict(state.state_dict())
+        self.assertEqual(restored.model_fingerprint, "a" * 64)
+
     def test_config_has_no_optional_power_law_or_environment_component(self):
         config = qz1_40m_config()
         self.assertEqual(config.power_law_poles, 0)
