@@ -34,6 +34,7 @@ class BrainOutput:
     exec_policy: Tensor
     alu_cmd_logits: dict[str, Tensor]
     uncertainty: Tensor
+    latent_state: Tensor
     memory_state: dict[str, object]
     aux_losses: dict[str, Tensor] = field(default_factory=dict)
 

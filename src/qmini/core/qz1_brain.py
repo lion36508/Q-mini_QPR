@@ -484,7 +484,7 @@ class QZ1CognitiveBrain(nn.Module):
         names = (
             "pred_obs", "pred_vitals", "motor", "exec", "uncertainty",
             "alu_op", "alu_src1", "alu_src2", "alu_dst",
-            "sheaf", "bridge", "acc", "cognitive", "contact", "surprise",
+            "sheaf", "bridge", "acc", "cognitive", "contact", "surprise", "latent",
         )
         collected: dict[str, list[Tensor]] = {name: [] for name in names}
 
@@ -662,6 +662,7 @@ class QZ1CognitiveBrain(nn.Module):
             pred_next_obs = self.next_obs_head(hidden)
             pred_next_vitals = self.next_vitals_head(hidden)
             motor_logits = self.motor_head(hidden)
+            collected["latent"].append(hidden)
             collected["pred_obs"].append(pred_next_obs)
             collected["pred_vitals"].append(pred_next_vitals)
             collected["motor"].append(motor_logits)
@@ -712,6 +713,7 @@ class QZ1CognitiveBrain(nn.Module):
                 "dst": stacked["alu_dst"],
             },
             uncertainty=stacked["uncertainty"],
+            latent_state=stacked["latent"],
             memory_state=memory_out,
             aux_losses={
                 "sheaf_energy": stacked["sheaf"],
