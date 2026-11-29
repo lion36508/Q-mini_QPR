@@ -49,10 +49,23 @@ def load_trained_qz1_model(
     if not training_root.is_dir():
         raise FileNotFoundError(training_root)
     workspace_binding = verify_workspace_binding(training_root, model_root)
+    if not isinstance(prefer_best, bool):
+        raise TypeError("prefer_best must be boolean")
     status_path = training_root / "training_status.json"
     if not status_path.is_file():
         raise FileNotFoundError(status_path)
     status = validate_training_status(json.loads(status_path.read_text(encoding="utf-8")))
+    if status.get("status") not in (
+        "training_in_progress",
+        "stage1_language_training_complete",
+    ):
+        raise ValueError("training workspace has no resumable or completed Stage-1 weights")
+    if (
+        status.get("device") != "cpu"
+        or status.get("precision") != "float32"
+        or status.get("tokenizer_fingerprint") != workspace_binding["tokenizer_fingerprint"]
+    ):
+        raise ValueError("training status device, precision or tokenizer identity mismatch")
 
     expected_manifest_digest = status.get("model_package_manifest_sha256")
     if expected_manifest_digest != workspace_binding["model_package_manifest_sha256"]:
