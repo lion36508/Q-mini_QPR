@@ -58,6 +58,28 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_session_state_path(
+    package_dir: Path,
+    requested_path: Path | None,
+) -> Path | None:
+    """Keep mutable user-session state outside the immutable model package."""
+    if requested_path is None:
+        return None
+    package = package_dir.expanduser().resolve()
+    resolved = requested_path.expanduser().resolve()
+    try:
+        resolved.relative_to(package)
+    except ValueError:
+        pass
+    else:
+        raise ValueError(
+            "session-state must be outside the model package so it cannot overwrite weights or release files"
+        )
+    if resolved.exists() and resolved.is_dir():
+        raise IsADirectoryError(resolved)
+    return resolved
+
+
 def _atomic_save_state(path: Path, state: QZ1BrainMemoryState) -> None:
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +106,9 @@ def main() -> int:
         raise ValueError("max-new-tokens must be positive")
 
     package = args.package.expanduser().resolve()
+    session_state_path = resolve_session_state_path(
+        package, args.session_state
+    )
     checkpoint = args.checkpoint
     if checkpoint is None:
         preferred = (
@@ -129,9 +154,9 @@ def main() -> int:
     model.to(device)
     chat = QZ1BrainMemoryGenerator(model, tokenizer)
     memory_state = model.initial_memory_state(batch_size=1)
-    if args.session_state is not None and args.session_state.is_file():
+    if session_state_path is not None and session_state_path.is_file():
         session_payload = torch.load(
-            args.session_state.expanduser(),
+            session_state_path,
             map_location="cpu",
             weights_only=True,
         )
@@ -185,11 +210,11 @@ def main() -> int:
         first_turn = False
         print("Assistant:", reply.text if reply.text else "[no text generated]")
 
-        if args.session_state is not None:
-            _atomic_save_state(args.session_state, memory_state)
+        if session_state_path is not None:
+            _atomic_save_state(session_state_path, memory_state)
 
-    if args.session_state is not None:
-        _atomic_save_state(args.session_state, memory_state)
+    if session_state_path is not None:
+        _atomic_save_state(session_state_path, memory_state)
     return 0
 
 
