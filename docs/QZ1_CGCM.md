@@ -60,12 +60,13 @@ output.joint_loss.backward()
    state. It integrates qdot=p, pdot=-(q-goal)-gamma*p and
    Sdot=0.5*mean(p**2)-0.5*mean((q-goal)**2)-gamma*S with RK4.
 7. Neuromodulatory gain control advances from left to right over the token
-   sequence before the multi-pole memory update. Its per-pole alpha signal
-   scales each learned local decay gate, while the beta signal shifts each
-   learned write gate inside the bounded [0, 2] interval. The local learned
-   gates remain trainable; ACh/NE/DA modulate rather than replace them. The
-   final controller output, ACC conflict energy and cognitive energy report
-   are computed from the refined states.
+   sequence before the multi-pole memory update. ACh scales the bounded alpha
+   ceiling (retention/attention), NE soft-resets that ceiling, and DA/NE affect
+   plasticity and the beta write gate. The alpha signal scales each learned
+   local decay gate, while beta shifts each learned write gate inside [0, 2].
+   Local gates remain trainable; ACh/NE/DA modulate rather than replace them.
+   The final controller output, ACC conflict energy and cognitive energy
+   report are computed from the refined states.
 8. The existing v4 final normalization and vocabulary head produce logits.
    Labels retain the repository's next-token shift: logits at t predict
    labels at t+1.
@@ -84,10 +85,29 @@ When return_states=True, the output includes:
 
 Pass the returned memory states into the matching initial-state arguments for
 the next chunk. Pass neuromodulation.final_state as initial_neuromod_state.
-For exact chunk-equivalence, also preserve the uncertainty value at the
-previous chunk boundary; the current API initializes the first token's
-previous uncertainty to its own value, so that boundary detail is not yet
-serialized separately.
+For exact chunk-equivalence, also pass
+`initial_previous_uncertainty=previous_output.neuromodulation.final_previous_uncertainty`.
+The final fast/slow error and variance state is passed through
+`initial_neuromod_state`.
+
+## Checkpointing and training objective
+
+`checkpoint_payload()` returns a CGCM-only payload containing a strict
+configuration fingerprint and the full model state. Its extra state includes
+the exact ALU register file, reverse-SWR replay buffer and optional Fisher
+state. `load_checkpoint_payload()` rejects a different configuration or a
+legacy v4 checkpoint. To intentionally initialize only the embedded v4
+component from an old QZ1-v4 state dictionary, call
+`load_base_state_dict()`.
+
+The training `joint_loss` combines next-token cross-entropy, optional
+supervised cognitive-controller loss, and the mean unified cognitive energy
+multiplied by `QZ1CGCMConfig.cognitive_energy_weight` (default 0.001).
+Set that weight to zero to disable the energy term explicitly.
+
+Contact damping is trainable but bounded to (0, 2). The contact Hamiltonian
+uses Euclidean sum norms consistently in both its momentum equation and
+contact action equation; it is numerically integrated by RK4.
 
 ## Exact ALU
 
