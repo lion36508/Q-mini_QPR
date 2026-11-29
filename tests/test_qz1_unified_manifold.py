@@ -355,6 +355,21 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertEqual(len(injected.multipole_states), 2)
         self.assertTrue(torch.isfinite(injected.hidden).all())
 
+        bool_result = scratchpad.execute(
+            ALUInstruction("SET", True, RegisterRef(2))
+        )
+        fraction_result = scratchpad.execute(
+            ALUInstruction("SET", Fraction(7, 3), RegisterRef(3))
+        )
+        mixed = model.inject_alu_results([result, bool_result, fraction_result])
+        self.assertEqual(tuple(mixed.hidden.shape), (3, 16))
+        self.assertTrue(torch.isfinite(mixed.hidden).all())
+        mixed.hidden.square().mean().backward()
+        boolean_grad = model.boolean_embedding.weight.grad
+        self.assertIsNotNone(boolean_grad)
+        self.assertTrue(torch.isfinite(boolean_grad).all())
+        self.assertGreater(float(boolean_grad.abs().sum()), 0.0)
+
     def test_swr_replay_retains_bootstrap_value(self):
         model = self.make_model()
         model.record_wake_transition(torch.ones(model.model_dim), 0, 1.0, 0.2, 0.7)
