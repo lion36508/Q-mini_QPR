@@ -226,15 +226,28 @@ class QZ1CognitiveTraceTrainer:
             except FileNotFoundError:
                 pass
             raise
-        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
-        return digest
+        digest = hashlib.sha256()
+        with destination.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest()
 
     def load_checkpoint(self, path: str | os.PathLike[str]) -> Optional[dict[str, int]]:
         """Restore only a checkpoint matching this exact Stage-2 experiment."""
         source = Path(path).expanduser().resolve()
         payload = torch.load(source, map_location="cpu", weights_only=True)
-        if not isinstance(payload, dict) or payload.get("format") != "qz1-cognitive-trace-checkpoint-v1":
-            raise ValueError("unsupported cognitive trace checkpoint")
+        expected_keys = {
+            "format", "model_fingerprint", "model_config", "parameter_count",
+            "tokenizer_fingerprint", "dataset_fingerprint", "train_backbone",
+            "learning_rate", "max_grad_norm", "language_loss_weight", "step",
+            "data_cursor", "model_state", "optimizer_state", "torch_cpu_rng",
+        }
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != expected_keys
+            or payload.get("format") != "qz1-cognitive-trace-checkpoint-v1"
+        ):
+            raise ValueError("unsupported or malformed cognitive trace checkpoint")
         model_config = asdict(self.model.config)
         model_fingerprint = hashlib.sha256(json.dumps({
             "architecture": "QZ1-Brain-Memory-40M",
