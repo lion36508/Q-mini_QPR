@@ -171,6 +171,7 @@ class PowerLawMultiPoleMemory(nn.Module):
         *,
         initial_state: Optional[Tensor] = None,
         return_state: bool = False,
+        valid_mask: Optional[Tensor] = None,
     ):
         if not isinstance(hidden, Tensor):
             raise TypeError("hidden must be a torch.Tensor")
@@ -182,6 +183,11 @@ class PowerLawMultiPoleMemory(nn.Module):
             raise ValueError("hidden and module parameters must share a device")
 
         batch, time, _ = hidden.shape
+        if valid_mask is not None:
+            if not isinstance(valid_mask, Tensor) or tuple(valid_mask.shape) != (batch, time):
+                raise ValueError(f"valid_mask must have shape {(batch, time)}")
+            if valid_mask.dtype != torch.bool or valid_mask.device != hidden.device:
+                raise TypeError("valid_mask must be boolean and share hidden device")
         expected_state_shape = (
             batch, self.num_poles, self.num_heads, self.value_dim, self.key_dim
         )
@@ -257,7 +263,12 @@ class PowerLawMultiPoleMemory(nn.Module):
                 * value_t[:, None, :, :, None]
                 * key_t[:, None, :, None, :]
             )
-            state = decayed + write
+            candidate_state = decayed + write
+            if valid_mask is None:
+                state = candidate_state
+            else:
+                active = valid_mask[:, step, None, None, None, None]
+                state = torch.where(active, candidate_state, state)
 
             per_pole_read = torch.einsum(
                 "bphvk,bhk->bphv", state, query_t
