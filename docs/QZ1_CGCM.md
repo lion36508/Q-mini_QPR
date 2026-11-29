@@ -60,9 +60,10 @@ output.joint_loss.backward()
    state. It integrates qdot=p, pdot=-(q-goal)-gamma*p and
    Sdot=0.5*mean(p**2)-0.5*mean((q-goal)**2)-gamma*S with RK4.
 7. Neuromodulatory gain control advances from left to right over the token
-   sequence before the multi-pole memory update. Its per-pole alpha/beta
-   outputs directly replace each pole's local decay/write gates, so the
-   recurrent update is gain-controlled rather than merely diagnosed. The
+   sequence before the multi-pole memory update. Its per-pole alpha signal
+   scales each learned local decay gate, while the beta signal shifts each
+   learned write gate inside the bounded [0, 2] interval. The local learned
+   gates remain trainable; ACh/NE/DA modulate rather than replace them. The
    final controller output, ACC conflict energy and cognitive energy report
    are computed from the refined states.
 8. The existing v4 final normalization and vocabulary head produce logits.
