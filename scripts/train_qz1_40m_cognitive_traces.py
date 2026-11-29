@@ -34,7 +34,13 @@ def resolve_trace_dataset(
 ) -> tuple[Path, str]:
     """Resolve an approved manifest-listed trace file inside workspace/data."""
     data_root = (training_dir / "data").resolve()
-    source = (data_root / relative_name).resolve()
+    requested_source = data_root / relative_name
+    current = requested_source
+    while current != data_root and data_root in current.parents:
+        if current.is_symlink():
+            raise ValueError("cognitive trace dataset paths cannot contain symlinks")
+        current = current.parent
+    source = requested_source.resolve()
     try:
         source.relative_to(data_root)
     except ValueError as exc:
@@ -144,7 +150,7 @@ def _parse_args():
     parser.add_argument("--max-trace-tokens", type=int, default=32768)
     parser.add_argument("--learning-rate", type=float, default=1.0e-4)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
-    parser.add_argument("--language-loss-weight", type=float, default=0.1)
+    parser.add_argument("--language-loss-weight", type=float, default=0.0)
     parser.add_argument("--cpu-threads", type=int, default=None)
     parser.add_argument("--train-backbone", action="store_true")
     parser.add_argument("--overwrite-checkpoint", action="store_true")
@@ -302,6 +308,11 @@ def main() -> int:
             validation_log,
         ):
             path.unlink(missing_ok=True)
+
+    if args.max_steps is not None and trainer.step_count >= args.max_steps:
+        raise ValueError(
+            "Stage-2 checkpoint is already at or beyond max_steps; increase max_steps or resume without it"
+        )
 
     print(json.dumps({
         "status": "stage2_started",
