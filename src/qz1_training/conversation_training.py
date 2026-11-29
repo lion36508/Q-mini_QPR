@@ -465,7 +465,11 @@ class QZ1ConversationTrainer:
                     "data_cursor must contain non-negative integer epoch and batch_index fields"
                 )
             json.dumps(data_cursor, sort_keys=True, allow_nan=False)
-        destination = Path(path)
+        destination = Path(path).expanduser()
+        if destination.is_symlink():
+            raise ValueError(f"training checkpoint target cannot be a symlink: {destination}")
+        if destination.parent.is_symlink():
+            raise ValueError(f"training checkpoint directory cannot be a symlink: {destination.parent}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "format": self.CHECKPOINT_FORMAT,
