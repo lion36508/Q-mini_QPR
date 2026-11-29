@@ -10,6 +10,8 @@ except ModuleNotFoundError as exc:
     torch = None
 
 if torch is not None:
+    # PR #30 is intentionally stacked on PR #29, which introduces the
+    # versioned CSD scale decoder imported by the trainable reference layer.
     from qz1.quantization import CODEBOOK, decode_csd_scale
     from qz1.torch_quantization import (
         GroupLiquidLinear,
