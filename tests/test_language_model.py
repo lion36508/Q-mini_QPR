@@ -124,6 +124,29 @@ class QMiniLDLForCausalLMTests(unittest.TestCase):
                 torch.testing.assert_close(actual[row:row + 1], expected,
                                            atol=3e-6, rtol=3e-6)
 
+    def test_fully_padded_batch_rows_are_allowed_and_keep_memory_state(self):
+        model = self.make_model().eval()
+        prefix_tokens = torch.randint(0, 41, (2, 4))
+        prefix = model(prefix_tokens, return_states=True)
+        next_tokens = torch.randint(0, 41, (2, 3))
+        mask = torch.tensor([[False, False, False], [True, True, False]])
+        output = model(
+            next_tokens,
+            initial_states=prefix.states,
+            attention_mask=mask,
+            return_states=True,
+        )
+        self.assertTrue(torch.isfinite(output.logits).all())
+        for actual, previous in zip(output.states, prefix.states):
+            torch.testing.assert_close(actual[:1], previous[:1], atol=1e-7, rtol=1e-7)
+        with self.assertRaisesRegex(ValueError, 'batch must contain at least one valid token'):
+            model(next_tokens, attention_mask=torch.zeros_like(mask))
+
+    def test_empty_time_dimension_is_rejected(self):
+        model = self.make_model()
+        with self.assertRaisesRegex(ValueError, 'time dimension'):
+            model(torch.empty((2, 0), dtype=torch.long))
+
     def test_validates_ids_labels_and_initial_state_count(self):
         model = self.make_model()
         with self.assertRaises(ValueError):

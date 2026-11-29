@@ -144,10 +144,20 @@ class QMiniLDLTrainer:
 
         self.model = model
         self.config = config
+        if device is not None and str(device).split(":", 1)[0] == "tpu":
+            try:
+                import torch_tpu  # noqa: F401 - registers the native PyTorch TPU backend
+            except ImportError as exc:
+                raise RuntimeError(
+                    "device='tpu' requires the current torch_tpu package"
+                ) from exc
         self.device = torch.device(device) if device is not None else next(model.parameters()).device
         self.model.to(self.device)
         if config.precision != "fp32" and self.device.type != "cuda":
-            raise ValueError("fp16/bf16 autocast is currently supported only on CUDA")
+            raise ValueError(
+                "fp16/bf16 autocast is currently supported only on CUDA; "
+                "use FP32 parameters with the native TorchTPU backend"
+            )
 
         self.tokenizer_fingerprint = tokenizer_fingerprint
         self.dataset_fingerprint = dataset_fingerprint
@@ -204,6 +214,8 @@ class QMiniLDLTrainer:
         return torch.autocast(device_type="cuda", dtype=dtype)
 
     def _optimizer_step(self, gradient_rescale: float = 1.0) -> float:
+        # TorchTPU is a native PyTorch backend: the ordinary optimizer.step()
+        # semantics are used on device='tpu'. GradScaler remains disabled there.
         self.scaler.unscale_(self.optimizer)
         if gradient_rescale != 1.0:
             for parameter in self.model.parameters():
@@ -223,7 +235,9 @@ class QMiniLDLTrainer:
         self.scaler.step(self.optimizer)
         self.scaler.update()
         current_scale = self.scaler.get_scale()
-        optimizer_updated = not self.scaler.is_enabled() or current_scale >= previous_scale
+        optimizer_updated = (
+            not self.scaler.is_enabled() or current_scale >= previous_scale
+        )
         if optimizer_updated:
             self.scheduler.step()
             self.global_step += 1

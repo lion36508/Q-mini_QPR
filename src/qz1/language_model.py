@@ -111,7 +111,13 @@ class QMiniLDLForCausalLM(nn.Module):
             if (parameter.requires_grad or not trainable_only)
         )
 
-    def _validate_ids(self, input_ids: Tensor, *, name: str) -> None:
+    def _validate_ids(
+        self,
+        input_ids: Tensor,
+        *,
+        name: str,
+        validate_values: bool = True,
+    ) -> None:
         if not isinstance(input_ids, Tensor):
             raise TypeError(f"{name} must be a torch.Tensor")
         if input_ids.ndim != 2:
@@ -120,7 +126,7 @@ class QMiniLDLForCausalLM(nn.Module):
             raise TypeError(f"{name} must use torch.int32 or torch.int64")
         if input_ids.device != self.token_embedding.weight.device:
             raise ValueError(f"{name} must be on the same device as model parameters")
-        if input_ids.numel() > 0:
+        if input_ids.numel() > 0 and validate_values:
             minimum = int(input_ids.min().item())
             maximum = int(input_ids.max().item())
             if name == "input_ids":
@@ -213,18 +219,33 @@ class QMiniLDLForCausalLM(nn.Module):
         return_hidden: bool = False,
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         attention_mask: Optional[Tensor] = None,
+        validate_input_ids: bool = True,
+        validate_attention_mask: bool = True,
     ) -> QMiniLDLOutput:
-        self._validate_ids(input_ids, name="input_ids")
+        if not isinstance(validate_input_ids, bool):
+            raise TypeError("validate_input_ids must be boolean")
+        if not isinstance(validate_attention_mask, bool):
+            raise TypeError("validate_attention_mask must be boolean")
+        self._validate_ids(
+            input_ids,
+            name="input_ids",
+            validate_values=validate_input_ids,
+        )
         batch, time = input_ids.shape
         if batch <= 0:
             raise ValueError("input_ids batch dimension must be greater than zero")
+        if time <= 0:
+            raise ValueError("input_ids time dimension must be greater than zero")
         if attention_mask is not None:
             if not isinstance(attention_mask, Tensor) or tuple(attention_mask.shape) != (batch, time):
                 raise ValueError(f"attention_mask must have shape {(batch, time)}")
             if attention_mask.dtype != torch.bool or attention_mask.device != input_ids.device:
                 raise TypeError("attention_mask must be boolean and share input_ids device")
-            if not bool(attention_mask.any(dim=1).all()):
-                raise ValueError("each sequence must contain at least one valid token")
+            # A right-padded row may be entirely inactive in a later chunk.
+            # The recurrent memory freezes that row's state at every masked
+            # timestep, so fixed-shape batches can safely retain finished rows.
+            if validate_attention_mask and not bool(attention_mask.any()):
+                raise ValueError("batch must contain at least one valid token")
 
         if labels is not None:
             self._validate_ids(labels, name="labels")
