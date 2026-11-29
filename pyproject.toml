@@ -26,6 +26,7 @@ classifiers = [
 [project.optional-dependencies]
 torch = ["torch>=2.2"]
 training = ["torch>=2.2"]
+data-import = ["datasets>=3.0"]
 tokenizers = ["tokenizers>=0.15,<1.0"]
 
 [tool.setuptools]
