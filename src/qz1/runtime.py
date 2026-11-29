@@ -70,22 +70,30 @@ class QMiniLDLV4Runtime:
         )
         staged_scratchpad.load_state_dict(state["scratchpad"])
 
-        agenda_weights = self.agenda._weights
+        agenda_state = state["agenda"]
+        if not isinstance(agenda_state, dict):
+            raise TypeError("runtime agenda state must be a dictionary")
+        agenda_weights = agenda_state.get("weights")
+        if not isinstance(agenda_weights, (tuple, list)) or len(agenda_weights) != 3:
+            raise ValueError("runtime agenda weights are invalid")
         staged_agenda = EpistemicAgenda(
             uncertainty_weight=agenda_weights[0],
             contradiction_weight=agenda_weights[1],
             information_gain_weight=agenda_weights[2],
         )
-        staged_agenda.load_state_dict(state["agenda"])
+        staged_agenda.load_state_dict(agenda_state)
 
+        halting_state = state["halting"]
+        if not isinstance(halting_state, dict):
+            raise TypeError("runtime halting state must be a dictionary")
         staged_halting = EpistemicHaltController(
-            uncertainty_threshold=self.halting.uncertainty_threshold,
-            residual_threshold=self.halting.residual_threshold,
-            patience=self.halting.patience,
-            min_steps=self.halting.min_steps,
-            max_steps=self.halting.max_steps,
+            uncertainty_threshold=halting_state.get("uncertainty_threshold"),
+            residual_threshold=halting_state.get("residual_threshold"),
+            patience=halting_state.get("patience"),
+            min_steps=halting_state.get("min_steps"),
+            max_steps=halting_state.get("max_steps"),
         )
-        staged_halting.load_state_dict(state["halting"])
+        staged_halting.load_state_dict(halting_state)
 
         self.scratchpad = staged_scratchpad
         self.agenda = staged_agenda
