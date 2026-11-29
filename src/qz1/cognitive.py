@@ -258,6 +258,65 @@ class EpistemicHaltController:
         self._stable_steps = 0
         self._halted = False
 
+    def state_dict(self) -> dict[str, object]:
+        """Return policy thresholds and current hysteresis state."""
+        return {
+            "format": "qz1-epistemic-halt-v1",
+            "uncertainty_threshold": self.uncertainty_threshold,
+            "residual_threshold": self.residual_threshold,
+            "patience": self.patience,
+            "min_steps": self.min_steps,
+            "max_steps": self.max_steps,
+            "steps": self._steps,
+            "stable_steps": self._stable_steps,
+            "halted": self._halted,
+        }
+
+    def load_state_dict(self, state: dict[str, object]) -> None:
+        """Restore a compatible halting policy without changing its contract."""
+        required = {
+            "format", "uncertainty_threshold", "residual_threshold",
+            "patience", "min_steps", "max_steps", "steps", "stable_steps", "halted",
+        }
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("halting state has an invalid schema")
+        if state["format"] != "qz1-epistemic-halt-v1":
+            raise ValueError("unsupported halting state format")
+        for name, current in (
+            ("uncertainty_threshold", self.uncertainty_threshold),
+            ("residual_threshold", self.residual_threshold),
+            ("patience", self.patience),
+            ("min_steps", self.min_steps),
+            ("max_steps", self.max_steps),
+        ):
+            value = state[name]
+            if isinstance(current, int):
+                valid = not isinstance(value, bool) and isinstance(value, int) and value == current
+            else:
+                valid = (
+                    not isinstance(value, bool) and isinstance(value, (int, float))
+                    and math.isfinite(float(value)) and float(value) == current
+                )
+            if not valid:
+                raise ValueError(f"halting {name} does not match this controller")
+        steps, stable = state["steps"], state["stable_steps"]
+        halted = state["halted"]
+        if (
+            isinstance(steps, bool) or not isinstance(steps, int)
+            or isinstance(stable, bool) or not isinstance(stable, int)
+            or not isinstance(halted, bool)
+            or steps < 0 or steps > self.max_steps
+            or stable < 0 or stable > steps
+        ):
+            raise ValueError("halting counters or flag are invalid")
+        converged = steps >= self.min_steps and stable >= self.patience
+        forced = steps >= self.max_steps and not converged
+        if halted != (converged or forced):
+            raise ValueError("halting flag is inconsistent with its counters")
+        self._steps = steps
+        self._stable_steps = stable
+        self._halted = halted
+
     def observe(self, uncertainty: float, residual: float) -> HaltingDecision:
         if self._halted:
             raise RuntimeError("halting controller has already halted; call reset()")

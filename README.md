@@ -95,6 +95,39 @@ only to illustrate tensor/API usage; it is not a training dataset.
 
 See the [Q-Mini-LDL v4 runtime contract](docs/QMINI_LDL_V4.md), [trace data format](docs/DATA_FORMAT.md), [Cayley-Delta contract](docs/CAYLEY_DELTA.md), [causal model graph](docs/MODEL_GRAPH.md), and [implementation status](docs/IMPLEMENTATION_STATUS.md). The new reference mapping is not verified against the old QMA file.
 
+## QZ1-CGCM unified Contact-Gauge Cognitive Manifold
+
+The optional PyTorch module `qz1.qz1_unified_manifold` composes the existing
+QMiniLDLV4 causal core and exact runtime with Cayley multi-pole memory,
+means-ends planning, pyramidal dendrite, Kuramoto phase binding,
+edge-specific cellular-sheaf consistency, contact-flow refinement,
+neuromodulation, ACC conflict monitoring, and explicit SWR/Fisher sleep tools.
+The original QMiniLDLV4 model and checkpoint path remain unchanged.
+
+```python
+from qz1.qz1_unified_manifold import QZ1CGCMConfig, QZ1UnifiedManifoldLM
+from qz1.v4 import QMiniLDLV4Config
+
+base = QMiniLDLV4Config(
+    vocab_size=tokenizer_vocab_size,  # exact size of the trained tokenizer
+    model_dim=128,
+    num_layers=2,
+    num_heads=4,
+    key_dim=32,
+    value_dim=32,
+)
+model = QZ1UnifiedManifoldLM(
+    QZ1CGCMConfig(base=base, multipole_count=4)
+)
+output = model(input_ids, labels=input_ids, return_states=True)
+output.joint_loss.backward()
+```
+
+Install the optional model dependency with `python -m pip install '.[torch]'`.
+See [the QZ1-CGCM model and mathematical contract](docs/QZ1_CGCM.md).
+CGCM remains an experimental, untrained research architecture; the README's
+existing corpus, tokenizer and held-out evaluation requirements still apply.
+
 ## Tokenizer and training traces
 
 `QMiniLDLTokenizer` trains a byte-level BPE from a local iterator. It loads no pretrained vocabulary or remote model. The actual trained vocabulary size must be passed to `QMiniLDLV4Config` (including `QMiniLDLV4Config.nano_10m(vocab_size=...)`). ByteLevel maps input into a fixed 256-byte alphabet and can represent multilingual UTF-8 text without a Unicode-sized initial alphabet. See the [Hugging Face Tokenizers component documentation](https://huggingface.co/docs/tokenizers/main/en/components).
@@ -123,12 +156,14 @@ The v4 slice adds an optional power-law-inspired P-pole memory bank (`power_law_
 | src/qz1/cognitive_training.py | Supervised action/opcode/register and uncertainty/residual objectives |
 | src/qz1/v4.py | Attention-free Q-Mini-LDL v4 model wrapper and Nano configuration |
 | src/qz1/runtime.py | Typed ALU dispatch and internal agenda runtime |
+| src/qz1/qz1_unified_manifold.py | QZ1-CGCM unified cognitive-manifold model (optional PyTorch) |
 | src/qz1/training.py | Gradient accumulation, optimizer/scheduler, atomic strict-resume checkpoints |
 | tests/ | Automated unit and boundary tests |
 | .github/workflows/ci.yml | Python test/install matrix |
 | docs/CAYLEY_DELTA.md | Dense Cayley-Delta equations, invariants, limits, and test protocol |
 | docs/TORCH_MODEL_LAYER.md | Trainable block-Cayley memory and attention-free model block |
 | docs/MODEL_GRAPH.md | Token IDs to logits causal-model graph and training contract |
+| docs/QZ1_CGCM.md | QZ1-CGCM unified model, component graph and mathematical contract |
 | docs/IMPLEMENTATION_STATUS.md | What is implemented and what remains blocked |
 | docs/FORENSIC_AUDIT.md | Evidence status, supplied archive claims, unresolved defects |
 | docs/ARCHITECTURE.md | Mathematical specification for proposed Q-Mini-LDL components |

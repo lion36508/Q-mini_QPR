@@ -94,6 +94,84 @@ class HippocampalReverseSWRReplay:
         self._items.clear()
         self._state_shape = None
 
+    def state_dict(self) -> dict[str, object]:
+        """Return a detached replay snapshot preserving chronological order."""
+        return {
+            "format": "qz1-reverse-swr-v1",
+            "capacity": self.capacity,
+            "discount": self.discount,
+            "lambda_td": self.lambda_td,
+            "priority_exponent": self.priority_exponent,
+            "importance_exponent": self.importance_exponent,
+            "eps": self.eps,
+            "items": [
+                {
+                    "state": item.state.detach().cpu().clone(),
+                    "action": item.action,
+                    "reward": item.reward,
+                    "value": item.value,
+                    "next_value": item.next_value,
+                }
+                for item in self._items
+            ],
+        }
+
+    def load_state_dict(self, state: dict[str, object]) -> None:
+        """Validate the complete replay before atomically replacing this buffer."""
+        required = {
+            "format", "capacity", "discount", "lambda_td",
+            "priority_exponent", "importance_exponent", "eps", "items",
+        }
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("replay state has an invalid schema")
+        if state["format"] != "qz1-reverse-swr-v1":
+            raise ValueError("unsupported replay state format")
+        for name, current in (
+            ("capacity", self.capacity),
+            ("discount", self.discount),
+            ("lambda_td", self.lambda_td),
+            ("priority_exponent", self.priority_exponent),
+            ("importance_exponent", self.importance_exponent),
+            ("eps", self.eps),
+        ):
+            value = state[name]
+            if isinstance(current, int):
+                valid = not isinstance(value, bool) and isinstance(value, int) and value == current
+            else:
+                valid = (
+                    not isinstance(value, bool)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(float(value))
+                    and float(value) == current
+                )
+            if not valid:
+                raise ValueError(f"replay {name} does not match this buffer")
+        items = state["items"]
+        if not isinstance(items, list) or len(items) > self.capacity:
+            raise ValueError("replay items must be a list within capacity")
+
+        staged = HippocampalReverseSWRReplay(
+            capacity=self.capacity,
+            discount=self.discount,
+            lambda_td=self.lambda_td,
+            priority_exponent=self.priority_exponent,
+            importance_exponent=self.importance_exponent,
+            eps=self.eps,
+        )
+        expected_item_keys = {"state", "action", "reward", "value", "next_value"}
+        for index, item in enumerate(items):
+            if not isinstance(item, dict) or set(item) != expected_item_keys:
+                raise ValueError(f"replay item {index} has an invalid schema")
+            staged.append(
+                item["state"],
+                item["action"],
+                item["reward"],
+                item["value"],
+                item["next_value"],
+            )
+        self._items = staged._items
+        self._state_shape = staged._state_shape
+
     def append(
         self,
         state: Tensor,
@@ -287,10 +365,16 @@ class FisherSleepConsolidator:
             if not isinstance(values, list) or len(values) != len(self.parameters):
                 raise ValueError(f"{name} must match the tracked parameter count")
             for current, value, parameter in zip(getattr(self, name), values, self.parameters):
-                if not isinstance(value, Tensor) or value.shape != parameter.shape:
-                    raise ValueError(f"{name} tensor shape mismatch")
+                if (
+                    not isinstance(value, Tensor)
+                    or value.shape != parameter.shape
+                    or not torch.is_floating_point(value)
+                ):
+                    raise ValueError(f"{name} tensor shape or dtype mismatch")
                 if value.device != parameter.device or not torch.isfinite(value).all():
                     raise ValueError(f"{name} tensor device or value is invalid")
+                if name == "fisher" and not bool((value >= 0).all()):
+                    raise ValueError("Fisher diagonal must be non-negative")
                 current.copy_(value.to(dtype=current.dtype))
 
     @torch.no_grad()
@@ -336,6 +420,12 @@ class FisherSleepConsolidator:
         for index, (parameter, gradients, scale) in enumerate(
             zip(self.parameters, log_probability_gradients, scales)
         ):
+            if not bool(torch.isfinite(parameter.detach()).all()):
+                raise ValueError(f"parameter[{index}] contains NaN or Inf")
+            if not bool(torch.isfinite(self.fisher[index]).all() and (self.fisher[index] >= 0).all()):
+                raise ValueError(f"fisher[{index}] is invalid")
+            if not bool(torch.isfinite(self.shadow_residual[index]).all()):
+                raise ValueError(f"shadow_residual[{index}] contains NaN or Inf")
             if not isinstance(gradients, Tensor) or gradients.shape != (batch, *parameter.shape):
                 raise ValueError(f"log_probability_gradients[{index}] has the wrong shape")
             if gradients.device != device or not torch.is_floating_point(gradients):

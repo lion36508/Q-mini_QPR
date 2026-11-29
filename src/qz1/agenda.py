@@ -116,3 +116,85 @@ class EpistemicAgenda:
 
     def clear(self) -> None:
         self._items.clear()
+
+    def state_dict(self) -> dict[str, object]:
+        """Return a deterministic snapshot preserving tie-breaking order."""
+        return {
+            "format": "qz1-epistemic-agenda-v1",
+            "weights": self._weights,
+            "next_order": self._next_order,
+            "items": [
+                {
+                    "item_id": ranked.item.item_id,
+                    "prompt": ranked.item.prompt,
+                    "uncertainty": ranked.item.uncertainty,
+                    "contradiction": ranked.item.contradiction,
+                    "expected_information_gain": ranked.item.expected_information_gain,
+                    "importance": ranked.item.importance,
+                    "insertion_order": ranked.insertion_order,
+                }
+                for ranked in sorted(
+                    self._items.values(), key=lambda item: item.insertion_order
+                )
+            ],
+        }
+
+    def load_state_dict(self, state: dict[str, object]) -> None:
+        """Restore the agenda atomically, preserving FIFO order for equal scores."""
+        required = {"format", "weights", "next_order", "items"}
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("agenda state has an invalid schema")
+        if state["format"] != "qz1-epistemic-agenda-v1":
+            raise ValueError("unsupported agenda state format")
+        weights = state["weights"]
+        if not isinstance(weights, (tuple, list)) or len(weights) != 3:
+            raise ValueError("agenda weights must contain three values")
+        staged = EpistemicAgenda(
+            uncertainty_weight=weights[0],
+            contradiction_weight=weights[1],
+            information_gain_weight=weights[2],
+        )
+        if staged._weights != self._weights:
+            raise ValueError("agenda weights do not match this scheduler")
+        next_order = state["next_order"]
+        items = state["items"]
+        if isinstance(next_order, bool) or not isinstance(next_order, int) or next_order < 0:
+            raise ValueError("agenda next_order must be a non-negative integer")
+        if not isinstance(items, list):
+            raise TypeError("agenda items must be a list")
+
+        required_item = {
+            "item_id", "prompt", "uncertainty", "contradiction",
+            "expected_information_gain", "importance", "insertion_order",
+        }
+        seen_orders: set[int] = set()
+        for index, data in enumerate(items):
+            if not isinstance(data, dict) or set(data) != required_item:
+                raise ValueError(f"agenda item {index} has an invalid schema")
+            order = data["insertion_order"]
+            if (
+                isinstance(order, bool) or not isinstance(order, int)
+                or order < 0 or order >= next_order or order in seen_orders
+            ):
+                raise ValueError(f"agenda item {index} has an invalid insertion_order")
+            item = AgendaItem(
+                item_id=data["item_id"],
+                prompt=data["prompt"],
+                uncertainty=data["uncertainty"],
+                contradiction=data["contradiction"],
+                expected_information_gain=data["expected_information_gain"],
+                importance=data["importance"],
+            )
+            if item.item_id in staged._items:
+                raise ValueError("agenda item identifiers must be unique")
+            wu, wc, wi = staged._weights
+            score = (
+                wu * item.uncertainty
+                + wc * item.contradiction
+                + wi * item.expected_information_gain
+            )
+            staged._items[item.item_id] = RankedAgendaItem(item, score, order)
+            seen_orders.add(order)
+        staged._next_order = next_order
+        self._items = staged._items
+        self._next_order = staged._next_order
