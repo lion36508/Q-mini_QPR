@@ -44,7 +44,7 @@ class ConversationDataTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "bounded.jsonl"
-            path.write_text(json.dumps(record) + "\\n", encoding="utf-8")
+            path.write_text(json.dumps(record) + "\n", encoding="utf-8")
 
             exact = list(iter_conversation_jsonl(
                 path, tokenizer, max_conversation_tokens=token_count
