@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Create a training workspace separate from the immutable QZ1 model package."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+
+def initialize_workspace(
+    output: Path,
+    *,
+    overwrite: bool = False,
+) -> Path:
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be boolean")
+    target = output.expanduser().resolve()
+    if target.exists() and not overwrite:
+        raise FileExistsError(
+            f"{target} already exists; pass --overwrite to replace it"
+        )
+    if target.is_symlink():
+        raise ValueError("training workspace target cannot be a symlink")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging_root = Path(tempfile.mkdtemp(
+        prefix=f".{target.name}.workspace-",
+        dir=str(target.parent),
+    ))
+    staged = staging_root / target.name
+    try:
+        data_dir = staged / "data"
+        data_dir.mkdir(parents=True)
+        manifest = {
+            "format": "qz1-dataset-manifest-v1",
+            "status": "no_training_corpus_supplied",
+            "datasets": [],
+            "policy": "Only add licensed, provenance-tracked, deduplicated English conversation datasets.",
+        }
+        (data_dir / "dataset_manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        config = {
+            "format": "qz1-training-config-v1",
+            "stage": "stage-1-language-grounding",
+            "framework": "PyTorch",
+            "device": "cpu",
+            "precision": "float32",
+            "batch_size": 2,
+            "epochs": 1,
+            "save_every": 25,
+            "chunk_size": 128,
+            "max_conversation_tokens": 32768,
+            "learning_rate": 0.0003,
+            "warmup_steps": 100,
+            "min_learning_rate_ratio": 0.1,
+            "seed": 3407,
+            "shuffle_buffer_size": 1024,
+            "cpu_threads": max(1, min(4, os.cpu_count() or 1)),
+            "notes": "These are starting defaults, not a quality or throughput guarantee. Adjust only with recorded experiments.",
+        }
+        (staged / "training_config.json").write_text(
+            json.dumps(config, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        (staged / "README.md").write_text(
+            "# QZ1 Training Workspace\n\n"
+            "This directory is separate from the immutable model package. "
+            "It owns licensed datasets, optimizer checkpoints, exported inference "
+            "weights, training status and validation reports.\n\n"
+            "Place UTF-8 JSONL train and validation files inside data/. "
+            "Add one manifest entry per file with its real source, license, "
+            "version, split and SHA-256. Set manifest status to approved only "
+            "after verifying provenance, license, privacy and train/validation "
+            "deduplication. No example conversations are generated or bundled.\n\n"
+            "The model package is read-only during training. All changing files "
+            "stay in this workspace.\n",
+            encoding="utf-8",
+        )
+        if target.exists():
+            backup = staging_root / "previous-workspace"
+            os.replace(target, backup)
+            try:
+                os.replace(staged, target)
+            except BaseException:
+                os.replace(backup, target)
+                raise
+        else:
+            os.replace(staged, target)
+        return target
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Initialize a CPU-first QZ1 Stage-1 training workspace."
+    )
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--overwrite", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = _parse_args()
+    path = initialize_workspace(args.output, overwrite=args.overwrite)
+    print(json.dumps({
+        "status": "success",
+        "training_workspace": str(path),
+        "device": "cpu",
+        "dataset_status": "no_training_corpus_supplied",
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
