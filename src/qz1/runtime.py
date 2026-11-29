@@ -63,12 +63,15 @@ class QMiniLDLV4Runtime:
         if state["format"] != "qz1-runtime-v1":
             raise ValueError("unsupported runtime state format")
 
+        scratchpad_state = state["scratchpad"]
+        if not isinstance(scratchpad_state, dict):
+            raise TypeError("runtime scratchpad state must be a dictionary")
         staged_scratchpad = ExactScratchpad(
             register_count=self.scratchpad.register_count,
             max_integer_bits=self.scratchpad.max_integer_bits,
-            max_program_steps=self.scratchpad.max_program_steps,
+            max_program_steps=scratchpad_state.get("max_program_steps"),
         )
-        staged_scratchpad.load_state_dict(state["scratchpad"])
+        staged_scratchpad.load_state_dict(scratchpad_state)
 
         agenda_state = state["agenda"]
         if not isinstance(agenda_state, dict):
