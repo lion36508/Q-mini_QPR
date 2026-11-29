@@ -365,8 +365,11 @@ class FisherSleepConsolidator:
             threshold = self.commit_fraction * scale_tensor
             commit_mask = residual_new.abs() >= threshold
             candidate = parameter.detach() + residual_new
+            values_to_quantize = torch.where(
+                commit_mask, candidate, torch.zeros_like(candidate)
+            )
             quantized = stochastic_quantize_five_symbol(
-                candidate, scale_tensor, generator=generator
+                values_to_quantize, scale_tensor, generator=generator
             )
             parameter_new = torch.where(commit_mask, quantized, parameter.detach())
             residual_final = torch.where(commit_mask, candidate - quantized, residual_new)
@@ -378,12 +381,12 @@ class FisherSleepConsolidator:
             updated += int(parameter.numel())
 
         # Commit all tensors only after every parameter/scale has validated.
-        for parameter, fisher_new, residual_new, parameter_new in zip(
+        for index, (parameter, fisher_new, residual_new, parameter_new) in enumerate(zip(
             self.parameters, staged_fisher, staged_residual, staged_parameters
-        ):
+        )):
             parameter.copy_(parameter_new)
-            self.fisher[self.parameters.index(parameter)].copy_(fisher_new)
-            self.shadow_residual[self.parameters.index(parameter)].copy_(residual_new)
+            self.fisher[index].copy_(fisher_new)
+            self.shadow_residual[index].copy_(residual_new)
         return FisherCommitResult(
             fisher_diagonal=tuple(x.detach().clone() for x in self.fisher),
             shadow_residuals=tuple(x.detach().clone() for x in self.shadow_residual),
