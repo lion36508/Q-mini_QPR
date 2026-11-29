@@ -84,7 +84,7 @@ Run these commands in a Colab notebook cell (Drive mounting belongs in the noteb
     !python scripts/build_qz1_40m_package.py \
       --output /content/drive/MyDrive/QZ1-40M-Model
 
-This writes both the folder and QZ1-40M-Model.zip into Google Drive. The builder explicitly creates model tensors on CPU even when the Colab runtime has TPU selected. The TPU is reserved for a later training run.
+This writes both the folder and QZ1-40M-Model.zip into Google Drive. The builder explicitly creates model tensors on CPU even when the Colab runtime has TPU selected. The TPU is reserved for a later training run. The free Colab tier does not guarantee that a TPU is available for every session, and runtime lifetime/usage limits are dynamic. Save periodic checkpoints to Drive and treat a TPU run as interruptible. The initial model package can still be built on CPU if no TPU is offered.
 
 ## Stage-1 conversation training
 
@@ -117,10 +117,17 @@ Example:
         device="cpu",  # use device="tpu" only after TorchTPU probe passes
     )
 
-For TPU, install the current native PyTorch TPU backend in a TPU runtime and verify it before moving the model. Current PyTorch documentation uses torch_tpu and device type "tpu"; new runs should not start with the deprecated PyTorch/XLA backend. For example, after the TPU runtime has been provisioned and its compatible PyTorch version is installed:
+For the Colab TPU runtime, install the compatible CPU PyTorch wheel and the current native TorchTPU package using the installation command from the current PyTorch TPU guide:
+
+    !python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+    !python -m pip install torch_tpu
+
+After installation, restart the runtime if Colab requests it. Current PyTorch documentation uses torch_tpu and device type "tpu"; new runs should not start with the deprecated PyTorch/XLA backend. Verify the runtime before moving the model:
 
     import torch
     import torch_tpu  # registers the native TPU device backend
+    print("Torch:", torch.__version__)
+    print("TPU tensor device:", torch.randn(2, 2, device="tpu").device)
     assert torch.randn(2, 2, device="tpu").device.type == "tpu"
     model = model.to("tpu")
     trainer = QZ1ConversationTrainer(..., device="tpu")
