@@ -226,6 +226,10 @@ def main() -> int:
     )
     if train_ids & validation_ids:
         raise ValueError("cognitive train and validation traces overlap")
+    if not any(trace.alu_events for trace in train_traces):
+        raise ValueError("Stage-2 training set must contain independently verified ALU calls")
+    if not any(trace.alu_events for trace in validation_traces):
+        raise ValueError("Stage-2 validation set must contain independently verified ALU calls")
 
     dataset_fingerprint = hashlib.sha256(json.dumps({
         "train_sha256": train_sha,
@@ -237,8 +241,14 @@ def main() -> int:
         "language_loss_weight": args.language_loss_weight,
     }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     stage2_dir = training_dir / "stage2"
+    if stage2_dir.is_symlink():
+        raise ValueError("Stage-2 output directory cannot be a symlink")
+    if stage2_dir.exists() and not stage2_dir.is_dir():
+        raise NotADirectoryError(stage2_dir)
     stage2_dir.mkdir(parents=True, exist_ok=True)
     checkpoints = stage2_dir / "checkpoints"
+    if checkpoints.is_symlink():
+        raise ValueError("Stage-2 checkpoints directory cannot be a symlink")
     reports = stage2_dir / "reports"
     checkpoints.mkdir(parents=True, exist_ok=True)
     reports.mkdir(parents=True, exist_ok=True)
