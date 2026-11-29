@@ -213,26 +213,40 @@ class QZ1ConversationTrainer:
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         recurrent_states = self.model.initial_memory_state()
+        live_rows = torch.arange(input_ids.shape[0], device=self.device)
         accumulated_loss = torch.zeros((), device=self.device, dtype=torch.float32)
         chunk_count = 0
         try:
             time = input_ids.shape[1]
             for start in range(0, time, self.config.chunk_size):
                 end = min(time, start + self.config.chunk_size)
-                chunk_ids = input_ids[:, start:end]
-                chunk_mask = attention_mask[:, start:end]
+                # Drop rows whose right-padded sequence has ended in this chunk.
+                live_mask = attention_mask.index_select(0, live_rows)[:, start:end].any(dim=1)
+                keep = live_mask.nonzero(as_tuple=False).flatten()
+                if keep.numel() == 0:
+                    break
+                active_rows = live_rows.index_select(0, keep)
+                chunk_ids = input_ids.index_select(0, active_rows)[:, start:end]
+                chunk_mask = attention_mask.index_select(0, active_rows)[:, start:end]
+                chunk_labels = labels.index_select(0, active_rows)[:, start:end]
+
+                if recurrent_states and recurrent_states[0] is not None:
+                    input_states = tuple(state.index_select(0, keep) for state in recurrent_states)
+                else:
+                    input_states = recurrent_states
+
                 output = self.model(
                     chunk_ids,
-                    initial_states=recurrent_states,
+                    initial_states=input_states,
                     return_states=True,
                     attention_mask=chunk_mask,
                 )
                 if output.states is None or len(output.states) != self.model.config.num_layers:
-                    raise RuntimeError("Brain did not return one memory state per layer")
+                    raise RuntimeError('Brain did not return one memory state per layer')
                 logits = output.logits
                 if end - start > 1:
                     within_logits = logits[:, :-1, :]
-                    within_targets = labels[:, start + 1:end]
+                    within_targets = chunk_labels[:, 1:]
                     within_valid = (
                         chunk_mask[:, :-1]
                         & chunk_mask[:, 1:]
@@ -242,34 +256,29 @@ class QZ1ConversationTrainer:
                         loss_sum = F.cross_entropy(
                             within_logits[within_valid],
                             within_targets[within_valid].to(dtype=torch.long),
-                            reduction="sum",
+                            reduction='sum',
                         )
                         (loss_sum / float(total_targets)).backward()
                         accumulated_loss = accumulated_loss + loss_sum.detach().float()
 
-                # Do not drop the transition from the final token of this chunk
-                # to the first token in the following chunk.
+                # Include exactly one prediction across each chunk boundary.
                 if end < time:
-                    boundary_targets = labels[:, end]
-                    boundary_valid = (
-                        chunk_mask[:, -1]
-                        & attention_mask[:, end]
-                        & boundary_targets.ne(IGNORE_INDEX)
-                    )
+                    next_labels = labels.index_select(0, active_rows)[:, end]
+                    next_mask = attention_mask.index_select(0, active_rows)[:, end]
+                    boundary_valid = chunk_mask[:, -1] & next_mask & next_labels.ne(IGNORE_INDEX)
                     if bool(boundary_valid.any()):
-                        boundary_logits = logits[:, -1, :]
                         loss_sum = F.cross_entropy(
-                            boundary_logits[boundary_valid],
-                            boundary_targets[boundary_valid].to(dtype=torch.long),
-                            reduction="sum",
+                            logits[:, -1, :][boundary_valid],
+                            next_labels[boundary_valid].to(dtype=torch.long),
+                            reduction='sum',
                         )
                         (loss_sum / float(total_targets)).backward()
                         accumulated_loss = accumulated_loss + loss_sum.detach().float()
 
-                # Preserve the numerical memory values but cut gradient history.
+                # Carry numerical memory forward but detach graph at TBPTT boundary.
                 recurrent_states = tuple(state.detach() for state in output.states)
+                live_rows = active_rows
                 chunk_count += 1
-
             gradients = [
                 parameter.grad
                 for parameter in self.trainable_parameters
