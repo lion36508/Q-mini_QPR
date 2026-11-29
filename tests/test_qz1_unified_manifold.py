@@ -452,7 +452,7 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         model.runtime.scratchpad.execute_program([
             ALUInstruction("SET", 1, RegisterRef(0)),
             ALUInstruction("SET", 3, RegisterRef(1)),
-            ALUInstruction("DIV", RegisterRef(0), RegisterRef(1), RegisterRef(2)),
+            ALUInstruction("DIV", RegisterRef(0), RegisterRef(2), RegisterRef(1)),
         ])
         model.runtime.enqueue_internal_task(
             AgendaItem("first", "Review phase binding", 0.8)
