@@ -143,9 +143,13 @@ class ContactGaugeTests(unittest.TestCase):
         self.assertEqual(tuple(result.action.shape), (2, 5))
         self.assertTrue(torch.isfinite(result.state).all())
         self.assertTrue(torch.isfinite(result.action).all())
+        self.assertLess(float(result.damping), 2.0)
         (result.state.square().mean() + result.action.square().mean()).backward()
         self.assertIsNotNone(refiner.gamma_raw.grad)
         self.assertTrue(torch.isfinite(refiner.gamma_raw.grad))
+        with torch.no_grad():
+            refiner.gamma_raw.fill_(100.0)
+        self.assertLessEqual(float(refiner.damping), 2.0)
 
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
@@ -205,6 +209,14 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         pole_gate_grad = model.cayley_multipole.pole_memories[0].gate_weight.grad
         self.assertIsNotNone(pole_gate_grad)
         self.assertTrue(torch.isfinite(pole_gate_grad).all())
+        ach_grad = model.neuromodulator.ach_head.weight.grad
+        self.assertIsNotNone(ach_grad)
+        self.assertTrue(torch.isfinite(ach_grad).all())
+        self.assertGreater(float(ach_grad.abs().sum()), 0.0)
+        expected_joint = result.loss + (
+            result.cognitive_energy.total.mean() * model.config.cognitive_energy_weight
+        )
+        self.assertTrue(torch.allclose(result.joint_loss, expected_joint, atol=1e-6, rtol=1e-6))
 
     def test_future_token_cannot_change_earlier_outputs(self):
         torch.manual_seed(405)
@@ -220,6 +232,44 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         ))
         self.assertTrue(torch.allclose(
             left.hidden_states[:, :4], right.hidden_states[:, :4], atol=1e-6, rtol=1e-6
+        ))
+
+    def test_chunked_forward_matches_full_model_with_all_recurrent_states(self):
+        torch.manual_seed(411)
+        model = self.make_model().eval()
+        tokens = torch.randint(0, model.vocab_size, (2, 8))
+        with torch.no_grad():
+            full = model(tokens, return_states=True)
+            first = model(tokens[:, :3], return_states=True)
+            second = model(
+                tokens[:, 3:],
+                initial_states=first.states,
+                initial_power_law_states=first.power_law_states,
+                initial_multipole_states=first.multipole_states,
+                initial_neuromod_state=first.neuromodulation.final_state,
+                initial_previous_uncertainty=first.neuromodulation.final_previous_uncertainty,
+                return_states=True,
+            )
+        self.assertTrue(torch.allclose(
+            full.logits[:, 3:], second.logits, atol=2e-6, rtol=2e-6
+        ))
+        self.assertTrue(torch.allclose(
+            full.hidden_states[:, 3:], second.hidden_states, atol=2e-6, rtol=2e-6
+        ))
+        for left, right in zip(full.states, second.states):
+            self.assertTrue(torch.allclose(left, right, atol=2e-6, rtol=2e-6))
+        for left, right in zip(full.multipole_states, second.multipole_states):
+            self.assertTrue(torch.allclose(left, right, atol=2e-6, rtol=2e-6))
+        for name in ("fast_error", "slow_error", "error_variance"):
+            self.assertTrue(torch.allclose(
+                getattr(full.neuromodulation.final_state, name),
+                getattr(second.neuromodulation.final_state, name),
+                atol=2e-6, rtol=2e-6,
+            ))
+        self.assertTrue(torch.allclose(
+            full.neuromodulation.final_previous_uncertainty,
+            second.neuromodulation.final_previous_uncertainty,
+            atol=2e-6, rtol=2e-6,
         ))
 
     def test_runtime_exact_result_reaches_base_and_multipole_memory(self):
@@ -281,13 +331,78 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         self.assertTrue(all(torch.count_nonzero(value) == 0 for value in fisher_state["fisher"]))
         self.assertTrue(all(torch.count_nonzero(value) == 0 for value in fisher_state["shadow_residual"]))
 
+    def test_anchor_evaluator_exception_rolls_back_model_and_fisher(self):
+        model = self.make_model()
+        parameters = tuple(model.parameters())
+        with torch.no_grad():
+            parameters[0].zero_()
+        original = [parameter.detach().clone() for parameter in parameters]
+        gradients = []
+        for index, parameter in enumerate(parameters):
+            gradient = torch.zeros((1, *parameter.shape), dtype=parameter.dtype)
+            if index == 0:
+                gradient.fill_(1.0)
+            gradients.append(gradient)
+
+        calls = {"count": 0}
+        def anchor_loss():
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return torch.tensor(0.0)
+            raise RuntimeError("synthetic anchor failure")
+
+        with self.assertRaisesRegex(RuntimeError, "synthetic anchor failure"):
+            model.consolidate_sleep(
+                gradients,
+                advantages=torch.tensor([2.0]),
+                importance_weights=torch.ones(1),
+                scales=[1.0] * len(parameters),
+                anchor_loss_fn=anchor_loss,
+                rollback_attempts=2,
+                generator=torch.Generator().manual_seed(412),
+            )
+        for parameter, saved in zip(parameters, original):
+            self.assertTrue(torch.equal(parameter, saved))
+        fisher_state = model._get_fisher_consolidator().state_dict()
+        self.assertTrue(all(torch.count_nonzero(value) == 0 for value in fisher_state["fisher"]))
+        self.assertTrue(all(torch.count_nonzero(value) == 0 for value in fisher_state["shadow_residual"]))
+
     def test_checkpoint_metadata_is_separate_from_v4(self):
         model = self.make_model()
         metadata = model.checkpoint_metadata()
         self.assertEqual(metadata["format"], "qz1-cgcm-unified-v1")
         self.assertEqual(metadata["base_format"], "qmini-ldl-v4")
-        self.assertEqual(metadata["vocab_size"], 37)
+        self.assertEqual(metadata["config"]["base"]["vocab_size"], 37)
+        self.assertEqual(len(metadata["config_sha256"]), 64)
         model.load_base_state_dict(model.base.state_dict(), strict=True)
+
+    def test_checkpoint_round_trip_preserves_alu_replay_and_fisher_state(self):
+        model = self.make_model()
+        model.runtime.scratchpad.execute(ALUInstruction("SET", 245, RegisterRef(0)))
+        model.record_wake_transition(torch.ones(4), 1, 1.5, 0.2, 0.8)
+        fisher = model._get_fisher_consolidator()
+        fisher.fisher[0].fill_(0.125)
+        fisher.shadow_residual[0].fill_(-0.25)
+        payload = model.checkpoint_payload()
+
+        restored = self.make_model()
+        restored.load_checkpoint_payload(payload)
+        self.assertEqual(restored.runtime.scratchpad.read(RegisterRef(0)), 245)
+        self.assertEqual(restored.runtime.scratchpad.version, model.runtime.scratchpad.version)
+        self.assertEqual(len(restored.sleep_replay), 1)
+        restored_fisher = restored._get_fisher_consolidator().state_dict()
+        self.assertTrue(torch.equal(restored_fisher["fisher"][0], fisher.fisher[0]))
+        self.assertTrue(torch.equal(
+            restored_fisher["shadow_residual"][0], fisher.shadow_residual[0]
+        ))
+
+    def test_checkpoint_rejects_configuration_mismatch(self):
+        model = self.make_model()
+        payload = model.checkpoint_payload()
+        other = self.make_model()
+        payload["metadata"]["config_sha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            other.load_checkpoint_payload(payload)
 
 
 if __name__ == "__main__":
