@@ -266,7 +266,7 @@ class TestQZ1BrainStandalone(unittest.TestCase):
             mismatched = brain(packet, memory_state=mismatched_state)
 
         self.assertTrue(torch.allclose(
-            matched.aux_losses["prediction_surprise"],
+            matched.aux_losses["prediction_surprise"][:, 0],
             torch.nn.functional.softplus(
                 brain.vitals_stress_head(
                     brain.vitals_stress_norm(packet.vitals[:, 0])
