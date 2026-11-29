@@ -166,7 +166,9 @@ def main() -> int:
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = checkpoint_dir / "latest_checkpoint.pt"
     cursor = {"epoch": 0, "batch_index": 0}
-    if checkpoint_path.is_file() and not args.overwrite_checkpoint:
+    if checkpoint_path.is_file() and args.overwrite_checkpoint:
+        checkpoint_path.unlink()
+    elif checkpoint_path.is_file():
         restored = trainer.load_checkpoint(checkpoint_path)
         if restored is not None:
             cursor = restored
@@ -183,6 +185,16 @@ def main() -> int:
     }, indent=2))
 
     starting_step = trainer.step_count
+    if args.max_steps is not None and trainer.step_count >= args.max_steps:
+        digest = trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
+        print(json.dumps({
+            "status": "already_at_max_steps",
+            "global_step": trainer.step_count,
+            "checkpoint": str(checkpoint_path),
+            "checkpoint_sha256": digest,
+            "data_cursor": cursor,
+        }, indent=2))
+        return 0
     stop = False
     for epoch in range(cursor["epoch"], args.epochs):
         skipped = cursor["batch_index"] if epoch == cursor["epoch"] else 0
