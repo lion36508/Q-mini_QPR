@@ -21,6 +21,31 @@ if torch is not None:
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
 class QZ1PackageBuilderTests(unittest.TestCase):
+    def test_builder_refuses_accidental_overwrite_and_replaces_atomically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "QZ1-40M-Model"
+            first_folder, first_archive, first_count = build_package(
+                output, seed=101, overwrite=False
+            )
+            self.assertTrue(first_folder.is_dir())
+            self.assertTrue(first_archive.is_file())
+
+            with self.assertRaises(FileExistsError):
+                build_package(output, seed=202, overwrite=False)
+
+            second_folder, second_archive, second_count = build_package(
+                output, seed=202, overwrite=True
+            )
+            self.assertEqual(second_folder, output)
+            self.assertEqual(second_archive, output.parent / "QZ1-40M-Model.zip")
+            self.assertEqual(second_count, first_count)
+            self.assertEqual(
+                json.loads((second_folder / "manifest.json").read_text())["seed"],
+                202,
+            )
+            self.assertTrue(verify_package_integrity(second_folder)["status"] == "verified")
+            self.assertFalse(list(Path(directory).glob(".QZ1-40M-Model.build-*")))
+
     def test_cpu_builder_writes_complete_untrained_model_package(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "QZ1-40M-Model"
