@@ -144,6 +144,13 @@ class QZ1ConversationTrainer:
             raise TypeError("config must be ConversationTrainerConfig")
 
         self.model = model
+        if device is not None and str(device) == "tpu":
+            try:
+                import torch_tpu  # noqa: F401 - registers the native PyTorch TPU backend
+            except ImportError as exc:
+                raise RuntimeError(
+                    "device='tpu' requires the current torch_tpu package"
+                ) from exc
         self.device = torch.device(device) if device is not None else next(model.parameters()).device
         self.model.to(self.device)
         self.config = config
@@ -299,14 +306,8 @@ class QZ1ConversationTrainer:
                 max_norm=float(self.config.max_grad_norm),
                 error_if_nonfinite=True,
             )
-            if self.device.type == "xla":
-                try:
-                    import torch_xla.core.xla_model as xm
-                except ImportError as exc:
-                    raise RuntimeError("XLA device selected but torch_xla is unavailable") from exc
-                xm.optimizer_step(self.optimizer, barrier=True)
-            else:
-                self.optimizer.step()
+            # Native TorchTPU and CPU/CUDA use regular PyTorch optimizer semantics.
+            self.optimizer.step()
         except Exception:
             self.optimizer.zero_grad(set_to_none=True)
             raise
