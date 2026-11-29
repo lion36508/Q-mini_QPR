@@ -21,24 +21,59 @@ DATASET_ID = "OpenAssistant/oasst1"
 DATASET_URL = "https://huggingface.co/datasets/OpenAssistant/oasst1"
 LICENSE = "Apache-2.0"
 SAFETY_LABELS = (
-    "pii", "spam", "lang_mismatch", "not_appropriate",
-    "hate_speech", "sexual_content",
+    "spam", "fails_task", "lang_mismatch", "pii", "not_appropriate",
+    "hate_speech", "sexual_content", "toxicity", "violence",
 )
+DETOXIFY_THRESHOLDS = {
+    "toxicity": 0.10,
+    "severe_toxicity": 0.02,
+    "obscene": 0.05,
+    "identity_attack": 0.02,
+    "insult": 0.05,
+    "threat": 0.01,
+    "sexual_explicit": 0.01,
+}
 
 
 def _label_map(labels: object) -> dict[str, object]:
+    """Read both OASST1 nested value/count structs and older name/value arrays."""
     if not isinstance(labels, Mapping):
         return {}
     names, values = labels.get("name"), labels.get("value")
-    if not isinstance(names, (list, tuple)) or not isinstance(values, (list, tuple)):
-        return {}
-    if len(names) != len(values):
-        return {}
-    return {
-        name: value
-        for name, value in zip(names, values)
-        if isinstance(name, str)
-    }
+    if isinstance(names, (list, tuple)) and isinstance(values, (list, tuple)):
+        if len(names) != len(values):
+            return {}
+        return {
+            name: value
+            for name, value in zip(names, values)
+            if isinstance(name, str)
+        }
+    result = {}
+    for name, entry in labels.items():
+        if not isinstance(name, str):
+            continue
+        if isinstance(entry, Mapping):
+            if "value" not in entry:
+                continue
+            result[name] = entry["value"]
+        elif isinstance(entry, (int, float, bool)):
+            result[name] = entry
+    return result
+
+
+def _detoxify_is_clean(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    for name, maximum in DETOXIFY_THRESHOLDS.items():
+        score = value.get(name)
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or not math.isfinite(float(score))
+            or float(score) > maximum
+        ):
+            return False
+    return True
 
 
 def _row_is_usable(row: Mapping[str, Any]) -> bool:
@@ -59,10 +94,16 @@ def _row_is_usable(row: Mapping[str, Any]) -> bool:
     if not isinstance(text, str) or not text.strip():
         return False
     labels = _label_map(row.get("labels"))
-    # Fail closed: unknown/missing PII or safety flags are not used.
+    # Fail closed: missing, positive, or unreviewed safety labels are excluded.
     for name in SAFETY_LABELS:
-        if labels.get(name) not in (False, 0, 0.0):
+        value = labels.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             return False
+        if not math.isfinite(float(value)) or float(value) != 0.0:
+            return False
+    # Also apply conservative thresholds to the message-level Detoxify scores.
+    if not _detoxify_is_clean(row.get("detoxify")):
+        return False
     # OASST ranks alternatives; keep the best-ranked answer when a rank exists.
     rank = row.get("rank")
     if row.get("role") == "assistant" and rank not in (None, 0):
