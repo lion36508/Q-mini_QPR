@@ -255,6 +255,8 @@ class QMiniLDLTrainer:
         accumulation = self.config.gradient_accumulation_steps
         pending = 0
         group_total = 0.0
+        group_weight = 0
+        pending_weight = 0
         group_lm = 0.0
         group_lm_count = 0
         group_cognitive = 0.0
@@ -273,6 +275,17 @@ class QMiniLDLTrainer:
             if "input_ids" not in batch or not isinstance(batch["input_ids"], Tensor):
                 raise TypeError("each batch must contain a tensor input_ids")
             input_ids = batch["input_ids"].to(self.device)
+            attention_mask = batch.get("attention_mask")
+            if attention_mask is None:
+                attention_mask = torch.ones_like(input_ids, dtype=torch.bool)
+            else:
+                if not isinstance(attention_mask, Tensor) or tuple(attention_mask.shape) != tuple(input_ids.shape):
+                    raise ValueError("attention_mask must have the same [batch, time] shape as input_ids")
+                if attention_mask.dtype != torch.bool:
+                    raise TypeError("attention_mask must be boolean")
+                attention_mask = attention_mask.to(self.device)
+            if not bool(attention_mask.any(dim=1).all()):
+                raise ValueError("every training example must contain at least one valid token")
             labels = batch.get("labels", batch["input_ids"])
             if labels is not None:
                 if not isinstance(labels, Tensor):
@@ -304,6 +317,7 @@ class QMiniLDLTrainer:
                     input_ids,
                     labels=labels,
                     cognitive_targets=cognitive_targets,
+                    attention_mask=attention_mask,
                 )
                 loss = output.joint_loss
             if loss is None:
@@ -311,25 +325,52 @@ class QMiniLDLTrainer:
             if not bool(torch.isfinite(loss.detach()).all()):
                 raise FloatingPointError("non-finite training loss; update aborted")
 
-            self.scaler.scale(loss / accumulation).backward()
+            valid_inputs = int(attention_mask.sum().item())
+            valid_lm_tokens = 0
+            if labels is not None and labels.shape[1] > 1:
+                transition_mask = attention_mask[:, :-1] & attention_mask[:, 1:]
+                valid_lm_tokens = int(((labels[:, 1:] != -100) & transition_mask).sum().item())
+            cognitive_counts = []
+            if cognitive_targets is not None:
+                for target_name in ("actions", "opcodes", "src1", "src2", "dst"):
+                    values = getattr(cognitive_targets, target_name)
+                    if values is not None:
+                        cognitive_counts.append(int(((values != -100) & attention_mask).sum().item()))
+                for target_name, mask_name in (("uncertainty", "uncertainty_mask"), ("residual", "residual_mask")):
+                    values = getattr(cognitive_targets, target_name)
+                    if values is not None:
+                        target_mask = getattr(cognitive_targets, mask_name)
+                        if target_mask is None:
+                            target_mask = torch.ones_like(attention_mask)
+                        cognitive_counts.append(int((target_mask & attention_mask).sum().item()))
+            valid_cognitive_tokens = max(cognitive_counts, default=0)
+            loss_weight = max(valid_lm_tokens, valid_cognitive_tokens)
+            if loss_weight == 0:
+                loss_weight = valid_inputs
+            if loss_weight <= 0:
+                raise ValueError("training batch has no valid tokens to normalize its loss")
+
+            self.scaler.scale(loss * loss_weight).backward()
             pending += 1
+            pending_weight += loss_weight
             self._pending_micro_batches = pending
             self.micro_step += 1
             self.batches_seen += 1
-            self.tokens_seen += int(input_ids.numel())
-            group_total += float(loss.detach().float().item())
-            if output.loss is not None:
-                group_lm += float(output.loss.detach().float().item())
-                group_lm_count += 1
-            if output.cognitive_loss is not None:
-                group_cognitive += float(output.cognitive_loss.total.detach().float().item())
-                group_cognitive_count += 1
+            self.tokens_seen += valid_inputs
+            group_total += float(loss.detach().float().item()) * loss_weight
+            group_weight += loss_weight
+            if output.loss is not None and valid_lm_tokens:
+                group_lm += float(output.loss.detach().float().item()) * valid_lm_tokens
+                group_lm_count += valid_lm_tokens
+            if output.cognitive_loss is not None and valid_cognitive_tokens:
+                group_cognitive += float(output.cognitive_loss.total.detach().float().item()) * valid_cognitive_tokens
+                group_cognitive_count += valid_cognitive_tokens
 
             if pending == accumulation:
-                gradient_norm = self._optimizer_step()
+                gradient_norm = self._optimizer_step(gradient_rescale=1.0 / pending_weight)
                 last_metrics = TrainingMetrics(
                     global_step=self.global_step,
-                    loss=group_total / pending,
+                    loss=group_total / group_weight,
                     language_loss=group_lm / group_lm_count if group_lm_count else None,
                     cognitive_loss=group_cognitive / group_cognitive_count if group_cognitive_count else None,
                     gradient_norm=gradient_norm,
@@ -338,7 +379,8 @@ class QMiniLDLTrainer:
                 if on_step is not None and self.global_step > initial_step:
                     on_step(last_metrics)
                 pending = 0
-                group_total = group_lm = group_cognitive = 0.0
+                pending_weight = 0
+                group_total = group_weight = group_lm = group_cognitive = 0.0
                 group_lm_count = group_cognitive_count = 0
                 # Stop before requesting another item from a streaming iterator.
                 # This preserves an exact caller-owned data cursor on max_steps.
@@ -347,11 +389,11 @@ class QMiniLDLTrainer:
 
         if pending:
             gradient_norm = self._optimizer_step(
-                gradient_rescale=accumulation / pending
+                gradient_rescale=1.0 / pending_weight
             )
             last_metrics = TrainingMetrics(
                 global_step=self.global_step,
-                loss=group_total / pending,
+                loss=group_total / group_weight,
                 language_loss=group_lm / group_lm_count if group_lm_count else None,
                 cognitive_loss=group_cognitive / group_cognitive_count if group_cognitive_count else None,
                 gradient_norm=gradient_norm,
