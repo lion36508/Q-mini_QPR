@@ -6,9 +6,18 @@ Dependency direction is one-way:
 The model/runtime package never imports this training package.
 """
 
-from .conversation_data import collate_conversations, iter_conversation_jsonl
+from .alu_traces import (
+    VerifiedALUEvent,
+    VerifiedCognitiveTrace,
+    read_verified_cognitive_jsonl,
+    verify_cognitive_trace_record,
+)
 from .checkpoints import export_model_weights
-from .inference import load_trained_qz1_model
+from .cognitive import (
+    CognitiveTraceTrainMetrics,
+    QZ1CognitiveTraceTrainer,
+)
+from .conversation_data import collate_conversations, iter_conversation_jsonl
 from .conversation_training import (
     ConversationTrainerConfig,
     ConversationTrainStep,
@@ -17,8 +26,24 @@ from .conversation_training import (
     evaluate_conversations,
     load_initial_checkpoint,
 )
+from .inference import load_trained_qz1_model
+from .rejection_sampling import (
+    RejectionCandidate,
+    RejectionSamplingReport,
+    bounded_verified_rejection_sample,
+)
+from .sleep_consolidation import (
+    QZ1SleepConsolidator,
+    SleepConsolidationReport,
+)
 
 __all__ = [
+    "VerifiedALUEvent",
+    "VerifiedCognitiveTrace",
+    "read_verified_cognitive_jsonl",
+    "verify_cognitive_trace_record",
+    "CognitiveTraceTrainMetrics",
+    "QZ1CognitiveTraceTrainer",
     "collate_conversations",
     "iter_conversation_jsonl",
     "ConversationTrainerConfig",
@@ -29,4 +54,9 @@ __all__ = [
     "load_initial_checkpoint",
     "export_model_weights",
     "load_trained_qz1_model",
+    "RejectionCandidate",
+    "RejectionSamplingReport",
+    "bounded_verified_rejection_sample",
+    "QZ1SleepConsolidator",
+    "SleepConsolidationReport",
 ]
