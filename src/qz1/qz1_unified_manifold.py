@@ -485,6 +485,8 @@ class QZ1UnifiedManifoldLM(nn.Module):
         self.dendritic_residual_scale = nn.Parameter(torch.tensor(0.1))
         self.topology_residual_scale = nn.Parameter(torch.tensor(0.1))
         self.contact_residual_scale = nn.Parameter(torch.tensor(0.1))
+        self.contact_action_projection = nn.Linear(1, base.model_dim, bias=False)
+        self.contact_action_residual_scale = nn.Parameter(torch.tensor(0.05))
 
         # Exact ALU execution is outside the differentiable neural graph.
         self.runtime = QMiniLDLV4Runtime(
@@ -789,7 +791,15 @@ class QZ1UnifiedManifoldLM(nn.Module):
         )
         hidden = hidden + torch.tanh(self.topology_residual_scale) * self.topology_projection(manifold)
         contact = self.contact(hidden, planner_state)
-        hidden = hidden + torch.tanh(self.contact_residual_scale) * (contact.state - hidden)
+        contact_state_delta = contact.state - hidden
+        contact_action_feature = self.contact_action_projection(
+            torch.tanh(contact.action).unsqueeze(-1)
+        )
+        hidden = (
+            hidden
+            + torch.tanh(self.contact_residual_scale) * contact_state_delta
+            + torch.tanh(self.contact_action_residual_scale) * contact_action_feature
+        )
 
         control = self.base.controller(hidden)
         conflict = self.conflict_monitor(
