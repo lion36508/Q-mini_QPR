@@ -9,6 +9,7 @@ import math
 from typing import Tuple
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
 
 
 class DualCurvatureEmbedding(nn.Module):
@@ -71,6 +72,17 @@ class DualCurvatureEmbedding(nn.Module):
         spatial = self._sinhc(z) * v
         return torch.cat((time, spatial), dim=-1)
 
+    @staticmethod
+    def _stable_linear(layer: nn.Linear, hidden: Tensor) -> Tensor:
+        """Project in fp32 (or fp64) even under half-precision input/autocast.
+
+        Casting parameters is differentiable and does not mutate the module's
+        stored dtype. This avoids CPU/GPU Linear dtype mismatches and keeps
+        the hyperbolic tangent coordinates numerically stable.
+        """
+        dtype = torch.float64 if hidden.dtype == torch.float64 or layer.weight.dtype == torch.float64 else torch.float32
+        return F.linear(hidden.to(dtype=dtype), layer.weight.to(dtype=dtype), None)
+
     def forward(self, hidden: Tensor) -> Tuple[Tensor, Tensor]:
         if not isinstance(hidden, Tensor) or not torch.is_floating_point(hidden):
             raise TypeError("hidden must be a floating-point tensor")
@@ -78,12 +90,15 @@ class DualCurvatureEmbedding(nn.Module):
             raise ValueError(f"hidden last dimension must be {self.input_dim}")
         if hidden.device != self.raw_curvature.device:
             raise ValueError("hidden and module parameters must share a device")
-        return self.euclidean_projection(hidden), self.expmap_origin(self.hyperbolic_projection(hidden))
+        euclidean = self._stable_linear(self.euclidean_projection, hidden).to(dtype=hidden.dtype)
+        hyperbolic_tangent = self._stable_linear(self.hyperbolic_projection, hidden)
+        return euclidean, self.expmap_origin(hyperbolic_tangent)
 
     def lorentz_inner(self, left: Tensor, right: Tensor) -> Tensor:
         if left.shape != right.shape or left.shape[-1] != self.hyperbolic_dim + 1:
             raise ValueError("Lorentz operands must have equal shape [..., hyperbolic_dim + 1]")
-        a, b = left.float(), right.float()
+        dtype = torch.float64 if left.dtype == torch.float64 or right.dtype == torch.float64 else torch.float32
+        a, b = left.to(dtype=dtype), right.to(dtype=dtype)
         return -(a[..., 0] * b[..., 0]) + (a[..., 1:] * b[..., 1:]).sum(dim=-1)
 
     def distance(self, left: Tensor, right: Tensor) -> Tensor:
