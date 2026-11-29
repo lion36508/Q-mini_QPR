@@ -547,7 +547,12 @@ class QZ1UnifiedManifoldLM(nn.Module):
         manifold = (
             diffusion.states * node_weights.unsqueeze(-1)
         ).sum(dim=1).reshape(batch, time, width)
-        return manifold, binding, phase_energy.reshape(batch, time), diffusion.energy_history, phase_gates
+        edge_count = phase_gates.shape[-1]
+        phase_gates = phase_gates.reshape(batch, time, edge_count)
+        energy_history = diffusion.energy_history.reshape(
+            diffusion.energy_history.shape[0], batch, time
+        )
+        return manifold, binding, phase_energy.reshape(batch, time), energy_history, phase_gates
 
     def _run_neuromodulation(
         self,
