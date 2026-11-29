@@ -53,7 +53,7 @@ No training data or training scripts are embedded in the model artifact. The mod
 
 Install the training extra from the repository root (it uses PyTorch, not a second framework):
 
-    python -m pip install '.[training]'
+    python -m pip install '.[training,data-import]'
 
 Then initialize a workspace bound to the model package:
 
@@ -65,6 +65,16 @@ This creates a separate directory containing:
 - data/dataset_manifest.json — initially empty and not approved;
 - training_config.json — CPU, FP32, batch/chunk, optimizer and scheduler defaults;
 - README.md — data admission instructions.
+
+### Optional: import real English human conversations
+
+For a quick English-only starting corpus, the importer supports the official [OpenAssistant OASST1 dataset](https://huggingface.co/datasets/OpenAssistant/oasst1), listed as Apache-2.0 and described by its publisher as human-generated, human-annotated conversation trees. It includes multiple languages; the importer keeps English only (lang=en). It also filters synthetic/deleted/unreviewed rows, non-ready trees, non-zero PII/safety labels, and non-best-ranked assistant replies.
+
+    python scripts/import_oasst1_english.py \
+      --training-dir ./artifacts/QZ1-40M-Training \
+      --approve
+
+The importer resolves the requested Hugging Face revision to an exact commit SHA, reconstructs complete alternating user/assistant paths, keeps the source train/validation tree splits separate, removes normalized duplicates and overlong examples, and records the source revision, Apache-2.0 license, hashes and filtering report in the training workspace. The --approve flag marks the filtered files approved for Stage 1; inspect oasst1_import_report.json and the resulting conversations before using it. Without --approve, the manifest remains pending and training refuses to start. This is a starting conversational corpus, not a substitute for broader domain-specific coverage or independent evaluation.
 
 Place real, legally usable English conversation files inside the workspace's data/ folder. The JSONL format is one conversation per line:
 
