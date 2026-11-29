@@ -68,7 +68,7 @@ This creates a separate directory containing:
 
 ### Optional: import real English human conversations
 
-For a quick English-only starting corpus, the importer supports the official [OpenAssistant OASST1 dataset](https://huggingface.co/datasets/OpenAssistant/oasst1), listed as Apache-2.0 and described by its publisher as human-generated, human-annotated conversation trees. It includes multiple languages; the importer keeps English only (lang=en). It also filters synthetic/deleted/unreviewed rows, non-ready trees, non-zero PII/safety labels, and non-best-ranked assistant replies.
+For a quick English-only starting corpus, the importer supports the official [OpenAssistant OASST1 dataset](https://huggingface.co/datasets/OpenAssistant/oasst1), listed as Apache-2.0 and described by its publisher as human-generated, human-annotated conversation trees. It includes multiple languages; the importer keeps English only (lang=en). It filters to English, human (synthetic=false), non-deleted, reviewed and ready-for-export rows; requires zero values for spam, failed-task, language-mismatch, PII, inappropriate, hate-speech, sexual-content, toxicity and violence labels; applies conservative thresholds to Detoxify toxicity/threat/identity/sexual-explicit scores; keeps only best-ranked assistant replies; and removes duplicates and overlong paths.
 
     python scripts/import_oasst1_english.py \
       --training-dir ./artifacts/QZ1-40M-Training \
