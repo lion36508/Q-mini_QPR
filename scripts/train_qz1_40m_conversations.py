@@ -349,6 +349,31 @@ def _load_workspace_config(training_dir: Path) -> dict[str, object]:
     missing = [key for key in required if key not in payload]
     if missing:
         raise ValueError("training_config.json is missing: " + ", ".join(missing))
+    integer_fields = (
+        "cpu_threads", "batch_size", "epochs", "save_every", "chunk_size",
+        "max_conversation_tokens", "warmup_steps", "seed", "shuffle_buffer_size",
+    )
+    for name in integer_fields:
+        value = payload[name]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"training_config.json field {name} must be an integer")
+    if (
+        payload["cpu_threads"] <= 0
+        or payload["batch_size"] <= 0
+        or payload["epochs"] <= 0
+        or payload["save_every"] <= 0
+        or payload["chunk_size"] <= 0
+        or payload["max_conversation_tokens"] < 2
+        or payload["warmup_steps"] < 0
+        or payload["shuffle_buffer_size"] <= 0
+    ):
+        raise ValueError("training_config.json contains a non-positive or out-of-range integer")
+    for name in ("learning_rate", "min_learning_rate_ratio"):
+        value = payload[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"training_config.json field {name} must be finite numeric")
+    if payload["learning_rate"] <= 0 or not 0.0 <= payload["min_learning_rate_ratio"] <= 1.0:
+        raise ValueError("training_config.json learning-rate values are out of range")
     return payload
 
 
@@ -442,6 +467,9 @@ def main() -> int:
         "shuffle_seed": args.seed,
         "shuffle_buffer_size": args.shuffle_buffer_size,
         "max_conversation_tokens": args.max_conversation_tokens,
+        "batch_size": args.batch_size,
+        "epochs": args.epochs,
+        "cpu_threads": args.cpu_threads,
     }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     config_payload = json.loads(
         (model_package / "model_config.json").read_text(encoding="utf-8")
