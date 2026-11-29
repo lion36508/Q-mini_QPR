@@ -192,8 +192,13 @@ class AddSubReferenceTests(unittest.TestCase):
     def test_rejects_wrong_code_and_scale_shapes(self):
         with self.assertRaises(ValueError):
             matmul_5sym_addsub(
-                torch.randn(2, 5), torch.zeros(3, 2, 4, dtype=torch.long),
+                torch.randn(2, 5), torch.zeros(3, 1, 4, dtype=torch.long),
                 torch.zeros(3, 2, dtype=torch.long), in_features=5, group_size=4
+            )
+        with self.assertRaises(ValueError):
+            matmul_5sym_addsub(
+                torch.randn(2, 5), torch.zeros(3, 2, 4, dtype=torch.long),
+                torch.zeros(3, 1, dtype=torch.long), in_features=5, group_size=4
             )
         with self.assertRaises(ValueError):
             matmul_5sym_addsub(
