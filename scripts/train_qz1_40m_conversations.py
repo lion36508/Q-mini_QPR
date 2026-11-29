@@ -126,6 +126,16 @@ def iter_batches(
         yield collate_conversations(batch)
 
 
+def write_package_manifest(path: Path, payload: dict) -> None:
+    """Atomically persist package lifecycle status and run provenance."""
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Train the QZ1 40M Brain+Memory conversational model."
@@ -184,7 +194,8 @@ def main() -> int:
         not isinstance(package_manifest, dict)
         or package_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
         or package_manifest.get("package_status") not in (
-            "initialized_not_trained", "training_in_progress"
+            "initialized_not_trained", "training_in_progress",
+            "stage1_language_training_complete"
         )
         or package_manifest.get("components", {}).get("environment", {}).get("included") is not False
     ):
@@ -258,6 +269,18 @@ def main() -> int:
         if best_loss_path.is_file():
             best_payload = json.loads(best_loss_path.read_text(encoding="utf-8"))
             best_validation_loss = float(best_payload["loss"])
+
+    package_manifest["package_status"] = "training_in_progress"
+    package_manifest["stage1_training"] = {
+        "status": "in_progress",
+        "train_sha256": train_fingerprint,
+        "validation_sha256": validation_fingerprint,
+        "dataset_fingerprint": dataset_fingerprint,
+        "shuffle_seed": args.seed,
+        "shuffle_buffer_size": args.shuffle_buffer_size,
+        "started_step": trainer.step_count,
+    }
+    write_package_manifest(package / "manifest.json", package_manifest)
 
     print(json.dumps({
         "status": "training_started",
@@ -381,6 +404,24 @@ def main() -> int:
         raise ValueError("the approved dataset produced no trainable conversation batches")
     final_cursor = cursor if not stop else next_cursor
     digest = trainer.save_checkpoint(checkpoint_path, data_cursor=final_cursor)
+    if not stop and final_cursor["epoch"] >= args.epochs:
+        package_manifest["package_status"] = "stage1_language_training_complete"
+        package_manifest["stage1_training"] = {
+            "status": "complete",
+            "global_step": trainer.step_count,
+            "train_sha256": train_fingerprint,
+            "validation_sha256": validation_fingerprint,
+            "dataset_fingerprint": dataset_fingerprint,
+            "best_validation_loss": (
+                best_validation_loss if math.isfinite(best_validation_loss) else None
+            ),
+            "checkpoint": "checkpoints/latest_checkpoint.pt",
+            "best_checkpoint": (
+                "checkpoints/best_validation_checkpoint.pt"
+                if best_checkpoint_path.is_file() else None
+            ),
+        }
+        write_package_manifest(package / "manifest.json", package_manifest)
     print(json.dumps({
         "status": "training_stopped",
         "global_step": trainer.step_count,
