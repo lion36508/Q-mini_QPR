@@ -148,6 +148,17 @@ The trace JSONL contains pre-tokenized IDs plus explicit position-aligned target
 
 The trace labels must be generated and curated independently; plain chat text is not automatically converted into trusted cognitive labels. Boolean ALU feedback is verified by the trace reader but the present exact-number encoder does not yet encode boolean values, so the Stage-2 memory-injection trainer rejects those traces.
 
+Add the two trace files to the existing approved `data/dataset_manifest.json` using the split names `cognitive_train` and `cognitive_validation`, each with its real source, license, version and SHA-256. Then run:
+
+    python scripts/train_qz1_40m_cognitive_traces.py \
+      --model-package ./artifacts/QZ1-40M-Model \
+      --training-dir ./artifacts/QZ1-40M-Training \
+      --train-jsonl cognitive-train.jsonl \
+      --validation-jsonl cognitive-validation.jsonl \
+      --max-steps 1 --save-every 1
+
+Stage 2 refuses to start until Stage 1 has a best held-out-validated checkpoint. Its optimizer checkpoint, reports and inference-only weights are saved under `QZ1-40M-Training/stage2/`. Resume is fingerprint-checked. The default freezes the language backbone and trains only the controller and exact-number feedback encoder; set `--train-backbone` to opt into language-core updates and a non-zero `--language-loss-weight`.
+
 ## Stage 3 — bounded verifier-backed rejection sampling
 
 `bounded_verified_rejection_sample` accepts 4–8 candidate trajectories from a caller-supplied generator. It enforces explicit THINK/ALU-call budgets, rejects malformed or duplicate candidates, and retains only candidates accepted by a separate verifier. It chooses among accepted candidates by declared compute cost, not model confidence.
@@ -159,6 +170,16 @@ The current integrated chat generator emits ordinary text, not full candidate ac
 `QZ1SleepConsolidator` provides an explicit offline update for the integrated 40M model. It requires non-empty, distinct replay and anchor conversation sets; rejects overlapping prompt fingerprints; measures held-out anchor loss; accumulates a diagonal Fisher estimate from replay gradients; applies a bounded CPU update; and rolls back model/Fisher/anchor state when the same anchor protocol regresses beyond tolerance or evaluation fails.
 
 This is a caller-invoked consolidation operation, not an automatic wake/sleep scheduler. It does not synthesize trusted rewards or replay data. The separate Phase-1 `PlasticityHook` remains a distinct API for the non-verbal `qmini` Brain.
+
+Add separate `sleep_replay` and `sleep_anchor` entries to the approved workspace dataset manifest, with source/license/version/SHA-256 metadata, then run:
+
+    python scripts/consolidate_qz1_40m_sleep.py \
+      --model-package ./artifacts/QZ1-40M-Model \
+      --training-dir ./artifacts/QZ1-40M-Training \
+      --replay-jsonl sleep-replay.jsonl \
+      --anchor-jsonl sleep-anchor.jsonl
+
+Sleep state, reports and any accepted consolidated weights are kept in `QZ1-40M-Training/stage4/`. Re-running requires the same model, dataset and checkpoint fingerprints.
 
 ## What is and is not complete
 
