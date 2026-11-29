@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Iterator, Mapping, Sequence
+from typing import Iterator, Mapping, Optional, Sequence
 
 import torch
 
@@ -17,10 +17,17 @@ def iter_conversation_jsonl(
     tokenizer: ByteConversationTokenizer,
     *,
     assistant_only_loss: bool = True,
+    max_conversation_tokens: Optional[int] = 32_768,
 ) -> Iterator[dict[str, list[int]]]:
     """Yield serialized conversations from JSONL; no synthetic examples are made."""
     if not isinstance(tokenizer, ByteConversationTokenizer):
         raise TypeError("tokenizer must be a ByteConversationTokenizer")
+    if max_conversation_tokens is not None and (
+        isinstance(max_conversation_tokens, bool)
+        or not isinstance(max_conversation_tokens, int)
+        or max_conversation_tokens < 2
+    ):
+        raise ValueError("max_conversation_tokens must be None or an integer >= 2")
     source = Path(path)
     with source.open("r", encoding="utf-8") as handle:
         for line_number, raw in enumerate(handle, start=1):
@@ -36,10 +43,20 @@ def iter_conversation_jsonl(
                 raise ValueError(
                     f"{source}:{line_number}: expected exactly a messages field"
                 )
-            yield tokenizer.encode_messages(
+            encoded = tokenizer.encode_messages(
                 record["messages"],
                 assistant_only_loss=assistant_only_loss,
             )
+            if (
+                max_conversation_tokens is not None
+                and len(encoded["input_ids"]) > max_conversation_tokens
+            ):
+                raise ValueError(
+                    f"{source}:{line_number}: conversation has "
+                    f"{len(encoded['input_ids'])} tokens; configured limit is "
+                    f"{max_conversation_tokens}. Split at complete message/turn boundaries."
+                )
+            yield encoded
 
 
 def collate_conversations(
