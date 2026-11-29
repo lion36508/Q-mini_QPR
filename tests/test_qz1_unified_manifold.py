@@ -502,6 +502,31 @@ class QZ1UnifiedManifoldTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             other.load_checkpoint_payload(payload)
 
+    def test_checkpoint_tensor_failure_rolls_back_partial_parameter_load(self):
+        source = self.make_model()
+        destination = self.make_model()
+        with torch.no_grad():
+            source.base.core.token_embedding.weight.add_(0.5)
+        original = {
+            name: parameter.detach().clone()
+            for name, parameter in destination.named_parameters()
+        }
+        payload = source.checkpoint_payload()
+        tensor_keys = [
+            key for key, value in payload["model_state"].items()
+            if isinstance(value, torch.Tensor)
+        ]
+        last_key = tensor_keys[-1]
+        last_value = payload["model_state"][last_key]
+        payload["model_state"][last_key] = last_value.reshape(-1)[:-1]
+
+        with self.assertRaises(RuntimeError):
+            destination.load_checkpoint_payload(payload)
+        for name, parameter in destination.named_parameters():
+            self.assertTrue(torch.equal(parameter, original[name]))
+        self.assertEqual(destination.runtime.scratchpad.version, 0)
+        self.assertEqual(len(destination.sleep_replay), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
