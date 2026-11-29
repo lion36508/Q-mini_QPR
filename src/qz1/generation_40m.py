@@ -119,6 +119,10 @@ def load_qz1_model_from_package(
         ):
             raise ValueError("unsupported training_status.json")
     checkpoint_digest = sha256_file(source)
+    session_fingerprint = hashlib.sha256(
+        (checkpoint_digest + ":" + tokenizer.fingerprint).encode("ascii")
+    ).hexdigest()
+    model.session_fingerprint = session_fingerprint
     validated = False
     validation_loss = None
     if trained and training_status is not None:
@@ -177,6 +181,7 @@ def load_qz1_model_from_package(
         "parameter_count": parameter_count,
         "integrity": integrity,
         "checkpoint_sha256": checkpoint_digest,
+        "session_fingerprint": session_fingerprint,
         "checkpoint": str(source),
         "package_status": (
             training_status.get("status")
@@ -246,6 +251,10 @@ class QZ1BrainMemoryGenerator:
             raise TypeError("memory_state must be a QZ1BrainMemoryState")
         if memory_state.format != self.model.MEMORY_STATE_FORMAT:
             raise ValueError("unsupported Brain+Memory state format")
+        if memory_state.model_fingerprint != self.model.session_fingerprint:
+            raise ValueError(
+                "conversation memory belongs to a different checkpoint/tokenizer"
+            )
         if memory_state.batch_size not in (None, 1):
             raise ValueError("chat generation supports exactly one conversation per state")
         continuing_stream = any(
@@ -289,6 +298,7 @@ class QZ1BrainMemoryGenerator:
             format=self.model.MEMORY_STATE_FORMAT,
             batch_size=1,
             layer_states=tuple(result.states),
+            model_fingerprint=self.model.session_fingerprint,
         )
         if not bool(result.finished[0].item()):
             # Max-token truncation must not leave the recurrent stream inside
