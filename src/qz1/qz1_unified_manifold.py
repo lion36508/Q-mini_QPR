@@ -198,6 +198,8 @@ class CayleyMultiPoleMemory(nn.Module):
             raise TypeError("hidden must be floating point")
         if hidden.device != self.input_norm.weight.device:
             raise ValueError("hidden and multipole parameters must share a device")
+        if not bool(torch.isfinite(hidden).all()):
+            raise ValueError("hidden contains NaN or Inf")
         batch, time, _ = hidden.shape
         if initial_states is None:
             states_in: tuple[Optional[Tensor], ...] = (None,) * self.num_poles
@@ -212,6 +214,8 @@ class CayleyMultiPoleMemory(nn.Module):
                     or state.device != hidden.device or not torch.is_floating_point(state)
                 ):
                     raise ValueError(f"initial_states[{index}] must be a floating tensor with shape {expected}")
+                if not bool(torch.isfinite(state).all()):
+                    raise ValueError(f"initial_states[{index}] contains NaN or Inf")
 
         if (alpha_modulation is None) != (beta_modulation is None):
             raise ValueError("alpha_modulation and beta_modulation must be supplied together")
