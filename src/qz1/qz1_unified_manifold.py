@@ -530,7 +530,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
         """Persist non-parameter runtime state inside the CGCM state_dict."""
         return {
             "format": "qz1-cgcm-extra-v1",
-            "scratchpad": self.runtime.scratchpad.state_dict(),
+            "runtime": self.runtime.state_dict(),
             "sleep_replay": self.sleep_replay.state_dict(),
             "fisher": (
                 None if self._fisher_consolidator is None
@@ -540,23 +540,21 @@ class QZ1UnifiedManifoldLM(nn.Module):
 
     def set_extra_state(self, state: dict[str, object]) -> None:
         """Restore ALU, replay and Fisher state only after complete schema checks."""
-        required = {"format", "scratchpad", "sleep_replay", "fisher"}
+        required = {"format", "runtime", "sleep_replay", "fisher"}
         if not isinstance(state, dict) or set(state) != required:
             raise ValueError("CGCM extra state has an invalid schema")
         if state["format"] != "qz1-cgcm-extra-v1":
             raise ValueError("unsupported CGCM extra state format")
         # Validate non-model state in temporary components first. This avoids
         # partially restoring the runtime if replay or Fisher data is invalid.
-        scratchpad_state = state["scratchpad"]
+        runtime_state = state["runtime"]
         replay_state = state["sleep_replay"]
         fisher_state = state["fisher"]
-        from .scratchpad import ExactScratchpad
-
-        staged_scratchpad = ExactScratchpad(
+        staged_runtime = QMiniLDLV4Runtime(
             register_count=self.config.base.register_count,
             max_integer_bits=self.config.max_integer_bits,
         )
-        staged_scratchpad.load_state_dict(scratchpad_state)
+        staged_runtime.load_state_dict(runtime_state)
         staged_replay = HippocampalReverseSWRReplay(
             capacity=self.config.sleep_capacity
         )
@@ -569,7 +567,7 @@ class QZ1UnifiedManifoldLM(nn.Module):
             staged_fisher = FisherSleepConsolidator(tuple(self.parameters()))
             staged_fisher.load_state_dict(fisher_state)
 
-        self.runtime.scratchpad.load_state_dict(staged_scratchpad.state_dict())
+        self.runtime = staged_runtime
         self.sleep_replay.load_state_dict(staged_replay.state_dict())
         self._fisher_consolidator = staged_fisher
 
