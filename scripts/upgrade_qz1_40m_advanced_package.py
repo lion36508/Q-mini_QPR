@@ -375,6 +375,8 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
         }
 
     original_integrity = verify_package_integrity(model_dir)
+    # Never rebind a training workspace that belongs to a different model.
+    original_binding = verify_workspace_binding(training_dir, model_dir)
     manifest = json.loads((model_dir / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("package_status") != "initialized_not_trained":
         raise ValueError(
@@ -453,6 +455,7 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
             "workspace_binding": "verified",
             "legacy_training_config_backup": legacy_config_backup,
             "old_package_integrity": original_integrity["status"],
+            "old_workspace_binding": "verified",
             "training_started": False,
         }
     finally:
