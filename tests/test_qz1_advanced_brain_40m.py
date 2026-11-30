@@ -92,6 +92,146 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
         self.assertEqual(second.memory_state.step, 2)
         self.assertTrue(torch.isfinite(second.output.logits).all())
 
+    def test_migration_builder_preserves_base_weights_and_serializes_advanced_state(self):
+        import hashlib
+        import json
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(root / "scripts"))
+        try:
+            from upgrade_qz1_40m_advanced_package import _create_advanced_checkpoint
+        finally:
+            sys.path.pop(0)
+
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=32,
+            num_layers=1,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            register_count=4,
+            numeric_max_digits=8,
+            power_law_poles=0,
+            tie_embeddings=True,
+        )
+        base = QZ1BrainMemory40M(config, enforce_40m_budget=False)
+        fingerprint = "a" * 64
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary) / "model"
+            training = Path(temporary) / "training"
+            package.mkdir()
+            training.mkdir()
+            source = package / "initial_checkpoint.pt"
+            torch.save({
+                "format": "qz1-brain-memory-initial-weights-v1",
+                "architecture": "QZ1-Brain-Memory-40M",
+                "model_config": config.__dict__,
+                "parameter_count": base.parameter_count(trainable_only=False),
+                "tokenizer_fingerprint": fingerprint,
+                "model_state": base.state_dict(),
+            }, source)
+            before = hashlib.sha256(source.read_bytes()).hexdigest()
+            result = _create_advanced_checkpoint(package, training, 123, "b" * 64)
+            payload = torch.load(
+                package / "advanced_initial_checkpoint.pt",
+                map_location="cpu",
+                weights_only=True,
+            )
+            migrated = QZ1AdvancedBrain40M(
+                QZ1BrainMemory40M(config, enforce_40m_budget=False)
+            )
+            migrated.load_state_dict(payload["model_state"], strict=True)
+            self.assertEqual(result["base_parameter_count"], base.parameter_count(trainable_only=False))
+            self.assertGreater(result["advanced_parameter_count"], result["base_parameter_count"])
+            self.assertEqual(payload["base_training_step"], 0)
+            self.assertEqual(payload["tokenizer_fingerprint"], fingerprint)
+            self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), before)
+
+    def test_migration_uses_latest_hash_authenticated_stage1_checkpoint(self):
+        import hashlib
+        import json
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(root / "scripts"))
+        try:
+            from upgrade_qz1_40m_advanced_package import _create_advanced_checkpoint
+        finally:
+            sys.path.pop(0)
+
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=32,
+            num_layers=1,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            register_count=4,
+            numeric_max_digits=8,
+            power_law_poles=0,
+            tie_embeddings=True,
+        )
+        base = QZ1BrainMemory40M(config, enforce_40m_budget=False)
+        trained_state = {name: value.detach().clone() + 0.001 for name, value in base.state_dict().items()}
+        fingerprint = "c" * 64
+        with tempfile.TemporaryDirectory() as temporary:
+            root_dir = Path(temporary)
+            package = root_dir / "model"
+            training = root_dir / "training"
+            package.mkdir()
+            training.mkdir()
+            torch.save({
+                "format": "qz1-brain-memory-initial-weights-v1",
+                "architecture": "QZ1-Brain-Memory-40M",
+                "model_config": config.__dict__,
+                "parameter_count": base.parameter_count(trainable_only=False),
+                "tokenizer_fingerprint": fingerprint,
+                "model_state": base.state_dict(),
+            }, package / "initial_checkpoint.pt")
+            (training / "checkpoints").mkdir()
+            checkpoint_path = training / "checkpoints" / "latest_checkpoint.pt"
+            torch.save({
+                "format": "qz1-conversation-training-checkpoint-v1",
+                "model_config": config.__dict__,
+                "parameter_count": base.parameter_count(trainable_only=False),
+                "tokenizer_fingerprint": fingerprint,
+                "step": 7,
+                "model_state": trained_state,
+            }, checkpoint_path)
+            checkpoint_digest = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
+            (training / "training_status.json").write_text(json.dumps({
+                "format": "qz1-training-status-v1",
+                "model_package_manifest_sha256": "d" * 64,
+                "global_step": 7,
+                "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
+                "latest_checkpoint_sha256": checkpoint_digest,
+            }), encoding="utf-8")
+            result = _create_advanced_checkpoint(
+                package, training, 321, "d" * 64
+            )
+            payload = torch.load(
+                package / "advanced_initial_checkpoint.pt",
+                map_location="cpu",
+                weights_only=True,
+            )
+            self.assertEqual(result["base_training_step"], 7)
+            self.assertEqual(payload["base_training_step"], 7)
+            self.assertEqual(
+                payload["base_checkpoint_sha256"], checkpoint_digest
+            )
+            for name, value in trained_state.items():
+                torch.testing.assert_close(
+                    payload["model_state"][f"base.{name}"], value
+                )
+
     def test_memory_state_moves_devices_and_resets_without_changing_weights(self):
         model = QZ1AdvancedBrain40M(
             self.small_brain(),
