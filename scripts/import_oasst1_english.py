@@ -301,6 +301,28 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]):
         raise
 
 
+
+def resolve_huggingface_cache_dir(training_root: Path) -> Path:
+    """Resolve the dataset download cache, allowing Colab to keep it on local disk.
+
+    Google Drive is the durable store for the converted JSONL and checkpoints;
+    Hugging Face's transient Arrow/download cache can live on the Colab VM to
+    avoid DriveFS symlink and small-file I/O limitations.
+    """
+    override = os.environ.get("QZ1_HF_CACHE_DIR")
+    requested = (
+        Path(override).expanduser()
+        if override
+        else training_root / "cache" / "huggingface"
+    )
+    if requested.is_symlink():
+        raise ValueError("Hugging Face cache directory cannot be a symlink")
+    requested.mkdir(parents=True, exist_ok=True)
+    resolved = requested.resolve()
+    if not resolved.is_dir():
+        raise NotADirectoryError(resolved)
+    return resolved
+
 def import_oasst1(
     training_dir: Path,
     *,
@@ -352,7 +374,7 @@ def import_oasst1(
     resolved_revision = info.sha
     if not isinstance(resolved_revision, str) or not resolved_revision:
         raise RuntimeError("Hugging Face did not return a pinned OASST1 commit SHA")
-    cache_dir = training_root / "cache" / "huggingface"
+    cache_dir = resolve_huggingface_cache_dir(training_root)
     train_ds = load_dataset(
         DATASET_ID, split="train", revision=resolved_revision,
         cache_dir=str(cache_dir),
