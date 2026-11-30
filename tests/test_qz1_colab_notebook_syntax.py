@@ -35,7 +35,7 @@ class QZ1ColabNotebookSyntaxTests(unittest.TestCase):
     def test_approval_gate_uses_a_valid_python_string(self):
         payload = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
         source = "".join(
-            cell.get("source", [])
+            "".join(cell.get("source", []))
             for cell in payload["cells"]
             if cell.get("cell_type") == "code"
         )
