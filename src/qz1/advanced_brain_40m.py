@@ -1,0 +1,426 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Integrated QZ1 40M brain with episodic, sparse, multi-timescale and planning memory.
+
+The original 39,989,240-parameter Brain is retained as a submodule. This
+wrapper adds trainable memory/planning adapters and caller-owned runtime state;
+it never edits the original Brain weights during construction.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+import torch
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+from .brain_memory_40m import QZ1BrainMemory40M, QZ1BrainMemoryState
+from .conflict_monitor import ACCConflictMonitor, ACCConflictOutput
+from .means_ends_planner import BidirectionalMeansEndsPlanner, BidirectionalPlanOutput
+from .memory.hopfield import HopfieldCache, HopfieldCacheState
+from .powerlaw_memory import PowerLawMultiPoleMemory
+from .sparse_bank_memory import SparseBankDeltaMemory
+from .swr_replay import HippocampalReverseSWRReplay
+
+
+IGNORE_INDEX = -100
+
+
+class CausalBytePatchEncoder(nn.Module):
+    """Encode the four preceding UTF-8 bytes as a causal local patch feature.
+
+    This preserves the original 272-token vocabulary and sequence alignment.
+    It adds local byte-pattern features but does not claim a 4x token-count
+    reduction; lossless byte-patch tokenization is a separate future format.
+    """
+
+    def __init__(self, model_dim: int, *, vocab_size: int = 272, byte_dim: int = 64) -> None:
+        super().__init__()
+        if model_dim <= 0 or vocab_size < 256 or byte_dim <= 0:
+            raise ValueError("invalid byte-patch dimensions")
+        self.model_dim = model_dim
+        self.vocab_size = vocab_size
+        self.byte_dim = byte_dim
+        self.byte_embedding = nn.Embedding(vocab_size, byte_dim)
+        self.projection = nn.Linear(4 * byte_dim, model_dim, bias=False)
+        self.norm = nn.LayerNorm(model_dim)
+
+    def forward(self, input_ids: Tensor) -> Tensor:
+        if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
+            raise ValueError("input_ids must have shape [batch, time]")
+        if input_ids.dtype not in (torch.int32, torch.int64):
+            raise TypeError("input_ids must be integer token IDs")
+        if input_ids.numel() and (
+            int(input_ids.min().item()) < 0
+            or int(input_ids.max().item()) >= self.vocab_size
+        ):
+            raise ValueError("input_ids contain an out-of-vocabulary token")
+        batch, time = input_ids.shape
+        if time == 0:
+            return self.projection.weight.new_empty((batch, 0, self.model_dim))
+        padded = F.pad(input_ids.to(torch.long), (4, 0), value=self.vocab_size)
+        windows = padded.unfold(1, 4, 1)[:, :time, :]
+        valid = windows.lt(256).all(dim=-1)
+        safe_ids = windows.clamp(min=0, max=self.vocab_size - 1)
+        embedded = self.byte_embedding(safe_ids)
+        features = self.norm(self.projection(embedded.reshape(batch, time, 4 * self.byte_dim)))
+        return features * valid.unsqueeze(-1).to(dtype=features.dtype)
+
+
+@dataclass(frozen=True)
+class QZ1AdvancedMemoryState:
+    """Explicit per-conversation state for every advanced memory component."""
+
+    base_state: QZ1BrainMemoryState
+    sparse_state: Optional[Tensor]
+    powerlaw_state: Optional[Tensor]
+    hopfield_state: HopfieldCacheState
+    step: int = 0
+
+    def detach(self) -> "QZ1AdvancedMemoryState":
+        return QZ1AdvancedMemoryState(
+            base_state=self.base_state.detach(),
+            sparse_state=self.sparse_state.detach() if self.sparse_state is not None else None,
+            powerlaw_state=self.powerlaw_state.detach() if self.powerlaw_state is not None else None,
+            hopfield_state=self.hopfield_state.detach(),
+            step=self.step,
+        )
+
+    def to(self, device: torch.device | str) -> "QZ1AdvancedMemoryState":
+        return QZ1AdvancedMemoryState(
+            base_state=self.base_state.to(device),
+            sparse_state=self.sparse_state.to(device) if self.sparse_state is not None else None,
+            powerlaw_state=self.powerlaw_state.to(device) if self.powerlaw_state is not None else None,
+            hopfield_state=self.hopfield_state.to(device),
+            step=self.step,
+        )
+
+
+@dataclass(frozen=True)
+class QZ1AdvancedOutput:
+    logits: Tensor
+    loss: Optional[Tensor]
+    control: object
+    conflict: ACCConflictOutput
+    plan: BidirectionalPlanOutput
+    hidden_states: Tensor
+    cache_diagnostics: dict[str, Tensor]
+
+
+@dataclass(frozen=True)
+class QZ1AdvancedRun:
+    output: QZ1AdvancedOutput
+    memory_state: QZ1AdvancedMemoryState
+
+
+class QZ1AdvancedBrain40M(nn.Module):
+    """One integrated model composed around the existing QZ1 40M Brain.
+
+    Added trainable components: causal byte patches, sparse-bank delta memory,
+    multi-pole memory, bounded means-ends planning and a cache read projection.
+    Hopfield cache slots and replay transitions are runtime state, not weights.
+    """
+
+    ARCHITECTURE = "QZ1-Brain-Memory-40M-Advanced-v1"
+    MEMORY_FORMAT = "qz1-advanced-memory-state-v1"
+
+    def __init__(
+        self,
+        base_brain: QZ1BrainMemory40M,
+        *,
+        sparse_banks: int = 8,
+        active_banks: int = 2,
+        powerlaw_poles: int = 3,
+        hopfield_capacity: int = 64,
+        latent_steps: int = 4,
+    ) -> None:
+        super().__init__()
+        if not isinstance(base_brain, QZ1BrainMemory40M):
+            raise TypeError("base_brain must be the existing QZ1BrainMemory40M")
+        if min(sparse_banks, active_banks, powerlaw_poles, hopfield_capacity, latent_steps) <= 0:
+            raise ValueError("all advanced component sizes must be positive")
+        if active_banks > sparse_banks:
+            raise ValueError("active_banks cannot exceed sparse_banks")
+        self.base = base_brain
+        cfg = base_brain.config
+        width = cfg.model_dim
+        self.byte_patch = CausalBytePatchEncoder(width, vocab_size=cfg.vocab_size)
+        self.sparse_memory = SparseBankDeltaMemory(
+            width,
+            num_banks=sparse_banks,
+            active_banks=active_banks,
+            num_heads=cfg.num_heads,
+            key_dim=cfg.key_dim,
+            value_dim=cfg.value_dim,
+            debug_checks=False,
+        )
+        self.powerlaw_memory = PowerLawMultiPoleMemory(
+            model_dim=width,
+            num_heads=cfg.num_heads,
+            key_dim=cfg.key_dim,
+            value_dim=cfg.value_dim,
+            num_poles=powerlaw_poles,
+            debug_checks=False,
+        )
+        self.planner = BidirectionalMeansEndsPlanner(width, latent_steps=latent_steps)
+        self.conflict_monitor = ACCConflictMonitor()
+        self.hopfield = HopfieldCache(
+            capacity=hopfield_capacity, key_dim=width, value_dim=width
+        )
+        self.hopfield_projection = nn.Linear(width, width, bias=False)
+        self.output_norm = nn.LayerNorm(width)
+        # Small initial residual gates protect the pretrained/base path.
+        self.byte_patch_gate = nn.Parameter(torch.tensor(-2.0))
+        self.sparse_gate = nn.Parameter(torch.tensor(-2.0))
+        self.powerlaw_gate = nn.Parameter(torch.tensor(-2.0))
+        self.hopfield_gate = nn.Parameter(torch.tensor(-2.0))
+        self.planner_gate = nn.Parameter(torch.tensor(-2.0))
+        # Explicit offline replay buffer. It is intentionally not an autonomous
+        # scheduler and never updates weights without a separately approved trainer.
+        self.replay_buffer = HippocampalReverseSWRReplay(capacity=128)
+
+        self.sparse_banks = sparse_banks
+        self.active_banks = active_banks
+        self.powerlaw_poles = powerlaw_poles
+        self.hopfield_capacity = hopfield_capacity
+        self.latent_steps = latent_steps
+
+    def parameter_count(self, *, trainable_only: bool = True) -> int:
+        return sum(
+            parameter.numel()
+            for parameter in self.parameters()
+            if (parameter.requires_grad or not trainable_only)
+        )
+
+    def initial_memory_state(
+        self,
+        batch_size: int,
+        *,
+        device: torch.device | str,
+        dtype: torch.dtype = torch.float32,
+    ) -> QZ1AdvancedMemoryState:
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise ValueError("batch_size must be a positive integer")
+        target = torch.device(device)
+        return QZ1AdvancedMemoryState(
+            base_state=self.base.initial_memory_state(batch_size=batch_size),
+            sparse_state=None,
+            powerlaw_state=None,
+            hopfield_state=self.hopfield.init_state(batch_size, target, dtype=dtype),
+            step=0,
+        )
+
+    def reset_memory_state(
+        self,
+        batch_size: int,
+        *,
+        device: torch.device | str,
+        dtype: torch.dtype = torch.float32,
+    ) -> QZ1AdvancedMemoryState:
+        return self.initial_memory_state(batch_size, device=device, dtype=dtype)
+
+    def forward_with_memory_state(
+        self,
+        input_ids: Tensor,
+        memory_state: Optional[QZ1AdvancedMemoryState] = None,
+        *,
+        labels: Optional[Tensor] = None,
+        attention_mask: Optional[Tensor] = None,
+    ) -> QZ1AdvancedRun:
+        if not isinstance(input_ids, Tensor) or input_ids.ndim != 2 or input_ids.shape[0] <= 0:
+            raise ValueError("input_ids must have shape [batch, time] with a non-empty batch")
+        batch, time = input_ids.shape
+        if time <= 0:
+            raise ValueError("input_ids time dimension must be non-empty")
+        device = next(self.parameters()).device
+        if attention_mask is None:
+            mask = torch.ones((batch, time), dtype=torch.bool, device=device)
+        else:
+            mask = attention_mask
+        state = memory_state or self.initial_memory_state(batch, device=device)
+        if not isinstance(state, QZ1AdvancedMemoryState):
+            raise TypeError("memory_state must be QZ1AdvancedMemoryState")
+        if isinstance(state.step, bool) or not isinstance(state.step, int) or state.step < 0:
+            raise ValueError("advanced memory step must be a non-negative integer")
+        if state.hopfield_state.keys.shape[0] != batch:
+            raise ValueError("advanced memory batch size mismatch")
+        if state.hopfield_state.keys.device != device:
+            raise ValueError("advanced memory state is on a different device")
+        if mask.shape != (batch, time) or mask.dtype != torch.bool or mask.device != device:
+            raise ValueError("attention_mask must be boolean [batch,time] on the model device")
+        if not bool(mask.any(dim=1).all()):
+            raise ValueError("every sequence must contain at least one valid token")
+        if labels is not None and (
+            not isinstance(labels, Tensor)
+            or labels.shape != input_ids.shape
+            or labels.device != device
+            or labels.dtype not in (torch.int32, torch.int64)
+        ):
+            raise ValueError("labels must be integer [batch,time] on the model device")
+
+        base_run = self.base.forward_with_memory_state(
+            input_ids,
+            state.base_state,
+            attention_mask=mask,
+        )
+        hidden = base_run.output.hidden_states
+        if hidden is None:
+            raise RuntimeError("base Brain did not return hidden states")
+
+        byte_features = self.byte_patch(input_ids)
+        sparse_output, sparse_state = self.sparse_memory(
+            hidden,
+            initial_state=state.sparse_state,
+            return_state=True,
+            valid_mask=mask,
+        )
+        power_output, power_state = self.powerlaw_memory(
+            hidden,
+            initial_state=state.powerlaw_state,
+            return_state=True,
+            valid_mask=mask,
+        )
+
+        row = torch.arange(batch, device=device)
+        last_indices = mask.to(torch.long).sum(dim=1) - 1
+        last_hidden = hidden[row, last_indices]
+        first_hidden = hidden[:, 0]
+        cached, _, read_state, cache_diagnostics = self.hopfield.read(
+            last_hidden, state.hopfield_state, step=state.step
+        )
+        next_cache_state, write_diagnostics = self.hopfield.write(
+            last_hidden, last_hidden, read_state, step=state.step
+        )
+        cache_diagnostics = {
+            **cache_diagnostics,
+            "write_surprise": write_diagnostics["surprise"],
+            "cache_evicted": write_diagnostics["evicted"],
+        }
+
+        plan = self.planner(last_hidden)
+        fused = (
+            hidden
+            + torch.sigmoid(self.byte_patch_gate) * byte_features
+            + torch.sigmoid(self.sparse_gate) * sparse_output
+            + torch.sigmoid(self.powerlaw_gate) * power_output
+        )
+        last_mask = F.one_hot(last_indices, num_classes=time).to(dtype=hidden.dtype).unsqueeze(-1)
+        last_update = (
+            torch.sigmoid(self.hopfield_gate) * self.hopfield_projection(cached)
+            + torch.sigmoid(self.planner_gate) * (plan.plan_state - last_hidden)
+        )
+        fused = fused + last_mask * last_update.unsqueeze(1)
+
+        logits = self.base.core.lm_head(self.output_norm(fused))
+        control = self.base.controller(fused)
+        conflict = self.conflict_monitor(
+            first_hidden, fused[row, last_indices],
+            control.action_logits[row, last_indices],
+        )
+
+        loss = None
+        if labels is not None:
+            if time < 2:
+                raise ValueError("at least two time steps are required for shifted loss")
+            targets = labels[:, 1:].to(dtype=torch.long)
+            valid = mask[:, :-1] & mask[:, 1:] & targets.ne(IGNORE_INDEX)
+            targets = targets.masked_fill(~valid, IGNORE_INDEX)
+            if bool(targets.ne(IGNORE_INDEX).any()):
+                loss = F.cross_entropy(
+                    logits[:, :-1, :].contiguous().view(-1, logits.shape[-1]),
+                    targets.contiguous().view(-1),
+                    ignore_index=IGNORE_INDEX,
+                )
+            else:
+                loss = logits.sum() * 0.0
+
+        next_state = QZ1AdvancedMemoryState(
+            base_state=base_run.memory_state,
+            sparse_state=sparse_state,
+            powerlaw_state=power_state,
+            hopfield_state=next_cache_state,
+            step=state.step + 1,
+        )
+        return QZ1AdvancedRun(
+            output=QZ1AdvancedOutput(
+                logits=logits,
+                loss=loss,
+                control=control,
+                conflict=conflict,
+                plan=plan,
+                hidden_states=fused,
+                cache_diagnostics=cache_diagnostics,
+            ),
+            memory_state=next_state,
+        )
+
+    def record_experience(
+        self,
+        latent_state: Tensor,
+        action: int,
+        reward: float,
+        value: float,
+        next_value: float,
+    ) -> None:
+        """Append one externally verified environment transition to bounded replay."""
+        self.replay_buffer.append(
+            latent_state, action, reward, value, next_value
+        )
+
+    def replay_targets(self) -> tuple[Tensor, Tensor, Tensor]:
+        """Return reverse lambda-returns, TD errors and priorities for offline review."""
+        return self.replay_buffer.reverse_returns()
+
+    def replay_state_dict(self) -> dict[str, object]:
+        """Export replay records separately from learned model weights."""
+        return self.replay_buffer.state_dict()
+
+    def load_replay_state_dict(self, payload: dict[str, object]) -> None:
+        """Restore replay records after validating their bounded state schema."""
+        self.replay_buffer.load_state_dict(payload)
+
+    def component_manifest(self) -> dict[str, object]:
+        return {
+            "architecture": self.ARCHITECTURE,
+            "base_brain": self.base.component_manifest(),
+            "base_parameter_count": self.base.parameter_count(trainable_only=False),
+            "total_parameter_count": self.parameter_count(trainable_only=False),
+            "integrated_components": {
+                "causal_byte_patch_encoder": {
+                    "enabled": True,
+                    "preceding_bytes": 4,
+                    "lossless_tokenization": False,
+                    "reduces_token_count": False,
+                },
+                "block_cayley_delta_memory": {"enabled": True, "layers": self.base.config.num_layers},
+                "sparse_bank_delta_memory": {
+                    "enabled": True, "banks": self.sparse_banks, "active_banks_per_token": self.active_banks,
+                },
+                "powerlaw_multipole_memory": {"enabled": True, "poles": self.powerlaw_poles},
+                "hopfield_episodic_cache": {
+                    "enabled": True, "capacity": self.hopfield_capacity,
+                    "state_is_caller_owned": True,
+                },
+                "bidirectional_means_ends_planner": {
+                    "enabled": True, "latent_steps": self.latent_steps,
+                },
+                "acc_conflict_monitor": {"enabled": True},
+                "hippocampal_reverse_swr_replay": {
+                    "enabled": True, "capacity": 128,
+                    "automatic_weight_updates": False,
+                },
+            },
+            "environment": {
+                "included": False,
+                "connection": "external Gymnasium-compatible adapter; no simulator embedded",
+            },
+        }
+
+
+__all__ = [
+    "CausalBytePatchEncoder",
+    "QZ1AdvancedBrain40M",
+    "QZ1AdvancedMemoryState",
+    "QZ1AdvancedOutput",
+    "QZ1AdvancedRun",
+]
