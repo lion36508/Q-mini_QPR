@@ -79,6 +79,8 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
         self.assertEqual(tuple(first.memory_state.hopfield_state.keys.shape), (2, 8, 32))
         self.assertEqual(tuple(first.output.conflict.energy.shape), (2,))
         self.assertEqual(tuple(first.output.plan.plan_state.shape), (2, 32))
+        self.assertEqual(tuple(first.output.environment_action_logits.shape), (2, 5))
+        self.assertEqual(tuple(first.output.environment_value.shape), (2,))
 
         first.output.loss.backward()
         self.assertIsNotNone(model.sparse_memory.router.weight.grad)

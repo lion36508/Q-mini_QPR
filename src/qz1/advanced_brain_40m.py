@@ -105,6 +105,8 @@ class QZ1AdvancedOutput:
     plan: BidirectionalPlanOutput
     hidden_states: Tensor
     cache_diagnostics: dict[str, Tensor]
+    environment_action_logits: Tensor
+    environment_value: Tensor
 
 
 @dataclass(frozen=True)
@@ -169,6 +171,8 @@ class QZ1AdvancedBrain40M(nn.Module):
         )
         self.hopfield_projection = nn.Linear(width, width, bias=False)
         self.output_norm = nn.LayerNorm(width)
+        self.environment_action_head = nn.Linear(width, 5)
+        self.environment_value_head = nn.Linear(width, 1)
         # Small initial residual gates protect the pretrained/base path.
         self.byte_patch_gate = nn.Parameter(torch.tensor(-2.0))
         self.sparse_gate = nn.Parameter(torch.tensor(-2.0))
@@ -313,8 +317,11 @@ class QZ1AdvancedBrain40M(nn.Module):
 
         logits = self.base.core.lm_head(self.output_norm(fused))
         control = self.base.controller(fused)
+        last_fused = fused[row, last_indices]
+        environment_action_logits = self.environment_action_head(last_fused)
+        environment_value = self.environment_value_head(last_fused).squeeze(-1)
         conflict = self.conflict_monitor(
-            first_hidden, fused[row, last_indices],
+            first_hidden, last_fused,
             control.action_logits[row, last_indices],
         )
 
@@ -350,6 +357,8 @@ class QZ1AdvancedBrain40M(nn.Module):
                 plan=plan,
                 hidden_states=fused,
                 cache_diagnostics=cache_diagnostics,
+                environment_action_logits=environment_action_logits,
+                environment_value=environment_value,
             ),
             memory_state=next_state,
         )
@@ -405,6 +414,10 @@ class QZ1AdvancedBrain40M(nn.Module):
                     "enabled": True, "latent_steps": self.latent_steps,
                 },
                 "acc_conflict_monitor": {"enabled": True},
+                "environment_action_head": {
+                    "enabled": True, "actions": ["north", "east", "south", "west", "wait"]
+                },
+                "environment_value_head": {"enabled": True},
                 "hippocampal_reverse_swr_replay": {
                     "enabled": True, "capacity": 128,
                     "automatic_weight_updates": False,
@@ -417,10 +430,81 @@ class QZ1AdvancedBrain40M(nn.Module):
         }
 
 
+
+def load_qz1_advanced_package(
+    package_dir: str,
+    *,
+    device: torch.device | str = "cpu",
+) -> QZ1AdvancedBrain40M:
+    """Load and verify the integrated advanced checkpoint from a Drive package."""
+    import json
+    from pathlib import Path
+
+    from .conversation_tokenizer import ByteConversationTokenizer
+    from .package_integrity import sha256_file, verify_package_integrity
+    from .v4 import QMiniLDLV4Config
+
+    root = Path(package_dir).expanduser().resolve()
+    integrity = verify_package_integrity(root)
+    if integrity.get("status") != "verified":
+        raise ValueError("advanced model package failed integrity verification")
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    integration = manifest.get("advanced_integration")
+    if not isinstance(integration, dict) or integration.get("architecture") != QZ1AdvancedBrain40M.ARCHITECTURE:
+        raise ValueError("package does not declare the supported advanced QZ1 architecture")
+
+    base_payload = torch.load(
+        root / "initial_checkpoint.pt", map_location="cpu", weights_only=True
+    )
+    advanced_path = root / "advanced_initial_checkpoint.pt"
+    payload = torch.load(advanced_path, map_location="cpu", weights_only=True)
+    if (
+        not isinstance(base_payload, dict)
+        or base_payload.get("format") != "qz1-brain-memory-initial-weights-v1"
+        or not isinstance(payload, dict)
+        or payload.get("format") != "qz1-advanced-brain-initial-weights-v1"
+        or payload.get("architecture") != QZ1AdvancedBrain40M.ARCHITECTURE
+        or payload.get("base_architecture") != "QZ1-Brain-Memory-40M"
+    ):
+        raise ValueError("unsupported advanced or base checkpoint format")
+    config_payload = base_payload.get("model_config")
+    if not isinstance(config_payload, dict):
+        raise ValueError("base model configuration is missing")
+    tokenizer = ByteConversationTokenizer.load(root / "tokenizer.json")
+    if (
+        tokenizer.fingerprint != payload.get("tokenizer_fingerprint")
+        or tokenizer.fingerprint != base_payload.get("tokenizer_fingerprint")
+    ):
+        raise ValueError("advanced checkpoint tokenizer fingerprint mismatch")
+    if payload.get("original_initial_checkpoint_sha256") != sha256_file(root / "initial_checkpoint.pt"):
+        raise ValueError("original base checkpoint no longer matches the advanced migration record")
+    options = payload.get("advanced_config")
+    if not isinstance(options, dict) or set(options) != {
+        "sparse_banks", "active_banks", "powerlaw_poles", "hopfield_capacity", "latent_steps"
+    }:
+        raise ValueError("advanced component configuration is malformed")
+
+    base = QZ1BrainMemory40M(
+        QMiniLDLV4Config(**config_payload), enforce_40m_budget=False
+    )
+    if base_payload.get("parameter_count") != base.parameter_count(trainable_only=False):
+        raise ValueError("base checkpoint parameter count mismatch")
+    model = QZ1AdvancedBrain40M(base, **options)
+    if payload.get("base_parameter_count") != base.parameter_count(trainable_only=False):
+        raise ValueError("advanced checkpoint base parameter count mismatch")
+    if payload.get("advanced_parameter_count") != model.parameter_count(trainable_only=False):
+        raise ValueError("advanced checkpoint total parameter count mismatch")
+    model.load_state_dict(payload["model_state"], strict=True)
+    if any(not bool(torch.isfinite(parameter).all()) for parameter in model.parameters()):
+        raise FloatingPointError("advanced checkpoint contains NaN or Inf parameters")
+    return model.to(device)
+
+
 __all__ = [
     "CausalBytePatchEncoder",
     "QZ1AdvancedBrain40M",
     "QZ1AdvancedMemoryState",
     "QZ1AdvancedOutput",
     "QZ1AdvancedRun",
+    "load_qz1_advanced_package",
 ]

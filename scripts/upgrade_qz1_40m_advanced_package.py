@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
@@ -73,7 +74,7 @@ def _build_hashes(package: Path) -> None:
     (package / "SHA256SUMS").write_text(sums, encoding="utf-8")
 
 
-def _update_workspace_binding(training_dir: Path, model_dir: Path) -> None:
+def _update_workspace_binding(training_dir: Path, model_dir: Path) -> Optional[str]:
     workspace_path = training_dir / "workspace.json"
     if workspace_path.is_symlink() or not workspace_path.is_file():
         raise FileNotFoundError(f"expected existing Drive workspace: {workspace_path}")
@@ -81,11 +82,10 @@ def _update_workspace_binding(training_dir: Path, model_dir: Path) -> None:
     if not isinstance(workspace, dict) or workspace.get("format") != "qz1-training-workspace-v1":
         raise ValueError("unsupported Drive training workspace format")
     manifest_digest = _sha256(model_dir / "manifest.json")
+    advanced_digest = _sha256(model_dir / "advanced_initial_checkpoint.pt")
     workspace["model_package_manifest_sha256"] = manifest_digest
     workspace["advanced_architecture"] = QZ1AdvancedBrain40M.ARCHITECTURE
-    workspace["advanced_checkpoint_sha256"] = _sha256(
-        model_dir / "advanced_initial_checkpoint.pt"
-    )
+    workspace["advanced_checkpoint_sha256"] = advanced_digest
     descriptor, temporary_name = tempfile.mkstemp(
         prefix="workspace.json.", suffix=".tmp", dir=str(training_dir)
     )
@@ -103,6 +103,84 @@ def _update_workspace_binding(training_dir: Path, model_dir: Path) -> None:
             pass
         raise
     verify_workspace_binding(training_dir, model_dir)
+
+    # Retire the old base-only trainer configuration so it cannot accidentally
+    # resume a 40M-only run against the expanded advanced checkpoint.
+    config_path = training_dir / "training_config.json"
+    backup_path = None
+    if config_path.is_symlink() or not config_path.is_file():
+        raise FileNotFoundError(f"expected existing training config: {config_path}")
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        raise ValueError("training_config.json must be a JSON object")
+    if config.get("format") == "qz1-training-config-v1":
+        backup_path = training_dir / "training_config.base-stage1.backup.json"
+        if backup_path.exists():
+            backup_path = _backup_path(backup_path, "legacy-training-config")
+        shutil.copy2(config_path, backup_path)
+        upgraded_config = {
+            "format": "qz1-advanced-training-config-v1",
+            "framework": "PyTorch",
+            "device_policy": "auto",
+            "device_preference": ["cuda", "cpu"],
+            "tpu_compatibility": "not_enabled_until_dedicated_backend_and_checkpoint_smoke_tests_pass",
+            "precision_policy": ["bfloat16", "float16", "float32"],
+            "optimizer": "Muon5Sym",
+            "fallback_optimizer": "AdamW",
+            "sequence_length": 512,
+            "chunk_size": 128,
+            "checkpoint_directory": "checkpoints/advanced",
+            "resume_requires_matching_advanced_fingerprint": True,
+            "legacy_base_only_launcher_disabled": True,
+            "stages": {
+                "stage0_language_pretraining": {
+                    "status": "not_started",
+                    "target_tokens": 200000000,
+                    "dataset_candidates": ["English TinyStories", "FineWeb-Edu"],
+                    "pin_dataset_revision_and_hash": True,
+                },
+                "stage1_conversation_finetuning": {
+                    "status": "not_started",
+                    "dataset": "approved English OASST1 plus expanded reviewed conversations",
+                },
+                "stage2_cognitive_and_alu_traces": {"status": "not_started"},
+                "stage3_verified_virtual_environment": {"status": "not_started"},
+                "stage4_reverse_swr_replay_and_fisher_consolidation": {
+                    "status": "not_started",
+                    "requires_reviewed_replay_and_anchor_evaluation": True,
+                },
+                "stage5_five_symbol_qat": {"status": "not_started"},
+            },
+            "model_architecture": QZ1AdvancedBrain40M.ARCHITECTURE,
+            "model_manifest_sha256": manifest_digest,
+            "advanced_checkpoint_sha256": advanced_digest,
+            "training_started": False,
+        }
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix="training_config.json.", suffix=".tmp", dir=str(training_dir)
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(upgraded_config, handle, indent=2, sort_keys=True, allow_nan=False)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary_name, config_path)
+        except BaseException:
+            try:
+                os.unlink(temporary_name)
+            except FileNotFoundError:
+                pass
+            raise
+    elif config.get("format") == "qz1-advanced-training-config-v1":
+        if (
+            config.get("model_manifest_sha256") != manifest_digest
+            or config.get("advanced_checkpoint_sha256") != advanced_digest
+        ):
+            raise ValueError("advanced training config is bound to a different model checkpoint")
+    else:
+        raise ValueError("unsupported training_config.json format; refusing to replace it")
+    return str(backup_path) if backup_path else None
 
 
 def _backup_path(path: Path, suffix: str) -> Path:
@@ -276,7 +354,7 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
     # successfully but stopped before rebinding workspace.json.
     if (model_dir / "advanced_initial_checkpoint.pt").is_file():
         verify_package_integrity(model_dir)
-        _update_workspace_binding(training_dir, model_dir)
+        legacy_config_backup = _update_workspace_binding(training_dir, model_dir)
         advanced = torch.load(
             model_dir / "advanced_initial_checkpoint.pt",
             map_location="cpu",
@@ -288,6 +366,7 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
             "base_parameter_count": advanced["base_parameter_count"],
             "advanced_parameter_count": advanced["advanced_parameter_count"],
             "manifest_sha256": _sha256(model_dir / "manifest.json"),
+            "legacy_training_config_backup": legacy_config_backup,
             "workspace_binding": "verified",
         }
 
@@ -343,7 +422,7 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
 
         # Rebind only after the new immutable package is live and verified.
         final_integrity = verify_package_integrity(model_dir)
-        _update_workspace_binding(training_dir, model_dir)
+        legacy_config_backup = _update_workspace_binding(training_dir, model_dir)
 
         # Preserve and refresh the optional ZIP release. Directory package is
         # authoritative; the old archive is backed up before replacement.
@@ -368,6 +447,7 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
             "new_manifest_sha256": final_integrity["manifest_sha256"],
             "model_integrity": "verified",
             "workspace_binding": "verified",
+            "legacy_training_config_backup": legacy_config_backup,
             "old_package_integrity": original_integrity["status"],
             "training_started": False,
         }

@@ -35,7 +35,7 @@ The script:
 
 The original initial_checkpoint.pt remains byte-for-byte present. If Stage 1 has already recorded progress and its latest checkpoint hash matches training_status.json, those trained base weights are migrated into the new advanced checkpoint. If progress is reported but its checkpoint is missing, corrupt, or incompatible, migration stops without replacing the model.
 
-The operation is idempotent: after a successful package swap, a rerun verifies the advanced package and repairs the workspace binding if needed.
+The operation is idempotent: after a successful package swap, a rerun verifies the advanced package and repairs the workspace binding if needed. The prior base-only training_config.json is backed up and replaced with qz1-advanced-training-config-v1 so the old CPU-only Stage-1 launcher refuses to resume against the expanded graph. Dataset files and old checkpoints remain in place; the advanced trainer must use a new architecture fingerprint and its own checkpoint directory.
 
 ## Training status and limitations
 
