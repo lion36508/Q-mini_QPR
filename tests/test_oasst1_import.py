@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from scripts.import_oasst1_english import (
     SAFETY_LABELS,
     _row_is_usable,
     build_conversation_paths,
+    resolve_huggingface_cache_dir,
 )
 
 
@@ -39,6 +44,38 @@ def row(message_id, parent_id, role, content, *, rank=None, lang="en",
 
 
 class OASST1EnglishImporterTests(unittest.TestCase):
+    def test_colab_cache_override_uses_local_disk_directory(self):
+        with tempfile.TemporaryDirectory() as training_root, tempfile.TemporaryDirectory() as local_cache:
+            with patch.dict(os.environ, {"QZ1_HF_CACHE_DIR": local_cache}):
+                resolved = resolve_huggingface_cache_dir(Path(training_root))
+            self.assertEqual(resolved, Path(local_cache).resolve())
+            self.assertTrue(resolved.is_dir())
+
+    def test_default_cache_stays_inside_training_workspace(self):
+        with tempfile.TemporaryDirectory() as training_root:
+            with patch.dict(os.environ, {}, clear=True):
+                resolved = resolve_huggingface_cache_dir(Path(training_root))
+            self.assertEqual(
+                resolved,
+                (Path(training_root) / "cache" / "huggingface").resolve(),
+            )
+
+    def test_huggingface_cache_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            link = workspace / "cache-link"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks are unavailable: {exc}")
+            with patch.dict(os.environ, {"QZ1_HF_CACHE_DIR": str(link)}):
+                with self.assertRaisesRegex(ValueError, "cannot be a symlink"):
+                    resolve_huggingface_cache_dir(workspace)
+
     def test_uses_only_clean_english_human_reviewed_best_answer_paths(self):
         rows = [
             row("u1", None, "prompter", "  Hello  "),
