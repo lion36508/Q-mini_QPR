@@ -250,3 +250,9 @@ Not yet complete or proven:
 - no demonstrated assistant quality, ARM/mobile inference kernel, or measured training/inference throughput is available.
 
 Green tests verify code contracts, not model intelligence. The initial 40M weights remain random until a real licensed English corpus is approved and training completes.
+
+## AI-specific cognitive runtime
+
+The optional event-triggered AI runtime adds user-controlled episodic memory, correction capture and conditional task goals without changing the 40M architecture or checkpoint format. It is activated by the new CPU chat command, and stores its hash-chained memory file outside the immutable model and training workspace. See [QZ1 AI Cognitive Runtime](QZ1_COGNITIVE_RUNTIME.md).
+
+This does not make the model conscious or update its neural weights during chat. User corrections are retained as unverified/user-confirmed context. Any later weight update must go through reviewed data admission, offline CPU training and held-out evaluation.
