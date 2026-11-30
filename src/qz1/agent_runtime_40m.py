@@ -97,8 +97,19 @@ class QZ1AgentMemoryStore:
 
     def _read(self):
         fd=os.open(self.path,os.O_RDONLY|os.O_CREAT|getattr(os,"O_NOFOLLOW",0),0o600)
-        try: return self._read_fd(fd)
-        finally: os.close(fd)
+        lock_module=None
+        try:
+            try:
+                import fcntl as lock_module
+                lock_module.flock(fd,lock_module.LOCK_SH)
+            except ImportError:
+                lock_module=None
+            return self._read_fd(fd)
+        finally:
+            if lock_module is not None:
+                try: lock_module.flock(fd,lock_module.LOCK_UN)
+                except OSError: pass
+            os.close(fd)
 
     def _append(self,kind,text,trust,target=None):
         if kind=="tombstone":

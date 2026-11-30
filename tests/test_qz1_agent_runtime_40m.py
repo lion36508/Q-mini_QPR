@@ -62,6 +62,39 @@ class AgentRuntimeTests(unittest.TestCase):
         recalled=self.store.search("QZ1 ट्रेनिंग अंग्रेज़ी")
         self.assertEqual(recalled[0]["id"],rid)
 
+
+    def test_concurrent_reads_and_appends_keep_complete_hash_chain(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        import time
+
+        stop = threading.Event()
+        reader_errors = []
+
+        def reader():
+            while not stop.is_set():
+                try:
+                    self.store.active()
+                    time.sleep(0.001)
+                except Exception as exc:
+                    reader_errors.append(exc)
+                    stop.set()
+
+        def writer(index):
+            return self.store.remember(f"concurrent memory item {index}")
+
+        with ThreadPoolExecutor(max_workers=9) as pool:
+            read_task = pool.submit(reader)
+            write_tasks = [pool.submit(writer, index) for index in range(48)]
+            ids = [task.result(timeout=10) for task in write_tasks]
+            stop.set()
+            read_task.result(timeout=10)
+
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(len(self.store.active()), 48)
+        self.assertEqual(reader_errors, [])
+        self.store._read()
+
     def test_tampering_is_detected(self):
         self.store.remember("Original")
         self.path.write_text(self.path.read_text().replace("Original","Changed"))
