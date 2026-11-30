@@ -42,7 +42,8 @@ def help_text(enabled):
     print("Commands: /help /drives /reset /exit")
     if enabled:
         print("/remember TEXT | /remember-preference TEXT | /remember-goal TEXT | /memory | /forget ID")
-        print("/correct TEXT (after an answer) | /confirm-correction ID")
+        print("/correct TEXT (after an answer) | /corrections | /confirm-correction ID")
+        print("/export-learning (verified corrections only; pending manual review)")
     else: print("Long-term memory disabled; relaunch with --agent-memory PATH.")
 
 def command(line,store,last_turn,engine):
@@ -53,6 +54,19 @@ def command(line,store,last_turn,engine):
     for prefix,kind in (("/remember-preference ","preference"),("/remember-goal ","goal"),("/remember ","note")):
         if line.startswith(prefix) and store:
             print("Saved:",store.remember(line[len(prefix):].strip(),kind)); return True
+    if line=="/corrections" and store:
+        rows=[r for r in store.active() if r["kind"]=="correction" and r["trust"]=="needs_verification"]
+        if not rows: print("No pending corrections.")
+        for row in rows[-20:]: print(row["id"],row["text"])
+        print("Review each correction before /confirm-correction ID.")
+        return True
+    if line=="/export-learning" and store:
+        destination=store.path.parent/"exports"/"verified-corrections.jsonl"
+        path,count,digest=store.export_verified_corrections(destination)
+        print("Exported",count,"user-confirmed correction(s):",path)
+        print("SHA-256:",digest)
+        print("Status: pending manual review; no model weights were changed.")
+        return True
     if line.startswith("/correct ") and store:
         if last_turn is None: print("Ask a normal question first."); return True
         rid=store.correct(last_turn[0],last_turn[1],line[9:].strip())
@@ -104,7 +118,9 @@ def main():
         if not line: continue
         if line=="/exit": break
         if line=="/help": help_text(store is not None); continue
-        if line=="/reset": state=model.reset_memory_state(batch_size=1); print("Working memory reset; long-term memory retained."); continue
+        if line=="/reset":
+            state=model.reset_memory_state(batch_size=1); last_turn=None
+            print("Working memory reset; long-term memory retained."); continue
         if line=="/drives":
             d=engine.activate(request_active=False)
             print("Active goals:",*d.active_goals,sep="\n- "); print("Boundaries:",*d.boundaries,sep="\n- "); continue

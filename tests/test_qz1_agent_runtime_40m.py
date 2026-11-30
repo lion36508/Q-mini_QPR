@@ -28,6 +28,40 @@ class AgentRuntimeTests(unittest.TestCase):
         new=self.store.confirm_correction(rid)
         self.assertEqual(self.store.active()[0]["id"],new)
         self.assertEqual(self.store.active()[0]["trust"],"user_confirmed")
+
+    def test_pending_corrections_are_not_recalled_until_user_confirms(self):
+        rid=self.store.correct("What is the QZ1 parameter count?","40 million","39,989,240 unique parameters")
+        self.assertEqual(self.store.search("QZ1 parameter count"),[])
+        confirmed=self.store.confirm_correction(rid)
+        recalled=self.store.search("QZ1 parameter count")
+        self.assertEqual(len(recalled),1)
+        self.assertEqual(recalled[0]["id"],confirmed)
+        self.assertEqual(recalled[0]["trust"],"user_confirmed")
+
+    def test_export_contains_only_confirmed_corrections_and_pending_review_metadata(self):
+        rejected=self.store.correct("Question one","Wrong one","Correct one")
+        confirmed=self.store.correct("Question two","Wrong two","Correct two")
+        self.store.confirm_correction(confirmed)
+        path,count,digest=self.store.export_verified_corrections(
+            Path(self.tmp.name)/"exports"/"verified-corrections.jsonl"
+        )
+        self.assertEqual(count,1)
+        self.assertEqual(len(digest),64)
+        import json
+        rows=[json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(set(rows[0]),{"messages"})
+        self.assertEqual(rows[0]["messages"][0]["content"],"Question two")
+        self.assertEqual(rows[0]["messages"][1]["content"],"Correct two")
+        self.assertNotIn("Question one",path.read_text(encoding="utf-8"))
+        metadata=json.loads(Path(str(path)+".metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual(metadata["status"],"pending_manual_review")
+        self.assertEqual(metadata["jsonl_sha256"],digest)
+
+    def test_hindi_memory_recall_works(self):
+        rid=self.store.remember("QZ1 की ट्रेनिंग अंग्रेज़ी भाषा में होगी","preference")
+        recalled=self.store.search("QZ1 ट्रेनिंग अंग्रेज़ी")
+        self.assertEqual(recalled[0]["id"],rid)
+
     def test_tampering_is_detected(self):
         self.store.remember("Original")
         self.path.write_text(self.path.read_text().replace("Original","Changed"))

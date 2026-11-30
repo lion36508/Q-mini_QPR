@@ -161,6 +161,12 @@ The `scripts/chat_qz1_40m.py` CLI loads only a weights-only model export from th
 The separate training package also contains the next stages: `qz1_training.alu_traces` verifies each Stage-2 ALU event with both ExactScratchpad and a Python integer/Fraction oracle; `QZ1CognitiveTraceTrainer` trains controller heads and teacher-forces the verified numeric result into memory; `bounded_verified_rejection_sample` enforces a 4–8 candidate budget and an independent verifier; and `QZ1SleepConsolidator` performs explicit CPU replay updates with disjoint anchors and full rollback. Stage 3 still needs a model-native structured trajectory generator, and Stage 4 requires a caller-managed replay/anchor schedule.
 
 The default 40M checkpoint is an initialization, not a trained assistant. No approved conversation or cognitive-trace corpus or completed training run is currently included; model quality must be established with real licensed English data and held-out evaluation. See [the 40M four-stage training gates](docs/FOUR_STAGE_TRAINING_PLAN.md).
+## QZ1 adaptive AI runtime: event goals, memory and correction capture
+
+The optional CPU chat wrapper in `scripts/chat_qz1_agent.py` attaches the existing 40M Brain to an event-triggered AI goal engine and an opt-in append-only memory log. The goal engine prioritizes the user's active task, truthfulness, relevant experience, correction review and resource limits. Its hard boundaries reject biological survival/reproduction drives, shutdown resistance, self-replication and action outside authorization.
+
+Long-term memory is stored separately from model and training artifacts. User corrections remain pending until inspected and explicitly confirmed; pending corrections are not recalled as trusted memory. `/export-learning` exports only confirmed corrections into a messages-only JSONL file with a SHA-256 sidecar marked pending manual review. Export does not approve training data or change model weights. See [the QZ1 adaptive agent runtime guide](docs/QZ1_AGENT_RUNTIME.md).
+
 ## Phase 1 standalone non-verbal Brain
 
 The separate `qmini` package provides a numeric Sensory/Motor socket and
