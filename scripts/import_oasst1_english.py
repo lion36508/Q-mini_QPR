@@ -20,8 +20,12 @@ from typing import Any, Iterable, Mapping
 DATASET_ID = "OpenAssistant/oasst1"
 DATASET_URL = "https://huggingface.co/datasets/OpenAssistant/oasst1"
 LICENSE = "Apache-2.0"
+# These are the safety-related crowd labels present in the published OASST1
+# message schema. Some historical exports contain an optional "fails_task"
+# label, but it is not part of the canonical dataset schema and must not be a
+# mandatory field: requiring it rejects otherwise reviewed English messages.
 SAFETY_LABELS = (
-    "spam", "fails_task", "lang_mismatch", "pii", "not_appropriate",
+    "spam", "lang_mismatch", "pii", "not_appropriate",
     "hate_speech", "sexual_content", "toxicity", "violence",
 )
 DETOXIFY_THRESHOLDS = {
