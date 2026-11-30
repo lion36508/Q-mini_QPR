@@ -36,6 +36,14 @@ class AgentRuntimeTests(unittest.TestCase):
         self.store.remember("Original")
         self.path.write_bytes(self.path.read_bytes().rstrip(b"\n"))
         with self.assertRaisesRegex(ValueError,"truncated"): QZ1AgentMemoryStore(self.path)
+    def test_memory_symlink_is_rejected(self):
+        link=self.path.parent/"alias.jsonl"
+        link.symlink_to(self.path)
+        with self.assertRaisesRegex(ValueError,"symlink"):
+            QZ1AgentMemoryStore(link)
+    def test_chat_cli_source_is_syntax_valid(self):
+        cli=Path(__file__).resolve().parents[1]/"scripts"/"chat_qz1_agent.py"
+        compile(cli.read_text(encoding="utf-8"),str(cli),"exec")
     def test_recalled_text_is_untrusted_data(self):
         self.store.remember("User prefers English", "preference")
         rows=self.store.search("English")

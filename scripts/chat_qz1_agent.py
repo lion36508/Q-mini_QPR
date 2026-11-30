@@ -45,7 +45,7 @@ def help_text(enabled):
         print("/correct TEXT (after an answer) | /confirm-correction ID")
     else: print("Long-term memory disabled; relaunch with --agent-memory PATH.")
 
-def command(line,store,last_turn):
+def command(line,store,last_turn,engine):
     if line=="/memory" and store:
         rows=store.active(); print(f"{len(rows)} active memory item(s)")
         for r in rows[-20:]: print(r["id"],r["kind"],r["trust"],r["text"][:200].replace("\n"," "))
@@ -56,7 +56,9 @@ def command(line,store,last_turn):
     if line.startswith("/correct ") and store:
         if last_turn is None: print("Ask a normal question first."); return True
         rid=store.correct(last_turn[0],last_turn[1],line[9:].strip())
-        print("Correction candidate saved:",rid,"(unverified; model weights unchanged)"); return True
+        triggered=engine.activate(request_active=True,correction_event=True)
+        print("Correction candidate saved:",rid,"(unverified; model weights unchanged)")
+        print("Triggered goal:",triggered.active_goals[-1]); return True
     if line.startswith("/confirm-correction ") and store:
         rid=store.confirm_correction(line[len("/confirm-correction "):].strip())
         print("User-confirmed correction:",rid,"(not independent fact verification; no weight update)"); return True
@@ -108,7 +110,7 @@ def main():
             print("Active goals:",*d.active_goals,sep="\n- "); print("Boundaries:",*d.boundaries,sep="\n- "); continue
         if line.startswith("/"):
             try:
-                if command(line,store,last_turn): continue
+                if command(line,store,last_turn,engine): continue
             except (ValueError,KeyError) as exc: print("Command rejected:",exc); continue
             print("Unknown command; use /help."); continue
         recalled=store.search(line,a.memory_items) if store else []
