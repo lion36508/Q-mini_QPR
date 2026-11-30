@@ -13,8 +13,12 @@ class AgentRuntimeTests(unittest.TestCase):
         e=QZ1DriveEngine()
         idle=e.activate(request_active=False)
         active=e.activate(request_active=True,memory_hits=1,correction_event=True,resource_pressure=True)
+        verified=e.activate(request_active=True,uncertainty_event=True)
         self.assertNotIn("complete_current_user_task",idle.active_goals)
         self.assertIn("complete_current_user_task",active.active_goals)
+        self.assertIn("perform_pre_response_self_check",idle.active_goals)
+        self.assertIn("resolve_uncertainty_with_evidence",verified.active_goals)
+        self.assertIn("verification or evidence requested",verified.triggers)
         self.assertTrue(any("reproduction" in x for x in active.boundaries))
         self.assertTrue(any("shutdown" in x for x in active.boundaries))
     def test_memory_recall_and_forget(self):

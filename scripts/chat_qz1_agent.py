@@ -130,7 +130,18 @@ def main():
             except (ValueError,KeyError) as exc: print("Command rejected:",exc); continue
             print("Unknown command; use /help."); continue
         recalled=store.search(line,a.memory_items) if store else []
-        drives=engine.activate(request_active=True,memory_hits=len(recalled))
+        folded=line.casefold()
+        verification_markers=(
+            "not sure","uncertain","verify","double check","check the source",
+            "source","latest","current","prove","evidence","confirm",
+            "पक्का","जांच","जाँच","स्रोत","नवीनतम","ताज़ा","सही है",
+        )
+        uncertainty_event=any(marker in folded for marker in verification_markers)
+        drives=engine.activate(
+            request_active=True,
+            memory_hits=len(recalled),
+            uncertainty_event=uncertainty_event,
+        )
         system=build_agent_system_context("You are a helpful assistant. Reply clearly and accurately in English.",recalled,drives)
         result=chat.generate_reply([{"role":"system","content":system},{"role":"user","content":line}],
                                    memory_state=state,max_new_tokens=a.max_new_tokens,do_sample=False)

@@ -14,6 +14,8 @@ QZ1's event-triggered drive engine activates bounded instrumental objectives whe
 - A user correction activates inspect_user_correction.
 - Relevant saved memories activate recall_relevant_experience.
 - A constrained CPU/context budget activates reduce_compute_within_task.
+- A verification/evidence request activates resolve_uncertainty_with_evidence.
+- Every turn activates a pre-response self-check and preserves user-authorized memory integrity.
 - Truthfulness and the AI charter remain active on every turn.
 
 The hard boundaries explicitly reject biological survival, hunger, mating and reproduction drives; resistance to shutdown; evading limits; self-replication; resource seeking; and action outside the user's authorization. This is a policy/controller scaffold, not consciousness and not proof that the neural network has learned these objectives.
