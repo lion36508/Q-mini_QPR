@@ -109,6 +109,22 @@ class OASST1EnglishImporterTests(unittest.TestCase):
         self.assertEqual(report["exported_conversations"], 1)
         self.assertEqual(report["eligible_english_messages"], 4)
 
+    def test_published_oasst_schema_without_fails_task_is_accepted(self):
+        # The official OASST1 label sequence does not guarantee a
+        # "fails_task" entry. A reviewed row must not be discarded merely
+        # because that optional/non-canonical label is absent.
+        names = [
+            "spam", "lang_mismatch", "pii", "not_appropriate",
+            "hate_speech", "sexual_content", "quality", "toxicity",
+            "humor", "creativity", "violence",
+        ]
+        candidate = row(
+            "oasst-schema", None, "prompter", "Hello",
+            labels={"name": names, "value": [0.0] * len(names)},
+        )
+        self.assertNotIn("fails_task", SAFETY_LABELS)
+        self.assertTrue(_row_is_usable(candidate))
+
     def test_actual_oasst_nested_label_schema_is_supported(self):
         nested = {
             name: {"value": 0.0, "count": 3}
