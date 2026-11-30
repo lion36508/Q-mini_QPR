@@ -210,6 +210,8 @@ The v4 slice adds an optional power-law-inspired P-pole memory bank (`power_law_
 | src/qz1/cognitive_training.py | Supervised action/opcode/register and uncertainty/residual objectives |
 | src/qz1/v4.py | Attention-free Q-Mini-LDL v4 model wrapper and Nano configuration |
 | src/qz1/runtime.py | Typed ALU dispatch and internal agenda runtime |
+| src/qz1/agent_runtime_40m.py | Event-triggered AI drives, opt-in episodic memory and verified correction capture/export |
+| scripts/chat_qz1_agent.py | CPU chat wrapper for the same 40M Brain with persistent user-controlled memory |
 | src/qz1/qz1_unified_manifold.py | QZ1-CGCM unified cognitive-manifold model (optional PyTorch) |
 | src/qz1/training.py | Gradient accumulation, optimizer/scheduler, atomic strict-resume checkpoints |
 | tests/ | Automated unit and boundary tests |
