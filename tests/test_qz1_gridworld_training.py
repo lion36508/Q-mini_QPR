@@ -6,16 +6,25 @@ from pathlib import Path
 import sys
 import unittest
 
-import torch
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-try:
-    import train_qz1_advanced_gridworld as trainer
-finally:
-    sys.path.pop(0)
+if torch is not None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import train_qz1_advanced_gridworld as trainer
+    finally:
+        sys.path.pop(0)
+else:
+    trainer = None
 
 
+@unittest.skipIf(torch is None, "optional PyTorch training extra is not installed")
 class QZ1GridWorldTrainingUtilityTests(unittest.TestCase):
     def test_episode_loss_is_finite_and_backpropagates(self):
         log_probs = [
