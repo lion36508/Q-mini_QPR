@@ -601,7 +601,10 @@ def load_qz1_advanced_package(
     base_payload = torch.load(
         root / "initial_checkpoint.pt", map_location="cpu", weights_only=True
     )
-    advanced_path = root / "advanced_initial_checkpoint.pt"
+    active_checkpoint = integration.get("active_checkpoint", "advanced_initial_checkpoint.pt")
+    if active_checkpoint not in ("advanced_initial_checkpoint.pt", "advanced_best_checkpoint.pt"):
+        raise ValueError("manifest active advanced checkpoint path is not allow-listed")
+    advanced_path = root / active_checkpoint
     payload = torch.load(advanced_path, map_location="cpu", weights_only=True)
     if (
         not isinstance(base_payload, dict)

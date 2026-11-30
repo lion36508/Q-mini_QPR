@@ -42,3 +42,54 @@ The operation is idempotent: after a successful package swap, a rerun verifies t
 The advanced checkpoint is **initialized, not trained**. It preserves the base weights and initializes the new adapters. The current CPU-only Stage-1 trainer does not train this advanced wrapper; do not use that legacy launcher against the advanced checkpoint. A matching GPU-capable advanced trainer and the environment/replay training stages must be validated before any training run is started.
 
 The package records both the 39,989,240-parameter base count and the actual expanded parameter count. No 40M ceiling is falsely claimed for the expanded graph. No 4x token reduction, guaranteed speedup, human-like feelings, or performance superiority is claimed.
+
+
+## English pretraining and conversation fine-tuning
+
+### Prepare a reviewed raw-text corpus (CPU)
+
+Place plain UTF-8 .txt files in separate train and validation directories under the Drive datasets folder. Keep the original source distribution and license information available for inspection. Example:
+
+    python scripts/prepare_qz1_english_pretraining.py \
+      --train-dir /content/drive/MyDrive/QZ1-40M/datasets/pretraining/train \
+      --validation-dir /content/drive/MyDrive/QZ1-40M/datasets/pretraining/validation \
+      --output-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training/data/english_pretraining \
+      --source "Exact dataset name and source URL" \
+      --license "Exact license identifier" \
+      --revision "Pinned dataset revision or content version"
+
+The first run produces a pending-review manifest. Inspect the source license, train/validation split, sample text and SHA-256 report. Only then rerun the same command with `--approval APPROVE`. The script never downloads corpora or guesses their license.
+
+### Train on the available accelerator
+
+The trainer selects CUDA when available and otherwise uses CPU. CPU handles file reading, sampling, validation orchestration and checkpoint storage; neural forward/backward and optimizer updates run on the selected device. CUDA selects BF16 when supported, otherwise FP16 with GradScaler. Explicit CUDA selection fails rather than silently falling back. TPU is not enabled until a dedicated backend passes recurrence and checkpoint-resume tests.
+
+    python scripts/train_qz1_advanced_language.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --stage pretrain --device auto --optimizer muon5sym \
+      --batch-size 4 --sequence-length 512 --chunk-size 128 \
+      --steps 100000 --resume
+
+This is 204.8 million nominal input tokens at batch-size 4 and sequence length 512; the exact supervised-token count is reported by the trainer. It is a target, not a claim that training has completed.
+
+After the best Stage-0 checkpoint passes validation, fine-tune on the already-approved English OASST1 files:
+
+    python scripts/train_qz1_advanced_language.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --stage conversation --device auto --optimizer muon5sym \
+      --batch-size 1 --chunk-size 128 --steps 5000 --resume
+
+Unless explicitly disabled, the conversation stage initializes from the best Stage-0 checkpoint when it exists. It uses the approved OASST1 manifest and split audit.
+
+### Promote the validated weights into the active Drive model
+
+After conversation training reports status=completed and a finite held-out validation loss, promote that best checkpoint:
+
+    python scripts/promote_qz1_advanced_checkpoint.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --stage conversation
+
+Promotion verifies checkpoint hash, architecture, data/tokenizer fingerprints, validation record and a CPU inference probe. It makes a timestamped model-package backup, writes a separate active best checkpoint, refreshes package SHA-256 metadata, and updates the workspace binding. The original base initialization remains in the package. The training optimizer state remains outside the immutable model package.
