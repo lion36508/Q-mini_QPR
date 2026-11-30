@@ -243,6 +243,25 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
                     payload["model_state"][f"base.{name}"], value
                 )
 
+    def test_legacy_stage1_launcher_rejects_advanced_package(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(root / "scripts"))
+        try:
+            from run_qz1_40m_cpu_stage1 import _assert_base_40m_package
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary)
+            (package / "advanced_initial_checkpoint.pt").write_bytes(b"advanced")
+            with self.assertRaisesRegex(RuntimeError, "legacy base-only"):
+                _assert_base_40m_package({}, package)
+            with self.assertRaisesRegex(RuntimeError, "legacy base-only"):
+                _assert_base_40m_package({"advanced_integration": {}}, package / "missing")
+
     def test_memory_state_moves_devices_and_resets_without_changing_weights(self):
         model = QZ1AdvancedBrain40M(
             self.small_brain(),

@@ -91,6 +91,18 @@ def _run(command: list[str], *, env: dict[str, str]) -> None:
     subprocess.run(command, cwd=REPO_ROOT, env=env, check=True)
 
 
+def _assert_base_40m_package(manifest: dict, model_root: Path) -> None:
+    """Reject the legacy base-only launcher on an upgraded advanced package."""
+    if (
+        manifest.get("advanced_integration") is not None
+        or (model_root / "advanced_initial_checkpoint.pt").is_file()
+    ):
+        raise RuntimeError(
+            "This Drive package is QZ1AdvancedBrain40M. The legacy base-only "
+            "CPU Stage-1 launcher is disabled; use an advanced-model training runner."
+        )
+
+
 def _ensure_model_package(model_root: Path, *, env: dict[str, str]) -> None:
     if not model_root.exists():
         model_root.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +117,7 @@ def _ensure_model_package(model_root: Path, *, env: dict[str, str]) -> None:
     if result.get("status") != "verified":
         raise ValueError(f"QZ1 model package integrity check failed: {result}")
     manifest = _read_json_object(model_root / "manifest.json", label="model manifest")
+    _assert_base_40m_package(manifest, model_root)
     if (
         manifest.get("format") != "qz1-model-package-manifest-v1"
         or manifest.get("package_name") != "QZ1-Brain-Memory-40M"
