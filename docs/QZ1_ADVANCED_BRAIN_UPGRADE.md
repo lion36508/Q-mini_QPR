@@ -14,7 +14,7 @@ Integrated in the advanced forward graph:
 - ACCConflictMonitor for output ambiguity / state disagreement telemetry;
 - bounded HippocampalReverseSWRReplay storage exposed through explicit record/export methods.
 
-The virtual environment remains an external adapter by design. The model package itself does not embed a simulator, and replay does not autonomously update weights.
+The virtual environment remains an external adapter by design. The model package itself does not embed a simulator, and replay does not autonomously update weights. Image input expects normalized RGB tensors [B,3,H,W]; audio input expects normalized mono waveforms [B,S] (the caller is responsible for sample-rate conversion). Paired image/audio-language data and sensory evaluation are still required before claiming useful perception.
 
 ## Drive migration
 

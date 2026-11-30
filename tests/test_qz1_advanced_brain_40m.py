@@ -68,8 +68,11 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
         labels = token_ids.clone()
         mask = torch.ones_like(token_ids, dtype=torch.bool)
         state = model.initial_memory_state(2, device="cpu")
+        image_input = torch.rand(2, 3, 32, 32)
+        audio_input = torch.randn(2, 256) * 0.05
         first = model.forward_with_memory_state(
-            token_ids, state, labels=labels, attention_mask=mask
+            token_ids, state, labels=labels, attention_mask=mask,
+            images=image_input, audio_waveform=audio_input,
         )
         self.assertEqual(tuple(first.output.logits.shape), (2, 6, 272))
         self.assertTrue(torch.isfinite(first.output.loss))
@@ -81,12 +84,18 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
         self.assertEqual(tuple(first.output.plan.plan_state.shape), (2, 32))
         self.assertEqual(tuple(first.output.environment_action_logits.shape), (2, 5))
         self.assertEqual(tuple(first.output.environment_value.shape), (2,))
+        self.assertEqual(tuple(first.output.thought_steps.shape), (2,))
+        self.assertTrue(bool((first.output.thought_steps >= 3).all()))
+        self.assertTrue(bool((first.output.thought_steps <= 8).all()))
+        self.assertEqual(tuple(first.output.modality_flags.shape), (2, 2))
 
         first.output.loss.backward()
         self.assertIsNotNone(model.sparse_memory.router.weight.grad)
         self.assertIsNotNone(model.powerlaw_memory.output_projection.weight.grad)
         self.assertIsNotNone(model.planner.bridge_projection.weight.grad)
         self.assertIsNotNone(model.byte_patch.projection.weight.grad)
+        self.assertIsNotNone(model.image_sensor.encoder[0].weight.grad)
+        self.assertIsNotNone(model.audio_sensor.encoder[0].weight.grad)
 
         second = model.forward_with_memory_state(
             token_ids, first.memory_state.detach(), labels=labels, attention_mask=mask

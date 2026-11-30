@@ -21,10 +21,11 @@ class GridWorldConfig:
         for value, name in (
             (self.width, "width"),
             (self.height, "height"),
-            (self.max_steps, "max_steps"),
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value < 2:
                 raise ValueError(f"{name} must be an integer >= 2")
+        if isinstance(self.max_steps, bool) or not isinstance(self.max_steps, int) or self.max_steps < 1:
+            raise ValueError("max_steps must be an integer >= 1")
 
 
 class QZ1GridWorld:

@@ -285,6 +285,8 @@ def _create_advanced_checkpoint(
             "powerlaw_poles": advanced.powerlaw_poles,
             "hopfield_capacity": advanced.hopfield_capacity,
             "latent_steps": advanced.latent_steps,
+            "min_thought_steps": advanced.min_thought_steps,
+            "max_thought_steps": advanced.max_thought_steps,
         },
         "tokenizer_fingerprint": tokenizer_fingerprint,
         "seed_for_new_adapters": seed,
@@ -335,7 +337,9 @@ def _write_model_card(package: Path, checkpoint: dict[str, object]) -> None:
         "- Runtime memory/cache state: caller-owned and separate from learned weights.\n"
         "- Environment: remains an external adapter; no simulator is embedded.\n"
         "- Byte patches are causal feature adapters; they do not reduce token count.\n"
-        "- Replay records do not update weights automatically; consolidation requires an explicit reviewed training run.\n\n"
+        "- Replay records do not update weights automatically; consolidation requires an explicit reviewed training run.\n"
+        "- A bounded 3–8 step latent THINK loop uses uncertainty, residual and ACC-conflict stop signals.\n"
+        "- Trainable RGB image and mono waveform adapters inject sensory features into recurrent memory; they are not pretrained perception encoders.\n\n"
         "The original package checkpoint and its checksum remain present for rollback and compatibility. "
         "See advanced_config.json for exact component and parameter metadata.\n",
         encoding="utf-8",

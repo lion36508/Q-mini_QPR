@@ -67,6 +67,62 @@ class CausalBytePatchEncoder(nn.Module):
         return features * valid.unsqueeze(-1).to(dtype=features.dtype)
 
 
+class ImageSensorEncoder(nn.Module):
+    """Small trainable RGB encoder; inputs are normalized [B,3,H,W] tensors."""
+
+    def __init__(self, model_dim: int) -> None:
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Conv2d(3, 32, kernel_size=5, stride=2, padding=2),
+            nn.GELU(),
+            nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1),
+            nn.GELU(),
+            nn.AdaptiveAvgPool2d(1),
+            nn.Flatten(),
+            nn.Linear(64, model_dim),
+            nn.LayerNorm(model_dim),
+        )
+
+    def forward(self, images: Tensor) -> Tensor:
+        if not isinstance(images, Tensor) or images.ndim != 4 or images.shape[1] != 3:
+            raise ValueError("images must have shape [batch, 3, height, width]")
+        if not torch.is_floating_point(images):
+            raise TypeError("images must be floating-point RGB tensors")
+        if not bool(torch.isfinite(images).all()):
+            raise ValueError("images contain NaN or Inf")
+        return self.encoder(images)
+
+
+class AudioSensorEncoder(nn.Module):
+    """Small trainable mono-waveform encoder; caller normalizes sample rate/amplitude."""
+
+    def __init__(self, model_dim: int) -> None:
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Conv1d(1, 32, kernel_size=9, stride=4, padding=4),
+            nn.GELU(),
+            nn.Conv1d(32, 64, kernel_size=9, stride=4, padding=4),
+            nn.GELU(),
+            nn.AdaptiveAvgPool1d(1),
+            nn.Flatten(),
+            nn.Linear(64, model_dim),
+            nn.LayerNorm(model_dim),
+        )
+
+    def forward(self, waveform: Tensor) -> Tensor:
+        if not isinstance(waveform, Tensor):
+            raise TypeError("audio_waveform must be a tensor")
+        if waveform.ndim == 2:
+            waveform = waveform.unsqueeze(1)
+        if waveform.ndim != 3 or waveform.shape[1] != 1 or waveform.shape[2] < 16:
+            raise ValueError("audio_waveform must have shape [batch, samples] or [batch, 1, samples>=16]")
+        if not torch.is_floating_point(waveform):
+            raise TypeError("audio_waveform must be floating point")
+        if not bool(torch.isfinite(waveform).all()):
+            raise ValueError("audio_waveform contains NaN or Inf")
+        return self.encoder(waveform)
+
+
 @dataclass(frozen=True)
 class QZ1AdvancedMemoryState:
     """Explicit per-conversation state for every advanced memory component."""
@@ -107,6 +163,8 @@ class QZ1AdvancedOutput:
     cache_diagnostics: dict[str, Tensor]
     environment_action_logits: Tensor
     environment_value: Tensor
+    thought_steps: Tensor
+    modality_flags: Tensor
 
 
 @dataclass(frozen=True)
@@ -135,12 +193,16 @@ class QZ1AdvancedBrain40M(nn.Module):
         powerlaw_poles: int = 3,
         hopfield_capacity: int = 64,
         latent_steps: int = 4,
+        min_thought_steps: int = 3,
+        max_thought_steps: int = 8,
     ) -> None:
         super().__init__()
         if not isinstance(base_brain, QZ1BrainMemory40M):
             raise TypeError("base_brain must be the existing QZ1BrainMemory40M")
         if min(sparse_banks, active_banks, powerlaw_poles, hopfield_capacity, latent_steps) <= 0:
             raise ValueError("all advanced component sizes must be positive")
+        if not 1 <= min_thought_steps <= max_thought_steps <= 8:
+            raise ValueError("thought loop must satisfy 1 <= min <= max <= 8")
         if active_banks > sparse_banks:
             raise ValueError("active_banks cannot exceed sparse_banks")
         self.base = base_brain
@@ -173,6 +235,10 @@ class QZ1AdvancedBrain40M(nn.Module):
         self.output_norm = nn.LayerNorm(width)
         self.environment_action_head = nn.Linear(width, 5)
         self.environment_value_head = nn.Linear(width, 1)
+        self.image_sensor = ImageSensorEncoder(width)
+        self.audio_sensor = AudioSensorEncoder(width)
+        self.image_sensor_gate = nn.Parameter(torch.tensor(-2.0))
+        self.audio_sensor_gate = nn.Parameter(torch.tensor(-2.0))
         # Small initial residual gates protect the pretrained/base path.
         self.byte_patch_gate = nn.Parameter(torch.tensor(-2.0))
         self.sparse_gate = nn.Parameter(torch.tensor(-2.0))
@@ -188,6 +254,8 @@ class QZ1AdvancedBrain40M(nn.Module):
         self.powerlaw_poles = powerlaw_poles
         self.hopfield_capacity = hopfield_capacity
         self.latent_steps = latent_steps
+        self.min_thought_steps = min_thought_steps
+        self.max_thought_steps = max_thought_steps
 
     def parameter_count(self, *, trainable_only: bool = True) -> int:
         return sum(
@@ -230,6 +298,8 @@ class QZ1AdvancedBrain40M(nn.Module):
         *,
         labels: Optional[Tensor] = None,
         attention_mask: Optional[Tensor] = None,
+        images: Optional[Tensor] = None,
+        audio_waveform: Optional[Tensor] = None,
     ) -> QZ1AdvancedRun:
         if not isinstance(input_ids, Tensor) or input_ids.ndim != 2 or input_ids.shape[0] <= 0:
             raise ValueError("input_ids must have shape [batch, time] with a non-empty batch")
@@ -262,9 +332,42 @@ class QZ1AdvancedBrain40M(nn.Module):
         ):
             raise ValueError("labels must be integer [batch,time] on the model device")
 
+        base_state = state.base_state
+        modality_flags = torch.zeros((batch, 2), dtype=torch.bool, device=device)
+        if images is not None:
+            if images.device != device or images.shape[0] != batch:
+                raise ValueError("images must share the model device and batch size")
+            image_feature = self.image_sensor(images)
+            image_feature = torch.sigmoid(self.image_sensor_gate) * image_feature
+            _, image_states = self.base.core.inject_exact_feature(
+                image_feature, initial_states=base_state.layer_states
+            )
+            base_state = QZ1BrainMemoryState(
+                format=base_state.format,
+                batch_size=batch,
+                layer_states=tuple(image_states),
+                model_fingerprint=base_state.model_fingerprint,
+            )
+            modality_flags[:, 0] = True
+        if audio_waveform is not None:
+            if audio_waveform.device != device or audio_waveform.shape[0] != batch:
+                raise ValueError("audio_waveform must share the model device and batch size")
+            audio_feature = self.audio_sensor(audio_waveform)
+            audio_feature = torch.sigmoid(self.audio_sensor_gate) * audio_feature
+            _, audio_states = self.base.core.inject_exact_feature(
+                audio_feature, initial_states=base_state.layer_states
+            )
+            base_state = QZ1BrainMemoryState(
+                format=base_state.format,
+                batch_size=batch,
+                layer_states=tuple(audio_states),
+                model_fingerprint=base_state.model_fingerprint,
+            )
+            modality_flags[:, 1] = True
+
         base_run = self.base.forward_with_memory_state(
             input_ids,
-            state.base_state,
+            base_state,
             attention_mask=mask,
         )
         hidden = base_run.output.hidden_states
@@ -301,18 +404,50 @@ class QZ1AdvancedBrain40M(nn.Module):
             "cache_evicted": write_diagnostics["evicted"],
         }
 
-        plan = self.planner(last_hidden)
         fused = (
             hidden
             + torch.sigmoid(self.byte_patch_gate) * byte_features
             + torch.sigmoid(self.sparse_gate) * sparse_output
             + torch.sigmoid(self.powerlaw_gate) * power_output
         )
+        fused_last = fused[row, last_indices]
+        current_thought = fused_last + torch.sigmoid(self.hopfield_gate) * self.hopfield_projection(cached)
+        thought_steps = torch.zeros(batch, dtype=torch.float32, device=device)
+
+        # Bounded latent THINK loop. At least min_thought_steps run; later
+        # iterations freeze per-example once uncertainty, residual and ACC
+        # conflict are all below their calibrated stop thresholds.
+        for iteration in range(self.max_thought_steps):
+            candidate_plan = self.planner(current_thought)
+            candidate = current_thought + torch.sigmoid(self.planner_gate) * (
+                candidate_plan.plan_state - current_thought
+            )
+            candidate_control = self.base.controller(candidate.unsqueeze(1))
+            candidate_conflict = self.conflict_monitor(
+                first_hidden,
+                candidate,
+                candidate_control.action_logits[:, 0, :],
+            )
+            uncertainty = candidate_control.uncertainty[:, 0]
+            residual = candidate_control.residual[:, 0]
+            should_continue = (
+                (uncertainty > 0.35)
+                | (residual > 0.50)
+                | (candidate_conflict.energy > 0.80)
+            )
+            active = (
+                torch.ones_like(should_continue)
+                if iteration < self.min_thought_steps
+                else should_continue
+            )
+            current_thought = torch.where(
+                active.unsqueeze(-1), candidate, current_thought
+            )
+            thought_steps = thought_steps + active.to(dtype=torch.float32)
+
+        plan = self.planner(current_thought)
+        last_update = current_thought - fused_last
         last_mask = F.one_hot(last_indices, num_classes=time).to(dtype=hidden.dtype).unsqueeze(-1)
-        last_update = (
-            torch.sigmoid(self.hopfield_gate) * self.hopfield_projection(cached)
-            + torch.sigmoid(self.planner_gate) * (plan.plan_state - last_hidden)
-        )
         fused = fused + last_mask * last_update.unsqueeze(1)
 
         logits = self.base.core.lm_head(self.output_norm(fused))
@@ -359,6 +494,8 @@ class QZ1AdvancedBrain40M(nn.Module):
                 cache_diagnostics=cache_diagnostics,
                 environment_action_logits=environment_action_logits,
                 environment_value=environment_value,
+                thought_steps=thought_steps,
+                modality_flags=modality_flags,
             ),
             memory_state=next_state,
         )
@@ -418,6 +555,14 @@ class QZ1AdvancedBrain40M(nn.Module):
                     "enabled": True, "actions": ["north", "east", "south", "west", "wait"]
                 },
                 "environment_value_head": {"enabled": True},
+                "bounded_latent_thinking": {
+                    "enabled": True,
+                    "minimum_steps": self.min_thought_steps,
+                    "maximum_steps": self.max_thought_steps,
+                    "stop_signals": ["uncertainty", "residual", "ACC_conflict"],
+                },
+                "image_sensor_encoder": {"enabled": True, "input": "normalized RGB tensor"},
+                "audio_sensor_encoder": {"enabled": True, "input": "normalized mono waveform"},
                 "hippocampal_reverse_swr_replay": {
                     "enabled": True, "capacity": 128,
                     "automatic_weight_updates": False,
@@ -480,7 +625,8 @@ def load_qz1_advanced_package(
         raise ValueError("original base checkpoint no longer matches the advanced migration record")
     options = payload.get("advanced_config")
     if not isinstance(options, dict) or set(options) != {
-        "sparse_banks", "active_banks", "powerlaw_poles", "hopfield_capacity", "latent_steps"
+        "sparse_banks", "active_banks", "powerlaw_poles", "hopfield_capacity",
+        "latent_steps", "min_thought_steps", "max_thought_steps"
     }:
         raise ValueError("advanced component configuration is malformed")
 
@@ -501,7 +647,9 @@ def load_qz1_advanced_package(
 
 
 __all__ = [
+    "AudioSensorEncoder",
     "CausalBytePatchEncoder",
+    "ImageSensorEncoder",
     "QZ1AdvancedBrain40M",
     "QZ1AdvancedMemoryState",
     "QZ1AdvancedOutput",
