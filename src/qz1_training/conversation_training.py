@@ -17,8 +17,8 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .brain_memory_40m import QZ1BrainMemory40M
-from .conversation_tokenizer import ByteConversationTokenizer, IGNORE_INDEX
+from qz1.brain_memory_40m import QZ1BrainMemory40M
+from qz1.conversation_tokenizer import ByteConversationTokenizer, IGNORE_INDEX
 
 
 @dataclass(frozen=True)
@@ -183,7 +183,7 @@ def load_initial_checkpoint(
     if not tokenizer_fingerprint:
         raise ValueError("tokenizer_fingerprint is required")
     payload = torch.load(Path(path), map_location="cpu", weights_only=True)
-    if not isinstance(payload, dict) or payload.get("format") != "qz1-brain-memory-initial-checkpoint-v1":
+    if not isinstance(payload, dict) or payload.get("format") != "qz1-brain-memory-initial-weights-v1":
         raise ValueError("unsupported initial model checkpoint")
     if payload.get("architecture") != "QZ1-Brain-Memory-40M":
         raise ValueError("initial checkpoint architecture mismatch")
@@ -193,8 +193,8 @@ def load_initial_checkpoint(
         raise ValueError("initial checkpoint parameter count mismatch")
     if payload.get("model_config") != asdict(model.config):
         raise ValueError("initial checkpoint model configuration mismatch")
-    if payload.get("trained") is not False or payload.get("global_step") != 0:
-        raise ValueError("expected an untrained step-zero initialization checkpoint")
+    if any(key in payload for key in ("optimizer_state", "scheduler_state", "dataset_fingerprint", "data_cursor")):
+        raise ValueError("initial model artifact must not contain training state")
     model.load_state_dict(payload["model_state"], strict=True)
 
 
@@ -465,7 +465,11 @@ class QZ1ConversationTrainer:
                     "data_cursor must contain non-negative integer epoch and batch_index fields"
                 )
             json.dumps(data_cursor, sort_keys=True, allow_nan=False)
-        destination = Path(path)
+        destination = Path(path).expanduser()
+        if destination.is_symlink():
+            raise ValueError(f"training checkpoint target cannot be a symlink: {destination}")
+        if destination.parent.is_symlink():
+            raise ValueError(f"training checkpoint directory cannot be a symlink: {destination.parent}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "format": self.CHECKPOINT_FORMAT,
@@ -508,7 +512,12 @@ class QZ1ConversationTrainer:
         self, path: str | os.PathLike[str]
     ) -> Optional[dict[str, int]]:
         """Restore a compatible trusted checkpoint and return its data cursor."""
-        payload = torch.load(Path(path), map_location="cpu", weights_only=False)
+        # Checkpoints contain only tensors and JSON-like primitive values;
+        # never enable arbitrary pickle execution during resume.
+        source = Path(path).expanduser()
+        if source.is_symlink() or not source.is_file():
+            raise FileNotFoundError(source)
+        payload = torch.load(source, map_location="cpu", weights_only=True)
         if not isinstance(payload, dict) or payload.get("format") != self.CHECKPOINT_FORMAT:
             raise ValueError("unsupported conversation training checkpoint")
         if payload.get("fingerprint") != self.fingerprint:

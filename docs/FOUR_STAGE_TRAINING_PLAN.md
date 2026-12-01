@@ -195,3 +195,23 @@ tasks. Monitor held-out regressions, calibration, behavior and data leakage.
 
 This plan is an engineering roadmap, not a claim that the four training stages
 have already produced a trained assistant.
+
+
+## Integrated QZ1 40M implementation status
+
+The integrated `QZ1BrainMemory40M` path is separate from the earlier `qmini` non-verbal Brain / LanguageBridge path described above. The current CPU-first implementation in `qz1_training` has these additional capabilities:
+
+| Stage | Current 40M implementation | Remaining gate |
+|---|---|---|
+| Stage 1 | CPU FP32 language trainer, 128-token TBPTT chunks, recurrent memory carry, assistant-only next-token loss, held-out validation, strict resume | Approved English train/validation corpus and completed measured run |
+| Stage 2 | ExactScratchpad + separate Python int/Fraction oracle; token-aligned action/opcode/register supervision; teacher-forced exact-number memory injection after CALL_ALU; strict-resume Stage-2 checkpoint | Curated human-checked trace corpus; split by problem template; command/operand/result accuracy; boolean feedback encoder |
+| Stage 3 | Bounded 4–8 candidate rejection helper with max THINK/ALU budgets and mandatory independent verifier | Model-native structured trajectory generator, broader independent logic verifiers, calibration and accuracy-vs-compute curves |
+| Stage 4 | CPU diagonal-Fisher replay consolidation, disjoint prompt-fingerprinted anchors, before/after anchor gate and full rollback | Explicit online replay collection and caller-controlled wake/sleep scheduling; long-running forgetting/regression evaluation |
+
+The Stage-2 trace format expects `input_ids` plus explicit token-position labels. The verifier executes each ALU operation in the closed scratchpad and checks the answer against a separate exact Python oracle before the trainer will accept it. The current numeric feedback encoder supports integers and rational values, but not boolean result injection.
+
+The Stage-3 helper is deliberately generator-agnostic. The existing 40M chat wrapper still generates ordinary text; it does not yet emit a structured multi-step candidate trace suitable for rejection sampling. Do not describe Stage 3 as end-to-end autonomous reasoning.
+
+The Stage-4 consolidator is an explicit operation over caller-supplied replay and anchor batches. It is not a hidden online scheduler. It snapshots trainable parameters and Fisher state, rejects overlapping wake/anchor prompts, measures the same anchors before and after, and restores the full snapshot when the allowed anchor-loss increase is exceeded.
+
+All four stages still require real, licensed data and a completed CPU training run. A passing CI suite establishes implementation contracts only; it does not establish useful conversational quality, controller accuracy, mobile performance or absence of forgetting.

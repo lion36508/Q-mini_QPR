@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Smoke tests for the advanced GridWorld policy-training utilities."""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
+
+ROOT = Path(__file__).resolve().parents[1]
+if torch is not None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import train_qz1_advanced_gridworld as trainer
+    finally:
+        sys.path.pop(0)
+else:
+    trainer = None
+
+
+@unittest.skipIf(torch is None, "optional PyTorch training extra is not installed")
+class QZ1GridWorldTrainingUtilityTests(unittest.TestCase):
+    def test_episode_loss_is_finite_and_backpropagates(self):
+        log_probs = [
+            torch.tensor(-0.7, requires_grad=True),
+            torch.tensor(-0.4, requires_grad=True),
+            torch.tensor(-0.2, requires_grad=True),
+        ]
+        entropies = [
+            torch.tensor(1.1, requires_grad=True),
+            torch.tensor(1.0, requires_grad=True),
+            torch.tensor(0.9, requires_grad=True),
+        ]
+        values = [
+            torch.tensor(0.0, requires_grad=True),
+            torch.tensor(0.1, requires_grad=True),
+            torch.tensor(0.2, requires_grad=True),
+        ]
+        result = {
+            "log_probabilities": log_probs,
+            "entropies": entropies,
+            "values": values,
+            "rewards": [-0.01, -0.01, 1.0],
+        }
+        loss, returns, predictions = trainer._episode_loss(
+            result, discount=0.99, entropy_weight=0.01, value_weight=0.5
+        )
+        self.assertTrue(torch.isfinite(loss))
+        self.assertEqual(tuple(returns.shape), (3,))
+        self.assertEqual(tuple(predictions.shape), (3,))
+        loss.backward()
+        self.assertTrue(all(item.grad is not None for item in log_probs))
+        self.assertTrue(all(item.grad is not None for item in values))
+
+    def test_device_selection_never_silently_fakes_cuda(self):
+        self.assertEqual(trainer._select_device("cpu").type, "cpu")
+        if not torch.cuda.is_available():
+            with self.assertRaises(RuntimeError):
+                trainer._select_device("cuda")
+
+    def test_auto_device_matches_actual_cuda_visibility(self):
+        selected = trainer._select_device("auto")
+        self.assertEqual(selected.type, "cuda" if torch.cuda.is_available() else "cpu")
+
+
+if __name__ == "__main__":
+    unittest.main()

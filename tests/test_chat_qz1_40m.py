@@ -21,14 +21,28 @@ class QZ1ChatSessionPathTests(unittest.TestCase):
             root = Path(directory)
             package = root / "QZ1-40M-Model"
             package.mkdir()
+            training = root / "QZ1-Training"
+            training.mkdir()
             outside = resolve_session_state_path(
-                package, root / "QZ1-user-session.pt"
+                package, training, root / "QZ1-user-session.pt"
             )
             self.assertEqual(outside, root / "QZ1-user-session.pt")
 
-            with self.assertRaisesRegex(ValueError, "outside the model package"):
+            with self.assertRaisesRegex(ValueError, "outside both"):
                 resolve_session_state_path(
-                    package, package / "checkpoints" / "latest_checkpoint.pt"
+                    package, training, package / "checkpoints" / "latest_checkpoint.pt"
+                )
+
+    def test_session_state_must_be_outside_training_workspace_too(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "package"
+            training = root / "training"
+            package.mkdir()
+            training.mkdir()
+            with self.assertRaisesRegex(ValueError, "outside both"):
+                resolve_session_state_path(
+                    package, training, training / "checkpoints" / "session.pt"
                 )
 
     def test_session_state_rejects_directory_target(self):
@@ -39,7 +53,7 @@ class QZ1ChatSessionPathTests(unittest.TestCase):
             target = root / "session-directory"
             target.mkdir()
             with self.assertRaises(IsADirectoryError):
-                resolve_session_state_path(package, target)
+                resolve_session_state_path(package, None, target)
 
 
 if __name__ == "__main__":

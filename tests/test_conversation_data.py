@@ -14,7 +14,7 @@ except ModuleNotFoundError as exc:
 from qz1.conversation_tokenizer import IGNORE_INDEX, ByteConversationTokenizer
 
 if torch is not None:
-    from qz1.conversation_data import collate_conversations, iter_conversation_jsonl
+    from qz1_training.conversation_data import collate_conversations, iter_conversation_jsonl
 
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")

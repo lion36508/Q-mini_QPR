@@ -70,9 +70,26 @@ def _tracked_source_files(root: Path) -> list[Path]:
 
     excluded_parts = {".git", ".venv", "__pycache__", "build", "dist"}
     selected = []
+    training_only_paths = {
+        "src/qz1/training.py",
+        "src/qz1/cognitive_training.py",
+        "src/qz1/data.py",
+        "src/qz1/tokenizer.py",
+        "src/qz1/conversation_data.py",
+        "src/qz1/conversation_training.py",
+    }
     for relative in sorted(set(relative_paths)):
         candidate = Path(relative)
-        if any(part in excluded_parts for part in candidate.parts):
+        is_model_source = (
+            relative.startswith("src/qz1/")
+            and relative not in training_only_paths
+            and candidate.suffix in (".py", ".typed")
+        )
+        is_license = relative == "LICENSE"
+        if (
+            any(part in excluded_parts for part in candidate.parts)
+            or not (is_model_source or is_license)
+        ):
             continue
         source = root / candidate
         if source.is_file():
@@ -169,6 +186,10 @@ def build_package(
         # later by a separately validated training runtime.
         torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
         model = build_qz1_40m_model(seed=seed)
+        if any(parameter.device.type != "cpu" for parameter in model.parameters()):
+            raise RuntimeError("model builder must create every model parameter on CPU")
+        if any(parameter.dtype != torch.float32 for parameter in model.parameters()):
+            raise RuntimeError("initial model package must use FP32 weights")
         parameter_count = model.parameter_count()
         if not MINIMUM_PARAMETERS <= parameter_count <= MAXIMUM_PARAMETERS:
             raise RuntimeError(
@@ -179,6 +200,8 @@ def build_package(
         config_payload = {
             "format": "qz1-brain-memory-model-config-v1",
             "architecture": "QZ1-Brain-Memory-40M",
+            "build_device": "cpu",
+            "initial_weight_dtype": "float32",
             "target_parameters": TARGET_PARAMETERS,
             "actual_parameters": parameter_count,
             "parameter_tolerance": [MINIMUM_PARAMETERS, MAXIMUM_PARAMETERS],
@@ -211,72 +234,18 @@ def build_package(
         _write_json(package / "model_config.json", config_payload)
         tokenizer.save(package / "tokenizer.json")
 
+        # This is a model-only initializer: no optimizer, scheduler, RNG,
+        # dataset identity, or training cursor is stored in the model artifact.
         checkpoint = {
-            "format": "qz1-brain-memory-initial-checkpoint-v1",
+            "format": "qz1-brain-memory-initial-weights-v1",
             "architecture": "QZ1-Brain-Memory-40M",
             "model_config": config_payload["model_config"],
             "parameter_count": parameter_count,
             "seed": seed,
-            "trained": False,
-            "global_step": 0,
             "tokenizer_fingerprint": tokenizer.fingerprint,
-            "dataset_fingerprint": None,
             "model_state": model.state_dict(),
-            "optimizer_state": None,
-            "scheduler_state": None,
-            "resume_note": (
-                "Initialization checkpoint only. Create an optimizer and a "
-                "dataset fingerprint when the first real training run begins."
-            ),
         }
         torch.save(checkpoint, package / "initial_checkpoint.pt")
-
-        data_dir = package / "data"
-        data_dir.mkdir()
-        _write_json(data_dir / "dataset_manifest.json", {
-            "format": "qz1-dataset-manifest-v1",
-            "datasets": [],
-            "status": "no_training_corpus_supplied",
-            "policy": "Only add licensed, provenance-tracked, validated data.",
-        })
-        (data_dir / "README.md").write_text(
-            "# Training data\n\n"
-            "No synthetic or placeholder training examples are bundled. Add "
-            "licensed English conversations as UTF-8 JSONL with one record per "
-            "conversation. Each record has one messages array containing role "
-            "and content fields for each message.\n\n"
-            'Example: {"messages":[{"role":"user","content":"Hi"},'
-            '{"role":"assistant","content":"Hello."}]}\n\n'
-            "Record source, license, version, split policy, and SHA-256 in "
-            "dataset_manifest.json before training. Use the environment-free "
-            "reader qz1.conversation_data.iter_conversation_jsonl and "
-            "collate_conversations.\n",
-            encoding="utf-8",
-        )
-
-        _write_json(package / "training_config.json", {
-            "stage": "stage-1-language-initialization",
-            "optimizer": "AdamW",
-            "learning_rate": 0.0003,
-            "lr_schedule": "linear_warmup_cosine_decay",
-            "warmup_steps": 100,
-            "min_learning_rate_ratio": 0.1,
-            "weight_decay": 0.01,
-            "gradient_clip_norm": 1.0,
-            "gradient_accumulation_steps": 1,
-            "chunk_tokens": 128,
-            "precision": "fp32",
-            "require_cognitive_targets": False,
-            "conversation_loss": "assistant_only_next_token_cross_entropy",
-            "validation_required": True,
-            "train_shuffle": "deterministic bounded-buffer shuffle",
-            "shuffle_buffer_size": 1024,
-            "default_seed": seed,
-            "state_policy": "carry recurrent memory across chunks; reset at each new conversation",
-            "accelerator": "selected later; package initialization is CPU-only",
-            "tpu_backend": "TorchTPU via torch_tpu; device type is tpu",
-            "tpu_status": "requires a forward/backward/update and checkpoint smoke test on the actual Colab TPU runtime",
-        })
 
         (package / "MODEL_CARD.md").write_text(
             "# QZ1 Brain + Internal Memory — 40M\n\n"
@@ -304,7 +273,7 @@ def build_package(
             "about 512 KiB per active conversation in FP32.\n\n"
             "The initial checkpoint is FP32 and was initialized on CPU. The "
             "package includes a source snapshot, configuration, tokenizer, "
-            "data manifest, tests and training code from this repository.\n",
+            "model code and runtime source only. Training datasets, optimizer state, reports and training checkpoints live in a separate PyTorch training workspace.\n",
             encoding="utf-8",
         )
 
@@ -315,11 +284,6 @@ def build_package(
         file_hashes = {}
         for path in sorted(item for item in package.rglob("*") if item.is_file()):
             relative = path.relative_to(package).as_posix()
-            # Dataset manifests are deliberately mutable: users add
-            # provenance entries when they supply licensed train/validation
-            # corpora. Their data files are verified by the training CLI.
-            if relative == "data/dataset_manifest.json":
-                continue
             file_hashes[relative] = _sha256(path)
 
         manifest = {
@@ -332,9 +296,15 @@ def build_package(
             "seed": seed,
             "parameter_count": parameter_count,
             "target_parameter_count": TARGET_PARAMETERS,
+            "build_device": "cpu",
+            "initial_weight_dtype": "float32",
             "tokenizer_fingerprint": tokenizer.fingerprint,
-            "dataset_count": 0,
             "source_snapshot_file_count": len(copied),
+            "training_system": {
+                "included": False,
+                "framework": "PyTorch",
+                "location": "separate qz1_training package and training workspace",
+            },
             "file_sha256": file_hashes,
             "components": model.component_manifest(),
         }
@@ -344,7 +314,6 @@ def build_package(
             path for path in package.rglob("*")
             if path.is_file()
             and path.name != "SHA256SUMS"
-            and path.relative_to(package).as_posix() != "data/dataset_manifest.json"
         )
         sums = "".join(
             f"{_sha256(path)}  {path.relative_to(package).as_posix()}\n"

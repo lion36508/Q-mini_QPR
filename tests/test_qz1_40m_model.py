@@ -25,6 +25,8 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
     def test_default_model_is_approximately_40m_and_tied(self):
         model = build_qz1_40m_model(seed=99)
         count = model.parameter_count()
+        self.assertTrue(all(parameter.device.type == "cpu" for parameter in model.parameters()))
+        self.assertTrue(all(parameter.dtype == torch.float32 for parameter in model.parameters()))
         self.assertGreaterEqual(count, MINIMUM_PARAMETERS)
         self.assertLessEqual(count, MAXIMUM_PARAMETERS)
         self.assertEqual(count, EXPECTED_PARAMETER_COUNT)
@@ -33,6 +35,36 @@ class QZ1BrainMemory40MTests(unittest.TestCase):
         self.assertEqual(model.config.num_layers, 16)
         self.assertGreater(model.memory_state_bytes_per_stream_fp32, 0)
         self.assertFalse(model.component_manifest()["environment"]["included"])
+
+    def test_builder_forces_cpu_even_when_global_default_device_is_not_cpu(self):
+        if not hasattr(torch, "set_default_device"):
+            self.skipTest("this PyTorch version has no set_default_device")
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=32,
+            num_layers=1,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            register_count=4,
+            numeric_max_digits=8,
+            tie_embeddings=True,
+        )
+        original_device = torch.get_default_device()
+        try:
+            torch.set_default_device("meta")
+            model = build_qz1_40m_model(
+                seed=901,
+                config=config,
+                enforce_40m_budget=False,
+            )
+            self.assertTrue(all(
+                parameter.device.type == "cpu"
+                for parameter in model.parameters()
+            ))
+        finally:
+            torch.set_default_device(original_device)
 
     def test_memory_state_is_explicit_and_resettable(self):
         config = QMiniLDLV4Config(

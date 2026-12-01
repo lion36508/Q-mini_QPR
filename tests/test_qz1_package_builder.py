@@ -17,6 +17,9 @@ if torch is not None:
     from qz1.brain_memory_40m import MAXIMUM_PARAMETERS, MINIMUM_PARAMETERS
     from qz1.package_integrity import verify_package_integrity
     from qz1.generation_40m import load_qz1_model_from_package
+    from scripts.init_qz1_40m_training_workspace import initialize_workspace
+    from qz1_training.checkpoints import export_model_weights
+    from qz1_training.inference import load_trained_qz1_model
 
 
 @unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
@@ -62,14 +65,10 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 "initial_checkpoint.pt",
                 "model_config.json",
                 "tokenizer.json",
-                "training_config.json",
                 "manifest.json",
                 "MODEL_CARD.md",
                 "SHA256SUMS",
-                "data/dataset_manifest.json",
                 "source_snapshot/src/qz1/brain_memory_40m.py",
-                "source_snapshot/scripts/train_qz1_40m_conversations.py",
-                "source_snapshot/scripts/chat_qz1_40m.py",
                 "source_snapshot/src/qz1/package_integrity.py",
             )
             for relative in required:
@@ -77,26 +76,64 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                     self.assertTrue((folder / relative).is_file())
 
             manifest = json.loads((folder / "manifest.json").read_text())
+            model_config = json.loads((folder / "model_config.json").read_text())
+            self.assertEqual(model_config["build_device"], "cpu")
+            self.assertEqual(model_config["initial_weight_dtype"], "float32")
+            self.assertEqual(manifest["build_device"], "cpu")
+            self.assertEqual(manifest["initial_weight_dtype"], "float32")
             self.assertEqual(manifest["package_status"], "initialized_not_trained")
             self.assertEqual(manifest["parameter_count"], parameter_count)
-            self.assertEqual(manifest["dataset_count"], 0)
             self.assertFalse(manifest["components"]["environment"]["included"])
 
-            dataset_manifest = json.loads(
-                (folder / "data/dataset_manifest.json").read_text()
+            self.assertFalse((folder / "training_config.json").exists())
+            self.assertFalse((folder / "data").exists())
+            self.assertFalse((folder / "source_snapshot" / "src" / "qz1_training").exists())
+            self.assertFalse(
+                (folder / "source_snapshot" / "scripts" / "train_qz1_40m_conversations.py").exists()
             )
-            self.assertEqual(dataset_manifest["datasets"], [])
-            self.assertEqual(dataset_manifest["status"], "no_training_corpus_supplied")
+            self.assertFalse(
+                (folder / "source_snapshot" / "scripts" / "chat_qz1_40m.py").exists()
+            )
+            self.assertFalse((folder / "source_snapshot" / "tests").exists())
+            self.assertFalse((folder / "source_snapshot" / "docs").exists())
+            self.assertFalse((folder / "source_snapshot" / "scripts").exists())
+            self.assertFalse((folder / "source_snapshot" / "README.md").exists())
+            self.assertFalse((folder / "source_snapshot" / "pyproject.toml").exists())
+            self.assertFalse((folder / "source_snapshot" / "src" / "qmini").exists())
+            for training_source in (
+                "training.py",
+                "cognitive_training.py",
+                "data.py",
+                "tokenizer.py",
+                "conversation_data.py",
+                "conversation_training.py",
+            ):
+                self.assertFalse(
+                    (folder / "source_snapshot" / "src" / "qz1" / training_source).exists(),
+                    training_source,
+                )
+            self.assertFalse(manifest["training_system"]["included"])
+            self.assertEqual(manifest["training_system"]["framework"], "PyTorch")
 
             checkpoint = torch.load(
                 folder / "initial_checkpoint.pt",
                 map_location="cpu",
                 weights_only=True,
             )
-            self.assertIs(checkpoint["trained"], False)
-            self.assertEqual(checkpoint["global_step"], 0)
+            self.assertEqual(
+                checkpoint["format"], "qz1-brain-memory-initial-weights-v1"
+            )
             self.assertEqual(checkpoint["parameter_count"], parameter_count)
-            self.assertIsNone(checkpoint["optimizer_state"])
+            self.assertTrue(all(
+                tensor.device.type == "cpu" and tensor.dtype == torch.float32
+                for tensor in checkpoint["model_state"].values()
+                if tensor.is_floating_point()
+            ))
+            for training_key in (
+                "trained", "global_step", "dataset_fingerprint",
+                "optimizer_state", "scheduler_state", "data_cursor",
+            ):
+                self.assertNotIn(training_key, checkpoint)
             self.assertEqual(
                 checkpoint["tokenizer_fingerprint"],
                 manifest["tokenizer_fingerprint"],
@@ -136,6 +173,58 @@ class QZ1PackageBuilderTests(unittest.TestCase):
             )
             self.assertEqual(loaded_tokenizer.fingerprint, manifest["tokenizer_fingerprint"])
 
+            # Training artifacts live in a separate workspace. Only a
+            # weights-only export crosses back into model inference.
+            training_dir = initialize_workspace(
+                output.parent / "QZ1-40M-Training",
+                model_package=folder,
+            )
+            latest_weights = (
+                training_dir / "checkpoints" / "latest_model_weights.pt"
+            )
+            weights_digest = export_model_weights(
+                loaded_model,
+                latest_weights,
+                step=1,
+                tokenizer_fingerprint=loaded_tokenizer.fingerprint,
+            )
+            training_status = {
+                "format": "qz1-training-status-v1",
+                "status": "training_in_progress",
+                "model_package_manifest_sha256": hashlib.sha256((folder / "manifest.json").read_bytes()).hexdigest(),
+                "tokenizer_fingerprint": loaded_tokenizer.fingerprint,
+                "device": "cpu",
+                "precision": "float32",
+                "latest_model_weights": "checkpoints/latest_model_weights.pt",
+                "latest_model_weights_sha256": weights_digest,
+                "latest_model_weights_step": 1,
+            }
+            (training_dir / "training_status.json").write_text(
+                json.dumps(training_status), encoding="utf-8"
+            )
+            resumed_model, resumed_tokenizer, resumed_metadata = (
+                load_trained_qz1_model(folder, training_dir)
+            )
+            self.assertTrue(resumed_metadata["trained"])
+            self.assertFalse(resumed_metadata["validated"])
+            self.assertEqual(resumed_metadata["weights_kind"], "latest")
+            self.assertEqual(resumed_metadata["step"], 1)
+            self.assertEqual(
+                resumed_tokenizer.fingerprint, loaded_tokenizer.fingerprint
+            )
+            self.assertEqual(
+                resumed_model.session_fingerprint,
+                resumed_metadata["session_fingerprint"],
+            )
+
+            # A tampered export must never be accepted by the inference loader.
+            training_status["latest_model_weights_sha256"] = "0" * 64
+            (training_dir / "training_status.json").write_text(
+                json.dumps(training_status), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                load_trained_qz1_model(folder, training_dir)
+
             checksum_lines = (folder / "SHA256SUMS").read_text(
                 encoding="utf-8"
             ).splitlines()
@@ -143,30 +232,25 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 (folder / "manifest.json").read_bytes()
             ).hexdigest()
             self.assertIn(f"{manifest_hash}  manifest.json", checksum_lines)
-            self.assertNotIn("data/dataset_manifest.json", manifest["file_sha256"])
-            self.assertNotIn(
-                "data/dataset_manifest.json",
+            # The manifest excludes its own hash to avoid a recursive
+            # digest; the separate release checksum file includes it.
+            self.assertNotIn("manifest.json", manifest["file_sha256"])
+            self.assertIn(
+                "manifest.json",
                 [line.split("  ", 1)[1] for line in checksum_lines],
             )
 
-            # Adding approved corpus provenance later must not invalidate the
-            # immutable build files, but the training entry point still checks
-            # each dataset file against this mutable manifest.
-            dataset_manifest["status"] = "approved"
-            dataset_manifest["datasets"] = [{
-                "file": "train.jsonl",
-                "source": "https://example.invalid/dataset",
-                "license": "CC-BY-4.0",
-                "version": "test-v1",
-                "split": "train",
-                "sha256": "0" * 64,
-            }]
-            (folder / "data/dataset_manifest.json").write_text(
-                json.dumps(dataset_manifest), encoding="utf-8"
-            )
-            self.assertEqual(
-                verify_package_integrity(folder)["status"], "verified"
-            )
+            unexpected_training_file = folder / "training_status.json"
+            unexpected_training_file.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "training assets must remain outside"):
+                verify_package_integrity(folder)
+            unexpected_training_file.unlink()
+
+            untracked_file = folder / "extra.txt"
+            untracked_file.write_text("not in manifest", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "untracked files"):
+                verify_package_integrity(folder)
+            untracked_file.unlink()
 
             with (folder / "model_config.json").open("a", encoding="utf-8") as handle:
                 handle.write(" ")

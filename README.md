@@ -146,15 +146,27 @@ follow-on work. See
 
 ## Integrated 40M Brain + Internal Memory model
 
-The `qz1.brain_memory_40m.QZ1BrainMemory40M` target integrates the causal recurrent Brain, trainable Block-Cayley-Delta memory, language head, cognitive controller, and exact-number encoder into one approximately 40M-parameter checkpoint. The runtime fast state is explicit and caller-owned; reset it between independent conversations. The Environment remains external and is not part of this package.
+The `qz1.brain_memory_40m.QZ1BrainMemory40M` target integrates the causal recurrent Brain, trainable Block-Cayley-Delta memory, language head, cognitive controller, and exact-number encoder into one approximately 40M-parameter model. Its runtime fast state is explicit and caller-owned; reset it between independent conversations. The Environment remains external.
 
-`scripts/build_qz1_40m_package.py` builds the model on CPU and writes a complete source/config/tokenizer/checkpoint package plus ZIP archive. The initial checkpoint is marked untrained and the dataset manifest is empty until a licensed corpus is supplied. See [the 40M Brain + Memory package guide](docs/QZ1_BRAIN_MEMORY_40M.md) for the Colab/Drive commands and Stage-1 conversation trainer.
+`scripts/build_qz1_40m_package.py` initializes and packages the model on **CPU only**. The model package contains no trainer, optimizer, dataset, training status or training checkpoints. See [the 40M model/training guide](docs/QZ1_BRAIN_MEMORY_40M.md).
 
-## 40M chat inference and training
+## 40M model and separate PyTorch training system
 
-The opt-in `qz1.generation_40m.QZ1BrainMemoryGenerator` provides a conversation prompt format and autoregressive text generation with a versioned recurrent-memory state. Carry that state only within the same conversation; reset it for each new user/session. The `scripts/chat_qz1_40m.py` CLI loads only trusted trained checkpoints (unless an explicit untrained smoke-test flag is supplied). The training entry point requires distinct, approved train and validation JSONL files, audits duplicate/overlapping conversations, and writes latest and best-validation checkpoints. See [the 40M model guide](docs/QZ1_BRAIN_MEMORY_40M.md) for the chat API, CLI, Colab Drive builder, native TorchTPU smoke test and validation workflow.
+The model/runtime code lives in `src/qz1/`. Its one-way-separated Stage-1 training package lives in `src/qz1_training/`: the trainer imports the model, while the model never imports the trainer. Initialize a separate workspace with `scripts/init_qz1_40m_training_workspace.py`; training data, optimizer checkpoints, validation reports and exported inference weights stay there. The Stage-1 trainer is CPU-only FP32 and rejects data without approved provenance, license and SHA-256 metadata.
 
-The default 40M checkpoint is an initialization, not a trained assistant. The chat API can exercise the runtime contract before training, but its output is not meaningful until real licensed conversation training and held-out evaluation are complete.
+The optional `scripts/import_oasst1_english.py` data importer pulls the official Apache-2.0 OpenAssistant OASST1 dataset at a pinned revision, filters to reviewed English, non-synthetic, non-deleted and PII/safety-clean messages, rebuilds full conversation paths, and writes train/validation JSONL only inside the training workspace. Install `.[data-import]`; use `--approve` only after reviewing the import report. See [the OASST1 and CPU training instructions](docs/QZ1_BRAIN_MEMORY_40M.md).
+
+The `scripts/chat_qz1_40m.py` CLI loads only a weights-only model export from the training workspace, not the optimizer/RNG checkpoint. It prefers validated weights and blocks the step-zero random initialization unless an explicit smoke-test flag is supplied.
+
+The separate training package also contains the next stages: `qz1_training.alu_traces` verifies each Stage-2 ALU event with both ExactScratchpad and a Python integer/Fraction oracle; `QZ1CognitiveTraceTrainer` trains controller heads and teacher-forces the verified numeric result into memory; `bounded_verified_rejection_sample` enforces a 4–8 candidate budget and an independent verifier; and `QZ1SleepConsolidator` performs explicit CPU replay updates with disjoint anchors and full rollback. Stage 3 still needs a model-native structured trajectory generator, and Stage 4 requires a caller-managed replay/anchor schedule.
+
+The default 40M checkpoint is an initialization, not a trained assistant. No approved conversation or cognitive-trace corpus or completed training run is currently included; model quality must be established with real licensed English data and held-out evaluation. See [the 40M four-stage training gates](docs/FOUR_STAGE_TRAINING_PLAN.md).
+## QZ1 adaptive AI runtime: event goals, memory and correction capture
+
+The optional CPU chat wrapper in `scripts/chat_qz1_agent.py` attaches the existing 40M Brain to an event-triggered AI goal engine and an opt-in append-only memory log. The goal engine prioritizes the user's active task, truthfulness, relevant experience, correction review and resource limits. Its hard boundaries reject biological survival/reproduction drives, shutdown resistance, self-replication and action outside authorization.
+
+Long-term memory is stored separately from model and training artifacts. User corrections remain pending until inspected and explicitly confirmed; pending corrections are not recalled as trusted memory. `/export-learning` exports only confirmed corrections into a messages-only JSONL file with a SHA-256 sidecar marked pending manual review. Export does not approve training data or change model weights. See [the QZ1 adaptive agent runtime guide](docs/QZ1_AGENT_RUNTIME.md).
+
 ## Phase 1 standalone non-verbal Brain
 
 The separate `qmini` package provides a numeric Sensory/Motor socket and
@@ -198,6 +210,8 @@ The v4 slice adds an optional power-law-inspired P-pole memory bank (`power_law_
 | src/qz1/cognitive_training.py | Supervised action/opcode/register and uncertainty/residual objectives |
 | src/qz1/v4.py | Attention-free Q-Mini-LDL v4 model wrapper and Nano configuration |
 | src/qz1/runtime.py | Typed ALU dispatch and internal agenda runtime |
+| src/qz1/agent_runtime_40m.py | Event-triggered AI drives, opt-in episodic memory and verified correction capture/export |
+| scripts/chat_qz1_agent.py | CPU chat wrapper for the same 40M Brain with persistent user-controlled memory |
 | src/qz1/qz1_unified_manifold.py | QZ1-CGCM unified cognitive-manifold model (optional PyTorch) |
 | src/qz1/training.py | Gradient accumulation, optimizer/scheduler, atomic strict-resume checkpoints |
 | tests/ | Automated unit and boundary tests |

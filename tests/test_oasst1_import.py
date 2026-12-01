@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: Apache-2.0
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.import_oasst1_english import (
+    SAFETY_LABELS,
+    _row_is_usable,
+    build_conversation_paths,
+    resolve_huggingface_cache_dir,
+)
+
+
+def row(message_id, parent_id, role, content, *, rank=None, lang="en",
+        synthetic=False, deleted=False, review_result=True, labels=None):
+    if labels is None:
+        labels = {
+            "name": list(SAFETY_LABELS) + ["quality"],
+            "value": [0.0] * len(SAFETY_LABELS) + [0.9],
+        }
+    return {
+        "message_id": message_id,
+        "parent_id": parent_id,
+        "message_tree_id": "tree-a",
+        "role": role,
+        "text": content,
+        "lang": lang,
+        "synthetic": synthetic,
+        "deleted": deleted,
+        "review_result": review_result,
+        "tree_state": "ready_for_export",
+        "rank": rank,
+        "labels": labels,
+        "detoxify": {
+            "toxicity": 0.001, "severe_toxicity": 0.0001,
+            "obscene": 0.001, "identity_attack": 0.0001,
+            "insult": 0.001, "threat": 0.0001,
+            "sexual_explicit": 0.0001,
+        },
+        "created_date": f"2023-01-01T00:00:0{len(message_id)}+00:00",
+    }
+
+
+class OASST1EnglishImporterTests(unittest.TestCase):
+    def test_colab_cache_override_uses_local_disk_directory(self):
+        with tempfile.TemporaryDirectory() as training_root, tempfile.TemporaryDirectory() as local_cache:
+            with patch.dict(os.environ, {"QZ1_HF_CACHE_DIR": local_cache}):
+                resolved = resolve_huggingface_cache_dir(Path(training_root))
+            self.assertEqual(resolved, Path(local_cache).resolve())
+            self.assertTrue(resolved.is_dir())
+
+    def test_default_cache_stays_inside_training_workspace(self):
+        with tempfile.TemporaryDirectory() as training_root:
+            with patch.dict(os.environ, {}, clear=True):
+                resolved = resolve_huggingface_cache_dir(Path(training_root))
+            self.assertEqual(
+                resolved,
+                (Path(training_root) / "cache" / "huggingface").resolve(),
+            )
+
+    def test_huggingface_cache_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            link = workspace / "cache-link"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks are unavailable: {exc}")
+            with patch.dict(os.environ, {"QZ1_HF_CACHE_DIR": str(link)}):
+                with self.assertRaisesRegex(ValueError, "cannot be a symlink"):
+                    resolve_huggingface_cache_dir(workspace)
+
+    def test_uses_only_clean_english_human_reviewed_best_answer_paths(self):
+        rows = [
+            row("u1", None, "prompter", "  Hello  "),
+            row("a1", "u1", "assistant", "Hello there.", rank=0),
+            row("a2", "u1", "assistant", "Lower ranked answer.", rank=1),
+            row("u2", "a1", "prompter", "Can you help?"),
+            row("a3", "u2", "assistant", "Yes, I can help.", rank=0),
+            row("u-hi", None, "prompter", "नमस्ते", lang="hi"),
+            row("u-synth", None, "prompter", "synthetic", synthetic=True),
+            row("u-deleted", None, "prompter", "deleted", deleted=True),
+            row("u-unreviewed", None, "prompter", "unreviewed", review_result=False),
+            row(
+                "u-pii", None, "prompter", "unsafe",
+                labels={
+                    "name": list(SAFETY_LABELS),
+                    "value": [
+                        1.0 if name == "pii" else 0.0
+                        for name in SAFETY_LABELS
+                    ],
+                },
+            ),
+        ]
+        conversations, report = build_conversation_paths(rows)
+        self.assertEqual(len(conversations), 1)
+        self.assertEqual(conversations[0]["messages"], [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Hello there."},
+            {"role": "user", "content": "Can you help?"},
+            {"role": "assistant", "content": "Yes, I can help."},
+        ])
+        self.assertEqual(report["exported_conversations"], 1)
+        self.assertEqual(report["eligible_english_messages"], 4)
+
+    def test_published_oasst_schema_without_fails_task_is_accepted(self):
+        # The official OASST1 label sequence does not guarantee a
+        # "fails_task" entry. A reviewed row must not be discarded merely
+        # because that optional/non-canonical label is absent.
+        names = [
+            "spam", "lang_mismatch", "pii", "not_appropriate",
+            "hate_speech", "sexual_content", "quality", "toxicity",
+            "humor", "creativity", "violence",
+        ]
+        candidate = row(
+            "oasst-schema", None, "prompter", "Hello",
+            labels={"name": names, "value": [0.0] * len(names)},
+        )
+        self.assertNotIn("fails_task", SAFETY_LABELS)
+        self.assertTrue(_row_is_usable(candidate))
+
+    def test_actual_oasst_nested_label_schema_is_supported(self):
+        nested = {
+            name: {"value": 0.0, "count": 3}
+            for name in SAFETY_LABELS
+        }
+        candidate = row("u1", None, "prompter", "Clean English prompt", labels=nested)
+        self.assertTrue(_row_is_usable(candidate))
+        candidate["labels"]["pii"] = {"value": 1.0, "count": 3}
+        self.assertFalse(_row_is_usable(candidate))
+
+    def test_detoxify_scores_above_threshold_fail_closed(self):
+        candidate = row("u1", None, "prompter", "Potentially unsafe")
+        candidate["detoxify"]["threat"] = 0.2
+        self.assertFalse(_row_is_usable(candidate))
+        candidate = row("u2", None, "prompter", "Clean")
+        candidate["detoxify"]["toxicity"] = 0.2
+        self.assertFalse(_row_is_usable(candidate))
+
+    def test_missing_safety_labels_fail_closed(self):
+        candidate = row("u1", None, "prompter", "Hi", labels={})
+        self.assertFalse(_row_is_usable(candidate))
+
+    def test_overlong_paths_are_removed_without_truncation(self):
+        rows = [
+            row("u1", None, "prompter", "Question"),
+            row("a1", "u1", "assistant", "An answer that exceeds the byte token limit.", rank=0),
+        ]
+        conversations, report = build_conversation_paths(
+            rows, max_conversation_tokens=12
+        )
+        self.assertEqual(conversations, [])
+        self.assertEqual(report["overlong_paths_removed"], 1)
+
+    def test_conversation_paths_require_alternating_roles_and_assistant_ending(self):
+        rows = [
+            row("u1", None, "prompter", "Question"),
+            row("a1", "u1", "assistant", "Answer", rank=0),
+            row("a2", "a1", "assistant", "Consecutive assistant", rank=0),
+        ]
+        conversations, report = build_conversation_paths(rows)
+        self.assertEqual(conversations, [])
+        self.assertEqual(report["invalid_paths_removed"], 1)
+
+    def test_duplicate_conversation_paths_are_deduplicated_after_normalization(self):
+        rows = [
+            row("u1", None, "prompter", "Hello"),
+            row("a1", "u1", "assistant", "Welcome", rank=0),
+            row("u2", None, "prompter", "  Hello  "),
+            row("a2", "u2", "assistant", "Welcome  ", rank=0),
+        ]
+        conversations, report = build_conversation_paths(rows)
+        self.assertEqual(len(conversations), 1)
+        self.assertEqual(report["duplicate_paths_removed"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

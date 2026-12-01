@@ -22,31 +22,61 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 import torch
 
-from qz1.brain_memory_40m import QZ1BrainMemory40M
-from qz1.conversation_data import collate_conversations, iter_conversation_jsonl
+from qz1.brain_memory_40m import QZ1BrainMemory40M, build_qz1_40m_model
+from qz1_training.conversation_data import collate_conversations, iter_conversation_jsonl
 from qz1.conversation_tokenizer import ByteConversationTokenizer
 from qz1.package_integrity import sha256_file, verify_package_integrity
-from qz1.conversation_training import (
+from qz1_training.conversation_training import (
     ConversationTrainerConfig,
     QZ1ConversationTrainer,
     evaluate_conversations,
     load_initial_checkpoint,
 )
 from qz1.v4 import QMiniLDLV4Config
+from qz1_training.checkpoints import export_model_weights
+from qz1_training.workspace import (
+    ensure_workspace_directory,
+    verify_workspace_binding,
+    workspace_file_path,
+)
 
 
-def resolve_approved_dataset(package: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
-    data_root = (package / "data").resolve()
+def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
+    if (
+        not isinstance(relative_name, str)
+        or not relative_name
+        or "\\" in relative_name
+        or "\x00" in relative_name
+    ):
+        raise ValueError("dataset filename must be a canonical relative path")
+    relative_path = Path(relative_name)
+    if (
+        relative_path.is_absolute()
+        or any(part in ("", ".", "..") for part in relative_path.parts)
+        or relative_path.as_posix() != relative_name
+    ):
+        raise ValueError("dataset filename must be a canonical relative path")
+    training_root = training_dir.expanduser().resolve()
+    data_path = training_root / "data"
+    if data_path.is_symlink() or not data_path.is_dir():
+        raise ValueError("training workspace data directory must be a real directory inside the workspace")
+    data_root = data_path.resolve()
+    try:
+        data_root.relative_to(training_root)
+    except ValueError as exc:
+        raise ValueError("training workspace data directory escapes the workspace") from exc
     source = (data_root / relative_name).resolve()
     try:
         source.relative_to(data_root)
     except ValueError as exc:
-        raise ValueError("training JSONL must be inside the package data directory") from exc
+        raise ValueError("training JSONL must be inside the separate training workspace data directory") from exc
     if not source.is_file():
         raise FileNotFoundError(source)
 
     digest = sha256_file(source)
     manifest_path = data_root / "dataset_manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("dataset manifest must be a real file inside the training workspace")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("format") != "qz1-dataset-manifest-v1":
         raise ValueError("unsupported dataset manifest")
@@ -73,7 +103,7 @@ def resolve_approved_dataset(package: Path, relative_name: str, *, expected_spli
             f"dataset manifest entry must have split={expected_split!r}, "
             f"not {entry['split']!r}"
         )
-    if entry["sha256"].lower() != digest:
+    if entry["sha256"] != digest:
         raise ValueError("training JSONL SHA-256 does not match dataset manifest")
     return source, digest
 
@@ -211,6 +241,18 @@ def iter_batches(
     max_conversation_tokens: int = 32_768,
 ):
     """Yield deterministic batches; train uses bounded-buffer shuffle."""
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer")
+    if shuffle_seed is not None and (
+        isinstance(shuffle_seed, bool) or not isinstance(shuffle_seed, int)
+    ):
+        raise TypeError("shuffle_seed must be an integer or None")
+    if (
+        isinstance(shuffle_buffer_size, bool)
+        or not isinstance(shuffle_buffer_size, int)
+        or shuffle_buffer_size <= 0
+    ):
+        raise ValueError("shuffle_buffer_size must be a positive integer")
     if (
         isinstance(max_conversation_tokens, bool)
         or not isinstance(max_conversation_tokens, int)
@@ -230,8 +272,6 @@ def iter_batches(
             yield collate_conversations(rows)
         return
 
-    if shuffle_buffer_size <= 0:
-        raise ValueError("shuffle_buffer_size must be positive")
     rng = random.Random(shuffle_seed)
     pending = []
     batch = []
@@ -258,14 +298,34 @@ def iter_batches(
         yield collate_conversations(batch)
 
 
-def write_package_manifest(path: Path, payload: dict) -> None:
-    """Atomically persist package lifecycle status and run provenance."""
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Atomically replace a regular workspace file without predictable temp paths."""
+    if path.is_symlink():
+        raise ValueError(f"workspace output cannot be a symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def write_training_status(path: Path, payload: dict) -> None:
+    """Atomically persist training progress outside the immutable model package."""
+    _atomic_write_text(
+        path,
+        json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n",
+    )
 
 
 def write_validation_record(path: Path, record: dict) -> None:
@@ -291,48 +351,124 @@ def write_validation_record(path: Path, record: dict) -> None:
         raise ValueError("validation record requires a positive epoch")
     records[epoch] = record
 
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        for key in sorted(records):
-            handle.write(json.dumps(records[key], allow_nan=False) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    content = "".join(
+        json.dumps(records[key], allow_nan=False) + "\n"
+        for key in sorted(records)
+    )
+    _atomic_write_text(path, content)
 
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train the QZ1 40M Brain+Memory conversational model."
+        description="Train the QZ1 40M model using a separate CPU-only PyTorch workspace."
     )
-    parser.add_argument("--package", type=Path, required=True)
-    parser.add_argument("--train-jsonl", required=True, help="path relative to PACKAGE/data")
-    parser.add_argument("--validation-jsonl", required=True, help="held-out validation file relative to PACKAGE/data")
-    parser.add_argument("--device", choices=("cpu", "cuda", "tpu"), default="cpu")
-    parser.add_argument("--batch-size", type=int, default=2)
-    parser.add_argument("--epochs", type=int, default=1)
-    parser.add_argument("--save-every", type=int, default=25)
+    parser.add_argument("--model-package", type=Path, required=True)
+    parser.add_argument("--training-dir", type=Path, required=True)
+    parser.add_argument("--train-jsonl", required=True, help="path relative to TRAINING_DIR/data")
+    parser.add_argument("--validation-jsonl", required=True, help="held-out path relative to TRAINING_DIR/data")
+    parser.add_argument("--cpu-threads", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--save-every", type=int, default=None)
     parser.add_argument("--max-steps", type=int, default=None)
-    parser.add_argument("--chunk-size", type=int, default=128)
-    parser.add_argument("--max-conversation-tokens", type=int, default=32_768)
-    parser.add_argument("--learning-rate", type=float, default=3.0e-4)
-    parser.add_argument("--warmup-steps", type=int, default=100)
-    parser.add_argument("--min-learning-rate-ratio", type=float, default=0.1)
-    parser.add_argument("--seed", type=int, default=3407)
-    parser.add_argument("--shuffle-buffer-size", type=int, default=1024)
+    parser.add_argument("--chunk-size", type=int, default=None)
+    parser.add_argument("--max-conversation-tokens", type=int, default=None)
+    parser.add_argument("--learning-rate", type=float, default=None)
+    parser.add_argument("--warmup-steps", type=int, default=None)
+    parser.add_argument("--min-learning-rate-ratio", type=float, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--shuffle-buffer-size", type=int, default=None)
     parser.add_argument("--overwrite-checkpoint", action="store_true")
     return parser.parse_args()
 
 
+def _load_workspace_config(training_dir: Path) -> dict[str, object]:
+    config_path = workspace_file_path(training_dir, "training_config.json")
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            f"{config_path} is missing; initialize the separate training workspace first"
+        )
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(payload, dict)
+        or payload.get("format") != "qz1-training-config-v1"
+        or payload.get("framework") != "PyTorch"
+        or payload.get("device") != "cpu"
+        or payload.get("precision") != "float32"
+    ):
+        raise ValueError("training_config.json must specify CPU-only PyTorch FP32 training")
+    required = (
+        "cpu_threads", "batch_size", "epochs", "save_every", "chunk_size",
+        "max_conversation_tokens", "learning_rate", "warmup_steps",
+        "min_learning_rate_ratio", "seed", "shuffle_buffer_size",
+    )
+    missing = [key for key in required if key not in payload]
+    if missing:
+        raise ValueError("training_config.json is missing: " + ", ".join(missing))
+    integer_fields = (
+        "cpu_threads", "batch_size", "epochs", "save_every", "chunk_size",
+        "max_conversation_tokens", "warmup_steps", "seed", "shuffle_buffer_size",
+    )
+    for name in integer_fields:
+        value = payload[name]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"training_config.json field {name} must be an integer")
+    if (
+        payload["cpu_threads"] <= 0
+        or payload["batch_size"] <= 0
+        or payload["epochs"] <= 0
+        or payload["save_every"] <= 0
+        or payload["chunk_size"] <= 0
+        or payload["max_conversation_tokens"] < 2
+        or payload["warmup_steps"] < 0
+        or payload["shuffle_buffer_size"] <= 0
+    ):
+        raise ValueError("training_config.json contains a non-positive or out-of-range integer")
+    for name in ("learning_rate", "min_learning_rate_ratio"):
+        value = payload[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"training_config.json field {name} must be finite numeric")
+    if payload["learning_rate"] <= 0 or not 0.0 <= payload["min_learning_rate_ratio"] <= 1.0:
+        raise ValueError("training_config.json learning-rate values are out of range")
+    return payload
+
+
 def main() -> int:
     args = _parse_args()
+    model_package = args.model_package.expanduser().resolve()
+    training_dir = args.training_dir.expanduser().resolve()
+    if not model_package.is_dir():
+        raise FileNotFoundError(model_package)
+    if not training_dir.is_dir():
+        raise FileNotFoundError(
+            f"{training_dir} does not exist; initialize it with "
+            "scripts/init_qz1_40m_training_workspace.py"
+        )
+    if (
+        model_package == training_dir
+        or model_package in training_dir.parents
+        or training_dir in model_package.parents
+    ):
+        raise ValueError("model package and training workspace must be separate, non-nested directories")
+
+    workspace_config = _load_workspace_config(training_dir)
+    workspace_binding = verify_workspace_binding(training_dir, model_package)
+    for name in (
+        "cpu_threads", "batch_size", "epochs", "save_every", "chunk_size",
+        "max_conversation_tokens", "learning_rate", "warmup_steps",
+        "min_learning_rate_ratio", "seed", "shuffle_buffer_size",
+    ):
+        if getattr(args, name) is None:
+            setattr(args, name, workspace_config[name])
+
     if (
         args.batch_size <= 0 or args.epochs <= 0 or args.save_every <= 0
         or args.chunk_size <= 0 or args.shuffle_buffer_size <= 0
-        or args.max_conversation_tokens < 2
+        or args.max_conversation_tokens < 2 or args.cpu_threads <= 0
     ):
         raise ValueError(
-            "batch-size, epochs, save-every, chunk-size and shuffle-buffer-size "
-            "must be positive; max-conversation-tokens must be at least 2"
+            "CPU threads, batch size, epochs, save interval, chunk size and "
+            "shuffle buffer must be positive; max conversation tokens must be at least 2"
         )
     if args.max_steps is not None and args.max_steps <= 0:
         raise ValueError("max-steps must be positive when supplied")
@@ -343,51 +479,32 @@ def main() -> int:
         or not 0.0 <= args.min_learning_rate_ratio <= 1.0
     ):
         raise ValueError("min-learning-rate-ratio must be finite and in [0, 1]")
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
+        raise ValueError("learning-rate must be finite and positive")
 
-    package = args.package.expanduser().resolve()
-    if not package.is_dir():
-        raise FileNotFoundError(package)
-    package_integrity = verify_package_integrity(package)
-    if args.device == "tpu":
-        try:
-            import torch_tpu  # noqa: F401 - registers the native TorchTPU device
-        except ImportError as exc:
-            raise RuntimeError(
-                "device=tpu requires the current torch_tpu package in a TPU runtime"
-            ) from exc
-        device = torch.device("tpu")
-        probe = torch.randn(2, 2, device=device)
-        if probe.device.type != "tpu":
-            raise RuntimeError("TorchTPU device probe did not return a TPU tensor")
-    elif args.device == "cuda":
-        if not torch.cuda.is_available():
-            raise RuntimeError("device=cuda requested but CUDA is unavailable")
-        device = torch.device("cuda")
-    else:
-        device = torch.device("cpu")
+    torch.set_num_threads(args.cpu_threads)
+    device = torch.device("cpu")
+    package_integrity = verify_package_integrity(model_package)
 
-    # manifest.json and SHA256SUMS are immutable build-time provenance.
-    # Mutable training progress and checkpoint digests live separately.
+    # The model package is immutable. All mutable training files live under
+    # training_dir and are never written back into model_package.
     package_manifest = json.loads(
-        (package / "manifest.json").read_text(encoding="utf-8")
+        (model_package / "manifest.json").read_text(encoding="utf-8")
     )
     if (
         not isinstance(package_manifest, dict)
         or package_manifest.get("package_name") != "QZ1-Brain-Memory-40M"
-        or package_manifest.get("package_status") not in (
-            "initialized_not_trained",
-            "training_in_progress",
-            "stage1_language_training_complete",
-        )
+        or package_manifest.get("package_status") != "initialized_not_trained"
         or package_manifest.get("components", {}).get("environment", {}).get("included") is not False
+        or package_manifest.get("training_system", {}).get("included") is not False
     ):
         raise ValueError("package manifest is not a valid environment-free QZ1 40M model")
-    tokenizer = ByteConversationTokenizer.load(package / "tokenizer.json")
+    tokenizer = ByteConversationTokenizer.load(model_package / "tokenizer.json")
     dataset_path, train_fingerprint = resolve_approved_dataset(
-        package, args.train_jsonl, expected_split="train"
+        training_dir, args.train_jsonl, expected_split="train"
     )
     validation_path, validation_fingerprint = resolve_approved_dataset(
-        package, args.validation_jsonl, expected_split="validation"
+        training_dir, args.validation_jsonl, expected_split="validation"
     )
     if dataset_path == validation_path or train_fingerprint == validation_fingerprint:
         raise ValueError("training and validation data must be distinct files with distinct content")
@@ -406,9 +523,12 @@ def main() -> int:
         "shuffle_seed": args.seed,
         "shuffle_buffer_size": args.shuffle_buffer_size,
         "max_conversation_tokens": args.max_conversation_tokens,
+        "batch_size": args.batch_size,
+        "epochs": args.epochs,
+        "cpu_threads": args.cpu_threads,
     }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     config_payload = json.loads(
-        (package / "model_config.json").read_text(encoding="utf-8")
+        (model_package / "model_config.json").read_text(encoding="utf-8")
     )
     actual_parameters = config_payload.get("actual_parameters")
     if (
@@ -418,10 +538,12 @@ def main() -> int:
     ):
         raise ValueError("package parameter count is outside the approved 40M budget")
     model_config = QMiniLDLV4Config(**config_payload["model_config"])
-    model = QZ1BrainMemory40M(model_config)
+    model = build_qz1_40m_model(config=model_config)
+    if any(parameter.device.type != "cpu" for parameter in model.parameters()):
+        raise RuntimeError("Stage-1 model construction must remain CPU-only")
     load_initial_checkpoint(
         model,
-        package / "initial_checkpoint.pt",
+        model_package / "initial_checkpoint.pt",
         tokenizer_fingerprint=tokenizer.fingerprint,
     )
     trainer = QZ1ConversationTrainer(
@@ -438,7 +560,10 @@ def main() -> int:
         device=device,
     )
 
-    training_status_path = package / "training_status.json"
+    training_status_path = workspace_file_path(
+        training_dir, "training_status.json"
+    )
+    model_manifest_digest = workspace_binding["model_package_manifest_sha256"]
     if training_status_path.is_file() and not args.overwrite_checkpoint:
         training_status = json.loads(
             training_status_path.read_text(encoding="utf-8")
@@ -448,27 +573,61 @@ def main() -> int:
             or training_status.get("format") != "qz1-training-status-v1"
         ):
             raise ValueError("unsupported training_status.json")
+        if training_status.get("model_package_manifest_sha256") != model_manifest_digest:
+            raise ValueError("training workspace is bound to a different model package")
+        if training_status.get("tokenizer_fingerprint") != tokenizer.fingerprint:
+            raise ValueError("training workspace tokenizer fingerprint mismatch")
     else:
         training_status = {
             "format": "qz1-training-status-v1",
             "status": "not_started",
+            "model_package_manifest_sha256": model_manifest_digest,
+            "model_package_revision": package_manifest.get("source_revision"),
+            "tokenizer_fingerprint": tokenizer.fingerprint,
+            "device": "cpu",
+            "precision": "float32",
+            "cpu_threads": args.cpu_threads,
         }
 
-    checkpoint_dir = package / "checkpoints"
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = checkpoint_dir / "latest_checkpoint.pt"
-    best_checkpoint_path = checkpoint_dir / "best_validation_checkpoint.pt"
-    best_loss_path = checkpoint_dir / "best_validation.json"
-    reports_dir = package / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    validation_log_path = reports_dir / "validation.jsonl"
+    checkpoint_dir = ensure_workspace_directory(training_dir, "checkpoints")
+    checkpoint_path = workspace_file_path(
+        training_dir, "checkpoints/latest_checkpoint.pt"
+    )
+    best_checkpoint_path = workspace_file_path(
+        training_dir, "checkpoints/best_validation_checkpoint.pt"
+    )
+    latest_model_weights_path = workspace_file_path(
+        training_dir, "checkpoints/latest_model_weights.pt"
+    )
+    best_model_weights_path = workspace_file_path(
+        training_dir, "checkpoints/best_model_weights.pt"
+    )
+    best_loss_path = workspace_file_path(
+        training_dir, "checkpoints/best_validation.json"
+    )
+    reports_dir = ensure_workspace_directory(training_dir, "reports")
+    validation_log_path = workspace_file_path(
+        training_dir, "reports/validation.jsonl"
+    )
     cursor = {"epoch": 0, "batch_index": 0}
     best_validation_loss = float("inf")
     best_payload = None
+    if (
+        not args.overwrite_checkpoint
+        and not checkpoint_path.is_file()
+        and isinstance(training_status.get("global_step"), int)
+        and not isinstance(training_status.get("global_step"), bool)
+        and training_status.get("global_step", 0) > 0
+    ):
+        raise ValueError(
+            "training status reports progress but latest checkpoint is missing"
+        )
     if args.overwrite_checkpoint:
         for stale in (
             checkpoint_path,
             best_checkpoint_path,
+            latest_model_weights_path,
+            best_model_weights_path,
             best_loss_path,
             validation_log_path,
             training_status_path,
@@ -476,6 +635,23 @@ def main() -> int:
             if stale.is_file():
                 stale.unlink()
     elif checkpoint_path.is_file():
+        expected_checkpoint_digest = training_status.get("latest_checkpoint_sha256")
+        if (
+            training_status.get("latest_checkpoint") != "checkpoints/latest_checkpoint.pt"
+            or not isinstance(expected_checkpoint_digest, str)
+            or len(expected_checkpoint_digest) != 64
+            or any(character not in "0123456789abcdef" for character in expected_checkpoint_digest)
+            or sha256_file(checkpoint_path) != expected_checkpoint_digest
+        ):
+            raise ValueError(
+                "latest training checkpoint is not authenticated by training_status.json"
+            )
+        if training_status.get("dataset_fingerprint") != dataset_fingerprint:
+            raise ValueError("training status dataset fingerprint mismatch")
+        if training_status.get("tokenizer_fingerprint") != tokenizer.fingerprint:
+            raise ValueError("training status tokenizer fingerprint mismatch")
+        if training_status.get("device") != "cpu" or training_status.get("precision") != "float32":
+            raise ValueError("refusing to resume a non-CPU-FP32 training workspace")
         restored = trainer.load_checkpoint(checkpoint_path)
         if restored is not None:
             cursor = restored
@@ -485,18 +661,23 @@ def main() -> int:
                 raise ValueError("best validation metadata must be a JSON object")
             best_validation_loss = float(best_payload["loss"])
             recorded_digest = best_payload.get("checkpoint_sha256")
+            recorded_weights_digest = best_payload.get("model_weights_sha256")
             if (
                 not math.isfinite(best_validation_loss)
                 or not isinstance(recorded_digest, str)
                 or sha256_file(best_checkpoint_path) != recorded_digest
+                or not isinstance(recorded_weights_digest, str)
+                or not best_model_weights_path.is_file()
+                or sha256_file(best_model_weights_path) != recorded_weights_digest
             ):
-                raise ValueError("best-validation checkpoint integrity check failed")
-        elif best_loss_path.exists() or best_checkpoint_path.exists():
+                raise ValueError("best-validation checkpoint or inference weights failed integrity checks")
+        elif best_loss_path.exists() or best_checkpoint_path.exists() or best_model_weights_path.exists():
             # A crash between the best-checkpoint and best-metadata atomic
             # writes leaves an orphan. Discard the orphan and recompute it
             # from the next fully validated epoch.
             best_loss_path.unlink(missing_ok=True)
             best_checkpoint_path.unlink(missing_ok=True)
+            best_model_weights_path.unlink(missing_ok=True)
 
     if args.max_steps is None or trainer.step_count < args.max_steps:
         training_status.update({
@@ -513,12 +694,17 @@ def main() -> int:
             "warmup_steps": effective_warmup_steps,
             "total_steps": total_training_steps,
             "min_learning_rate_ratio": args.min_learning_rate_ratio,
+            "cpu_threads": args.cpu_threads,
+            "precision": "float32",
+            "device": "cpu",
+            "model_package_manifest_sha256": model_manifest_digest,
+            "tokenizer_fingerprint": tokenizer.fingerprint,
             "started_step": trainer.step_count,
             "global_step": trainer.step_count,
             "data_cursor": cursor,
             "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
         })
-        write_package_manifest(training_status_path, training_status)
+        write_training_status(training_status_path, training_status)
 
     print(json.dumps({
         "status": "training_started",
@@ -545,12 +731,20 @@ def main() -> int:
     starting_step = trainer.step_count
     if args.max_steps is not None and trainer.step_count >= args.max_steps:
         digest = trainer.save_checkpoint(checkpoint_path, data_cursor=cursor)
+        model_digest = export_model_weights(
+            model, latest_model_weights_path, step=trainer.step_count,
+            tokenizer_fingerprint=tokenizer.fingerprint,
+        )
         training_status.update({
             "global_step": trainer.step_count,
             "data_cursor": cursor,
+            "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
             "latest_checkpoint_sha256": digest,
+            "latest_model_weights": "checkpoints/latest_model_weights.pt",
+            "latest_model_weights_sha256": model_digest,
+            "latest_model_weights_step": trainer.step_count,
         })
-        write_package_manifest(training_status_path, training_status)
+        write_training_status(training_status_path, training_status)
         print(json.dumps({
             "status": "already_at_max_steps",
             "global_step": trainer.step_count,
@@ -580,13 +774,21 @@ def main() -> int:
                 digest = trainer.save_checkpoint(
                     checkpoint_path, data_cursor=next_cursor
                 )
+                model_digest = export_model_weights(
+                    model, latest_model_weights_path, step=trainer.step_count,
+                    tokenizer_fingerprint=tokenizer.fingerprint,
+                )
                 training_status.update({
                     "status": "training_in_progress",
                     "global_step": trainer.step_count,
                     "data_cursor": next_cursor,
+                    "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
                     "latest_checkpoint_sha256": digest,
+                    "latest_model_weights": "checkpoints/latest_model_weights.pt",
+                    "latest_model_weights_sha256": model_digest,
+                    "latest_model_weights_step": trainer.step_count,
                 })
-                write_package_manifest(training_status_path, training_status)
+                write_training_status(training_status_path, training_status)
                 print(json.dumps({
                     "step": metrics.step,
                     "loss": metrics.loss,
@@ -608,13 +810,21 @@ def main() -> int:
                     digest = trainer.save_checkpoint(
                         checkpoint_path, data_cursor=next_cursor
                     )
+                    model_digest = export_model_weights(
+                        model, latest_model_weights_path, step=trainer.step_count,
+                        tokenizer_fingerprint=tokenizer.fingerprint,
+                    )
                     training_status.update({
                         "status": "training_in_progress",
                         "global_step": trainer.step_count,
                         "data_cursor": next_cursor,
+                        "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
                         "latest_checkpoint_sha256": digest,
+                        "latest_model_weights": "checkpoints/latest_model_weights.pt",
+                        "latest_model_weights_sha256": model_digest,
+                        "latest_model_weights_step": trainer.step_count,
                     })
-                    write_package_manifest(training_status_path, training_status)
+                    write_training_status(training_status_path, training_status)
                     stop = True
                 break
         if stop:
@@ -654,6 +864,10 @@ def main() -> int:
             best_digest = trainer.save_checkpoint(
                 best_checkpoint_path, data_cursor=cursor
             )
+            best_model_digest = export_model_weights(
+                model, best_model_weights_path, step=trainer.step_count,
+                tokenizer_fingerprint=tokenizer.fingerprint,
+            )
             best_payload = {
                 "epoch": epoch + 1,
                 "global_step": trainer.step_count,
@@ -663,14 +877,13 @@ def main() -> int:
                     if math.isfinite(validation_metrics.perplexity) else None
                 ),
                 "checkpoint_sha256": best_digest,
+                "model_weights_sha256": best_model_digest,
                 "validation_sha256": validation_fingerprint,
             }
-            best_tmp = best_loss_path.with_suffix(".tmp")
-            with best_tmp.open("w", encoding="utf-8") as handle:
-                handle.write(json.dumps(best_payload, indent=2, allow_nan=False) + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(best_tmp, best_loss_path)
+            _atomic_write_text(
+                best_loss_path,
+                json.dumps(best_payload, indent=2, allow_nan=False) + "\n",
+            )
 
         # Persist the validation report first, then advance the latest
         # training checkpoint. A crash between these atomic writes replays
@@ -679,19 +892,36 @@ def main() -> int:
         latest_digest = trainer.save_checkpoint(
             checkpoint_path, data_cursor=cursor
         )
+        latest_model_digest = export_model_weights(
+            model, latest_model_weights_path, step=trainer.step_count,
+            tokenizer_fingerprint=tokenizer.fingerprint,
+        )
         training_status.update({
             "status": "training_in_progress",
             "global_step": trainer.step_count,
             "data_cursor": cursor,
+            "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
             "latest_checkpoint_sha256": latest_digest,
+            "latest_model_weights": "checkpoints/latest_model_weights.pt",
+            "latest_model_weights_sha256": latest_model_digest,
+            "latest_model_weights_step": trainer.step_count,
             "last_validation": validation_record,
             "best_validation_loss": best_validation_loss,
             "best_checkpoint_sha256": (
                 best_payload["checkpoint_sha256"] if best_payload is not None
                 else None
             ),
+            "best_model_weights": (
+                "checkpoints/best_model_weights.pt" if best_payload is not None else None
+            ),
+            "best_model_weights_sha256": (
+                best_payload["model_weights_sha256"] if best_payload is not None else None
+            ),
+            "best_model_weights_step": (
+                best_payload["global_step"] if best_payload is not None else None
+            ),
         })
-        write_package_manifest(training_status_path, training_status)
+        write_training_status(training_status_path, training_status)
         print(json.dumps({
             "status": "epoch_validated",
             **validation_record,
@@ -704,6 +934,10 @@ def main() -> int:
         raise ValueError("the approved dataset produced no trainable conversation batches")
     final_cursor = cursor if not stop else next_cursor
     digest = trainer.save_checkpoint(checkpoint_path, data_cursor=final_cursor)
+    latest_model_digest = export_model_weights(
+        model, latest_model_weights_path, step=trainer.step_count,
+        tokenizer_fingerprint=tokenizer.fingerprint,
+    )
     training_status.update({
         "format": "qz1-training-status-v1",
         "status": (
@@ -721,6 +955,9 @@ def main() -> int:
         ),
         "latest_checkpoint": "checkpoints/latest_checkpoint.pt",
         "latest_checkpoint_sha256": digest,
+        "latest_model_weights": "checkpoints/latest_model_weights.pt",
+        "latest_model_weights_sha256": latest_model_digest,
+        "latest_model_weights_step": trainer.step_count,
         "best_checkpoint": (
             "checkpoints/best_validation_checkpoint.pt"
             if best_checkpoint_path.is_file() else None
@@ -729,8 +966,17 @@ def main() -> int:
             best_payload["checkpoint_sha256"] if best_payload is not None
             else None
         ),
+        "best_model_weights": (
+            "checkpoints/best_model_weights.pt" if best_payload is not None else None
+        ),
+        "best_model_weights_sha256": (
+            best_payload["model_weights_sha256"] if best_payload is not None else None
+        ),
+        "best_model_weights_step": (
+            best_payload["global_step"] if best_payload is not None else None
+        ),
     })
-    write_package_manifest(training_status_path, training_status)
+    write_training_status(training_status_path, training_status)
     print(json.dumps({
         "status": "training_stopped",
         "global_step": trainer.step_count,
@@ -738,6 +984,9 @@ def main() -> int:
         "checkpoint_sha256": digest,
         "data_cursor": final_cursor,
         "dataset_sha256": dataset_fingerprint,
+        "model_package_unchanged": (
+            verify_package_integrity(model_package)["status"] == "verified"
+        ),
     }, indent=2))
     return 0
 

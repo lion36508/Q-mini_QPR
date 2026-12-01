@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Interactive chat CLI for a trained QZ1 40M Brain+Memory package."""
+"""CPU chat CLI for a separately built QZ1 model and PyTorch training workspace."""
 
 from __future__ import annotations
 
@@ -20,20 +20,20 @@ from qz1.generation_40m import (
     QZ1BrainMemoryGenerator,
     load_qz1_model_from_package,
 )
+from qz1_training.inference import load_trained_qz1_model
 
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run interactive chat with a trained QZ1 40M package."
+        description="Run CPU chat using an immutable QZ1 model and optional separate training workspace."
     )
-    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--model-package", type=Path, required=True)
     parser.add_argument(
-        "--checkpoint",
+        "--training-dir",
         type=Path,
         default=None,
-        help="trusted training checkpoint; defaults to best, then latest, then initial",
+        help="separate training workspace; best validated weights are preferred",
     )
-    parser.add_argument("--device", choices=("cpu", "cuda", "tpu"), default="cpu")
     parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument(
         "--system-prompt",
@@ -42,38 +42,41 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--allow-untrained",
         action="store_true",
-        help="allow a step-zero random initialization for interface smoke tests only",
+        help="allow step-zero random initialization for interface smoke tests only",
     )
     parser.add_argument(
         "--allow-unvalidated",
         action="store_true",
-        help="allow a trained but not yet held-out-validated checkpoint for debugging",
+        help="allow the latest training weights before held-out validation, for debugging only",
     )
     parser.add_argument(
         "--session-state",
         type=Path,
         default=None,
-        help="optional trusted path for portable per-conversation recurrent memory",
+        help="optional path for this conversation's recurrent state",
     )
     return parser.parse_args()
 
 
 def resolve_session_state_path(
-    package_dir: Path,
+    model_package_dir: Path,
+    training_dir: Path | None,
     requested_path: Path | None,
 ) -> Path | None:
-    """Keep mutable user-session state outside the immutable model package."""
+    """Keep mutable session state outside both model and training artifacts."""
     if requested_path is None:
         return None
-    package = package_dir.expanduser().resolve()
     resolved = requested_path.expanduser().resolve()
-    try:
-        resolved.relative_to(package)
-    except ValueError:
-        pass
-    else:
+    protected_roots = [model_package_dir.expanduser().resolve()]
+    if training_dir is not None:
+        protected_roots.append(training_dir.expanduser().resolve())
+    for root in protected_roots:
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            continue
         raise ValueError(
-            "session-state must be outside the model package so it cannot overwrite weights or release files"
+            "session-state must be outside both the immutable model package and training workspace"
         )
     if resolved.exists() and resolved.is_dir():
         raise IsADirectoryError(resolved)
@@ -105,40 +108,25 @@ def main() -> int:
     if isinstance(args.max_new_tokens, bool) or args.max_new_tokens <= 0:
         raise ValueError("max-new-tokens must be positive")
 
-    package = args.package.expanduser().resolve()
+    model_package = args.model_package.expanduser().resolve()
+    training_dir = (
+        args.training_dir.expanduser().resolve()
+        if args.training_dir is not None else None
+    )
     session_state_path = resolve_session_state_path(
-        package, args.session_state
+        model_package, training_dir, args.session_state
     )
-    checkpoint = args.checkpoint
-    if checkpoint is None:
-        preferred = (
-            package / "checkpoints" / "best_validation_checkpoint.pt",
-            package / "checkpoints" / "latest_checkpoint.pt",
+
+    if training_dir is not None:
+        model, tokenizer, metadata = load_trained_qz1_model(
+            model_package, training_dir, prefer_best=True
         )
-        checkpoint = next((path for path in preferred if path.is_file()), None)
-
-    if args.device == "tpu":
-        try:
-            import torch_tpu  # noqa: F401 - registers native TPU device
-        except ImportError as exc:
-            raise RuntimeError(
-                "device=tpu requires torch_tpu in a provisioned TPU runtime"
-            ) from exc
-        device = torch.device("tpu")
-    elif args.device == "cuda":
-        if not torch.cuda.is_available():
-            raise RuntimeError("device=cuda requested but CUDA is unavailable")
-        device = torch.device("cuda")
     else:
-        device = torch.device("cpu")
+        model, tokenizer, metadata = load_qz1_model_from_package(model_package)
 
-    model, tokenizer, metadata = load_qz1_model_from_package(
-        package,
-        checkpoint_path=checkpoint,
-    )
     if not metadata["trained"] and not args.allow_untrained:
         raise RuntimeError(
-            "This package has no trained checkpoint. Train it first; "
+            "No trained model weights are available. Train in a separate workspace first; "
             "use --allow-untrained only for an interface smoke test."
         )
     if (
@@ -147,10 +135,13 @@ def main() -> int:
         and not args.allow_unvalidated
     ):
         raise RuntimeError(
-            "The selected checkpoint has not completed held-out validation. "
-            "Use the best-validation checkpoint or pass --allow-unvalidated "
-            "only for debugging."
+            "The selected model weights have not passed held-out validation. "
+            "Complete validation or pass --allow-unvalidated only for debugging."
         )
+
+    # This chat command intentionally stays on CPU, matching the current
+    # model-build and training workflow.
+    device = torch.device("cpu")
     model.to(device)
     chat = QZ1BrainMemoryGenerator(model, tokenizer)
     memory_state = model.initial_memory_state(batch_size=1)
@@ -160,14 +151,16 @@ def main() -> int:
             map_location="cpu",
             weights_only=True,
         )
-        memory_state = QZ1BrainMemoryState.from_state_dict(session_payload).to(device)
+        memory_state = QZ1BrainMemoryState.from_state_dict(session_payload)
         if memory_state.batch_size not in (None, 1):
             raise ValueError("saved session state is not a single-conversation state")
+        if memory_state.model_fingerprint != model.session_fingerprint:
+            raise ValueError("saved session state belongs to a different model checkpoint")
 
     print(
         f"QZ1 Brain+Memory 40M | trained={metadata['trained']} "
         f"| validated={metadata['validated']} | step={metadata['step']} "
-        f"| device={device} | parameters={metadata['parameter_count']:,}"
+        f"| device=cpu | parameters={metadata['parameter_count']:,}"
     )
     if not metadata["trained"]:
         print("WARNING: random initialization only; output is not a trained assistant.")

@@ -13,9 +13,9 @@ except ModuleNotFoundError as exc:
 
 if torch is not None:
     from qz1.brain_memory_40m import QZ1BrainMemory40M
-    from qz1.conversation_data import collate_conversations
+    from qz1_training.conversation_data import collate_conversations
     from qz1.conversation_tokenizer import ByteConversationTokenizer
-    from qz1.conversation_training import (
+    from qz1_training.conversation_training import (
         ConversationTrainerConfig,
         QZ1ConversationTrainer,
         evaluate_conversations,
@@ -76,7 +76,7 @@ class QZ1ConversationTrainerTests(unittest.TestCase):
         tokenizer = ByteConversationTokenizer()
         source = self.make_model(705)
         payload = {
-            "format": "qz1-brain-memory-initial-checkpoint-v1",
+            "format": "qz1-brain-memory-initial-weights-v1",
             "architecture": "QZ1-Brain-Memory-40M",
             "model_config": asdict(source.config),
             "parameter_count": source.parameter_count(trainable_only=False),
