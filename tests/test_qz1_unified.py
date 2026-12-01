@@ -81,6 +81,83 @@ class TestQZ1UnifiedModel(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same aligned"):
             self.model(torch.randint(0, 272, (2, 4)), self.packet(time=3))
 
+    def test_invalid_token_ids_are_rejected_before_embedding_lookup(self):
+        invalid = torch.tensor([[0, 1, 272, 3], [4, 5, 6, 7]], dtype=torch.long)
+        with self.assertRaisesRegex(ValueError, "input_ids must be in"):
+            self.model(invalid, self.packet())
+
+    def test_episode_reset_clears_both_recurrent_branches(self):
+        self.model.eval()
+        ids = torch.tensor([[11, 12, 13], [21, 22, 23]], dtype=torch.long)
+        packet = self.packet(batch=2, time=3)
+        reset = torch.tensor(
+            [[False, False, True], [False, False, True]],
+            dtype=torch.bool,
+        )
+        full_packet = SensoryPacket(
+            obs=packet.obs,
+            prev_action=packet.prev_action,
+            vitals=packet.vitals,
+            alu_feedback=packet.alu_feedback,
+            episode_reset=reset,
+        )
+        full = self.model(ids, full_packet)
+
+        isolated_packet = SensoryPacket(
+            obs=packet.obs[:, 2:3],
+            prev_action=packet.prev_action[:, 2:3],
+            vitals=packet.vitals[:, 2:3],
+            alu_feedback=(
+                packet.alu_feedback[:, 2:3]
+                if packet.alu_feedback is not None else None
+            ),
+            episode_reset=torch.zeros((2, 1), dtype=torch.bool),
+        )
+        isolated = self.model(ids[:, 2:3], isolated_packet)
+
+        torch.testing.assert_close(
+            full.brain.latent_state[:, 2:3],
+            isolated.brain.latent_state,
+            rtol=1e-5,
+            atol=1e-6,
+        )
+        torch.testing.assert_close(
+            full.language.output.logits[:, 2:3],
+            isolated.language.output.logits,
+            rtol=1e-5,
+            atol=1e-6,
+        )
+        for left, right in zip(
+            full.memory_state.language.layer_states,
+            isolated.memory_state.language.layer_states,
+        ):
+            torch.testing.assert_close(left, right, rtol=1e-5, atol=1e-6)
+
+    def test_language_loss_masks_targets_at_episode_boundaries(self):
+        ids = torch.tensor([[11, 12, 13], [21, 22, 23]], dtype=torch.long)
+        packet = self.packet(batch=2, time=3)
+        reset = torch.tensor(
+            [[False, False, True], [False, False, True]],
+            dtype=torch.bool,
+        )
+        packet = SensoryPacket(
+            obs=packet.obs,
+            prev_action=packet.prev_action,
+            vitals=packet.vitals,
+            episode_reset=reset,
+        )
+        output = self.model(ids, packet, labels=ids)
+        expected = torch.nn.functional.cross_entropy(
+            output.language.output.logits[:, 0, :],
+            ids[:, 1],
+        )
+        torch.testing.assert_close(
+            output.language_loss,
+            expected,
+            rtol=1e-6,
+            atol=1e-7,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
