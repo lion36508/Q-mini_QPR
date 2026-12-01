@@ -172,6 +172,7 @@ class PowerLawMultiPoleMemory(nn.Module):
         initial_state: Optional[Tensor] = None,
         return_state: bool = False,
         valid_mask: Optional[Tensor] = None,
+        reset_mask: Optional[Tensor] = None,
     ):
         if not isinstance(hidden, Tensor):
             raise TypeError("hidden must be a torch.Tensor")
@@ -188,6 +189,11 @@ class PowerLawMultiPoleMemory(nn.Module):
                 raise ValueError(f"valid_mask must have shape {(batch, time)}")
             if valid_mask.dtype != torch.bool or valid_mask.device != hidden.device:
                 raise TypeError("valid_mask must be boolean and share hidden device")
+        if reset_mask is not None:
+            if not isinstance(reset_mask, Tensor) or tuple(reset_mask.shape) != (batch, time):
+                raise ValueError(f"reset_mask must have shape {(batch, time)}")
+            if reset_mask.dtype != torch.bool or reset_mask.device != hidden.device:
+                raise TypeError("reset_mask must be boolean and share hidden device")
         expected_state_shape = (
             batch, self.num_poles, self.num_heads, self.value_dim, self.key_dim
         )
@@ -240,6 +246,9 @@ class PowerLawMultiPoleMemory(nn.Module):
         outputs = []
         rates = self.rates.to(device=hidden.device, dtype=torch.float32)
         for step in range(time):
+            if reset_mask is not None:
+                reset = reset_mask[:, step, None, None, None, None]
+                state = torch.where(reset, torch.zeros_like(state), state)
             key_t = key[:, step]
             query_t = query[:, step]
             value_t = value[:, step]
