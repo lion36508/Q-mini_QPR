@@ -182,6 +182,25 @@ itself teach useful motor actions or ALU decisions. The optional
 [Phase 1 standalone Brain contract](docs/PHASE1_STANDALONE_BRAIN.md) for
 interfaces, reset/state semantics, training limits, and required evidence.
 
+## Unified Brain + Language model
+
+The opt-in `qz1.unified.QZ1UnifiedModel` composes the standalone numerical
+`qmini.QZ1CognitiveBrain` and the approximately 40M-parameter
+`QZ1BrainMemory40M` in one trainable computation graph. Learned projections
+exchange aligned latent context in both directions before the recurrent
+language blocks. The original model packages remain independently usable, and
+the standalone Brain still has no tokenizer or language-model dependency.
+The unified model requires paired text and numeric sequences with the same
+batch/time alignment; it does not invent timestamps or experience data.
+Its parameter count is greater than 40M and must be measured after build.
+See [the QZ1 unified model contract](docs/QZ1_UNIFIED_MODEL.md).
+
+This is an experimental architecture addition, not a trained merged
+checkpoint. Existing 40M weights and any future Phase-1 Brain weights must be
+loaded into their matching submodules only after strict config and checkpoint
+validation. Unified weights and cross-modal projections still require training
+and held-out evaluation.
+
 ## Tokenizer and training traces
 
 `QMiniLDLTokenizer` trains a byte-level BPE from a local iterator. It loads no pretrained vocabulary or remote model. The actual trained vocabulary size must be passed to `QMiniLDLV4Config` (including `QMiniLDLV4Config.nano_10m(vocab_size=...)`). ByteLevel maps input into a fixed 256-byte alphabet and can represent multilingual UTF-8 text without a Unicode-sized initial alphabet. See the [Hugging Face Tokenizers component documentation](https://huggingface.co/docs/tokenizers/main/en/components).
