@@ -47,10 +47,42 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
         self.assertGreater(float(features[:, 4:6].abs().sum()), 0.0)
         self.assertEqual(float(features[:, 7].abs().sum()), 0.0)
 
+        first_features, tail = encoder(tokens[:, :4], return_state=True)
+        second_features, final_tail = encoder(
+            tokens[:, 4:], tail, return_state=True
+        )
+        torch.testing.assert_close(
+            torch.cat((first_features, second_features), dim=1), features
+        )
+        self.assertEqual(tuple(final_tail.shape), (1, 4))
+        torch.testing.assert_close(final_tail, tokens[:, -4:])
+
         changed_future = tokens.clone()
         changed_future[:, 7] = 72
         changed_features = encoder(changed_future)
         torch.testing.assert_close(features[:, :7], changed_features[:, :7])
+
+    def test_byte_tail_ignores_right_padding_for_each_batch_item(self):
+        encoder = CausalBytePatchEncoder(32, vocab_size=272, byte_dim=8)
+        tokens = torch.tensor([
+            [65, 66, 67, 68, 256, 256],
+            [70, 71, 72, 256, 256, 256],
+        ], dtype=torch.long)
+        mask = torch.tensor([
+            [True, True, True, True, False, False],
+            [True, True, True, False, False, False],
+        ])
+        _, tail = encoder(tokens, valid_mask=mask, return_state=True)
+        torch.testing.assert_close(
+            tail,
+            torch.tensor([
+                [65, 66, 67, 68],
+                [272, 70, 71, 72],
+            ], dtype=torch.long),
+        )
+        next_bytes = torch.tensor([[73], [73]], dtype=torch.long)
+        next_features = encoder(next_bytes, tail)
+        self.assertGreater(float(next_features.abs().sum()), 0.0)
 
     def test_integrated_brain_runs_all_memory_paths_and_returns_state(self):
         model = QZ1AdvancedBrain40M(
@@ -77,6 +109,8 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
         self.assertEqual(tuple(first.output.logits.shape), (2, 6, 272))
         self.assertTrue(torch.isfinite(first.output.loss))
         self.assertEqual(first.memory_state.step, 1)
+        self.assertEqual(tuple(first.memory_state.byte_tail.shape), (2, 4))
+        torch.testing.assert_close(first.memory_state.byte_tail, token_ids[:, -4:])
         self.assertEqual(tuple(first.memory_state.sparse_state.shape), (2, 4, 2, 8, 8))
         self.assertEqual(tuple(first.memory_state.powerlaw_state.shape), (2, 2, 2, 8, 8))
         self.assertEqual(tuple(first.memory_state.hopfield_state.keys.shape), (2, 8, 32))
@@ -262,6 +296,33 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "legacy base-only"):
                 _assert_base_40m_package({"advanced_integration": {}}, package / "missing")
 
+    def test_terminal_experience_is_preserved_in_advanced_replay_state(self):
+        model = QZ1AdvancedBrain40M(
+            self.small_brain(),
+            sparse_banks=4,
+            active_banks=2,
+            powerlaw_poles=2,
+            hopfield_capacity=8,
+            latent_steps=3,
+        )
+        model.record_experience(
+            torch.ones(32), 2, 1.0, 0.0, 0.0, terminal=True
+        )
+        replay = model.replay_state_dict()
+        self.assertEqual(replay["format"], "qz1-reverse-swr-v2")
+        self.assertTrue(replay["items"][0]["terminal"])
+        restored = QZ1AdvancedBrain40M(
+            self.small_brain(),
+            sparse_banks=4,
+            active_banks=2,
+            powerlaw_poles=2,
+            hopfield_capacity=8,
+            latent_steps=3,
+        )
+        restored.load_replay_state_dict(replay)
+        returns, _, _ = restored.replay_targets()
+        self.assertTrue(torch.equal(returns, torch.tensor([1.0])))
+
     def test_memory_state_moves_devices_and_resets_without_changing_weights(self):
         model = QZ1AdvancedBrain40M(
             self.small_brain(),
@@ -279,6 +340,7 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
             torch.testing.assert_close(value, before[name])
         restored = state.to("cpu")
         self.assertEqual(restored.hopfield_state.keys.shape, state.hopfield_state.keys.shape)
+        torch.testing.assert_close(restored.byte_tail, state.byte_tail)
         self.assertEqual(restored.base_state.format, state.base_state.format)
 
 

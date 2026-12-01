@@ -41,11 +41,20 @@ class CausalBytePatchEncoder(nn.Module):
         self.model_dim = model_dim
         self.vocab_size = vocab_size
         self.byte_dim = byte_dim
-        self.byte_embedding = nn.Embedding(vocab_size, byte_dim)
+        self.byte_embedding = nn.Embedding(
+            vocab_size + 1, byte_dim, padding_idx=vocab_size
+        )
         self.projection = nn.Linear(4 * byte_dim, model_dim, bias=False)
         self.norm = nn.LayerNorm(model_dim)
 
-    def forward(self, input_ids: Tensor) -> Tensor:
+    def forward(
+        self,
+        input_ids: Tensor,
+        previous_tokens: Optional[Tensor] = None,
+        *,
+        valid_mask: Optional[Tensor] = None,
+        return_state: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
         if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
             raise ValueError("input_ids must have shape [batch, time]")
         if input_ids.dtype not in (torch.int32, torch.int64):
@@ -56,15 +65,58 @@ class CausalBytePatchEncoder(nn.Module):
         ):
             raise ValueError("input_ids contain an out-of-vocabulary token")
         batch, time = input_ids.shape
+        if valid_mask is None:
+            mask = torch.ones(
+                (batch, time), dtype=torch.bool, device=input_ids.device
+            )
+        else:
+            if (
+                not isinstance(valid_mask, Tensor)
+                or tuple(valid_mask.shape) != (batch, time)
+                or valid_mask.dtype != torch.bool
+                or valid_mask.device != input_ids.device
+            ):
+                raise ValueError("valid_mask must be boolean [batch,time] on the input device")
+            lengths = valid_mask.to(torch.long).sum(dim=1)
+            expected = (
+                torch.arange(time, device=input_ids.device).unsqueeze(0)
+                < lengths.unsqueeze(1)
+            )
+            if not torch.equal(valid_mask, expected):
+                raise ValueError("valid_mask must describe contiguous right-padding only")
+            mask = valid_mask
+        lengths = mask.to(torch.long).sum(dim=1)
+        if previous_tokens is None:
+            prefix = torch.full(
+                (batch, 4), self.vocab_size,
+                dtype=torch.long, device=input_ids.device,
+            )
+        else:
+            if (
+                not isinstance(previous_tokens, Tensor)
+                or tuple(previous_tokens.shape) != (batch, 4)
+                or previous_tokens.dtype != torch.long
+                or previous_tokens.device != input_ids.device
+            ):
+                raise ValueError("previous_tokens must be int64 [batch,4] on the input device")
+            if bool(((previous_tokens < 0) | (previous_tokens > self.vocab_size)).any()):
+                raise ValueError("previous_tokens contain an invalid token ID")
+            prefix = previous_tokens
+        joined = torch.cat((prefix, input_ids.to(torch.long)), dim=1)
+        tail_positions = lengths.unsqueeze(1) + torch.arange(
+            4, dtype=torch.long, device=input_ids.device
+        ).unsqueeze(0)
+        next_tokens = joined.gather(1, tail_positions).contiguous()
         if time == 0:
-            return self.projection.weight.new_empty((batch, 0, self.model_dim))
-        padded = F.pad(input_ids.to(torch.long), (4, 0), value=self.vocab_size)
-        windows = padded.unfold(1, 4, 1)[:, :time, :]
-        valid = windows.lt(256).all(dim=-1)
-        safe_ids = windows.clamp(min=0, max=self.vocab_size - 1)
+            empty = self.projection.weight.new_empty((batch, 0, self.model_dim))
+            return (empty, next_tokens) if return_state else empty
+        windows = joined.unfold(1, 4, 1)[:, :time, :]
+        valid = windows.lt(256).all(dim=-1) & mask
+        safe_ids = windows.clamp(min=0, max=self.vocab_size)
         embedded = self.byte_embedding(safe_ids)
         features = self.norm(self.projection(embedded.reshape(batch, time, 4 * self.byte_dim)))
-        return features * valid.unsqueeze(-1).to(dtype=features.dtype)
+        features = features * valid.unsqueeze(-1).to(dtype=features.dtype)
+        return (features, next_tokens) if return_state else features
 
 
 class ImageSensorEncoder(nn.Module):
@@ -132,6 +184,7 @@ class QZ1AdvancedMemoryState:
     powerlaw_state: Optional[Tensor]
     hopfield_state: HopfieldCacheState
     step: int = 0
+    byte_tail: Optional[Tensor] = None
 
     def detach(self) -> "QZ1AdvancedMemoryState":
         return QZ1AdvancedMemoryState(
@@ -140,6 +193,7 @@ class QZ1AdvancedMemoryState:
             powerlaw_state=self.powerlaw_state.detach() if self.powerlaw_state is not None else None,
             hopfield_state=self.hopfield_state.detach(),
             step=self.step,
+            byte_tail=self.byte_tail.detach() if self.byte_tail is not None else None,
         )
 
     def to(self, device: torch.device | str) -> "QZ1AdvancedMemoryState":
@@ -149,6 +203,101 @@ class QZ1AdvancedMemoryState:
             powerlaw_state=self.powerlaw_state.to(device) if self.powerlaw_state is not None else None,
             hopfield_state=self.hopfield_state.to(device),
             step=self.step,
+            byte_tail=self.byte_tail.to(device) if self.byte_tail is not None else None,
+        )
+
+
+    def state_dict(self) -> dict[str, object]:
+        """Return a detached CPU snapshot of recurrent, episodic and byte-tail state."""
+        return {
+            "format": "qz1-advanced-memory-state-v2",
+            "base_state": self.base_state.state_dict(),
+            "sparse_state": self.sparse_state.detach().cpu().clone() if self.sparse_state is not None else None,
+            "powerlaw_state": self.powerlaw_state.detach().cpu().clone() if self.powerlaw_state is not None else None,
+            "hopfield_state": {
+                "keys": self.hopfield_state.keys.detach().cpu().clone(),
+                "values": self.hopfield_state.values.detach().cpu().clone(),
+                "valid": self.hopfield_state.valid.detach().cpu().clone(),
+                "last_access_step": self.hopfield_state.last_access_step.detach().cpu().clone(),
+            },
+            "step": self.step,
+            "byte_tail": self.byte_tail.detach().cpu().clone() if self.byte_tail is not None else None,
+        }
+
+    @classmethod
+    def from_state_dict(cls, payload: dict[str, object]) -> "QZ1AdvancedMemoryState":
+        """Restore a strict session snapshot; model-specific shapes are checked on forward."""
+        required = {
+            "format", "base_state", "sparse_state", "powerlaw_state",
+            "hopfield_state", "step", "byte_tail",
+        }
+        if not isinstance(payload, dict) or set(payload) != required:
+            raise ValueError("advanced memory snapshot has an invalid schema")
+        if payload["format"] != "qz1-advanced-memory-state-v2":
+            raise ValueError("unsupported advanced memory snapshot format")
+        step = payload["step"]
+        if isinstance(step, bool) or not isinstance(step, int) or step < 0:
+            raise ValueError("advanced memory snapshot step is invalid")
+        sparse = payload["sparse_state"]
+        powerlaw = payload["powerlaw_state"]
+        byte_tail = payload["byte_tail"]
+        for value, name in ((sparse, "sparse_state"), (powerlaw, "powerlaw_state")):
+            if value is not None and (
+                not isinstance(value, Tensor)
+                or not torch.is_floating_point(value)
+                or not bool(torch.isfinite(value).all())
+            ):
+                raise ValueError(f"advanced memory snapshot {name} is invalid")
+        if byte_tail is not None and (
+            not isinstance(byte_tail, Tensor)
+            or byte_tail.ndim != 2
+            or byte_tail.shape[1] != 4
+            or byte_tail.dtype != torch.long
+        ):
+            raise ValueError("advanced memory snapshot byte_tail must be int64 [batch,4]")
+        hopfield = payload["hopfield_state"]
+        hopfield_keys = {"keys", "values", "valid", "last_access_step"}
+        if not isinstance(hopfield, dict) or set(hopfield) != hopfield_keys:
+            raise ValueError("advanced memory snapshot Hopfield state is invalid")
+        keys, values = hopfield["keys"], hopfield["values"]
+        valid, access = hopfield["valid"], hopfield["last_access_step"]
+        if (
+            not isinstance(keys, Tensor) or keys.ndim != 3
+            or not isinstance(values, Tensor) or values.ndim != 3
+            or keys.shape[:2] != values.shape[:2]
+            or not torch.is_floating_point(keys) or not torch.is_floating_point(values)
+            or keys.device != values.device or keys.dtype != values.dtype
+            or not bool(torch.isfinite(keys).all()) or not bool(torch.isfinite(values).all())
+        ):
+            raise ValueError("advanced memory snapshot Hopfield keys/values are invalid")
+        if (
+            not isinstance(valid, Tensor) or valid.dtype != torch.bool
+            or tuple(valid.shape) != tuple(keys.shape[:2]) or valid.device != keys.device
+        ):
+            raise ValueError("advanced memory snapshot Hopfield valid mask is invalid")
+        if (
+            not isinstance(access, Tensor) or access.dtype != torch.long
+            or tuple(access.shape) != tuple(keys.shape[:2]) or access.device != keys.device
+        ):
+            raise ValueError("advanced memory snapshot Hopfield access metadata is invalid")
+        base_state = QZ1BrainMemoryState.from_state_dict(payload["base_state"])
+        if base_state.batch_size not in (None, keys.shape[0]):
+            raise ValueError("advanced memory snapshot base/Hopfield batch sizes differ")
+        if byte_tail is not None and byte_tail.shape[0] != keys.shape[0]:
+            raise ValueError("advanced memory snapshot byte-tail batch size differs")
+        state = HopfieldCacheState(
+            keys=keys,
+            values=values,
+            valid=valid,
+            last_access_step=access,
+        )
+        return cls(
+            base_state=base_state,
+            sparse_state=sparse,
+            powerlaw_state=powerlaw,
+            hopfield_state=state,
+            step=step,
+            byte_tail=byte_tail,
         )
 
 
@@ -181,8 +330,8 @@ class QZ1AdvancedBrain40M(nn.Module):
     Hopfield cache slots and replay transitions are runtime state, not weights.
     """
 
-    ARCHITECTURE = "QZ1-Brain-Memory-40M-Advanced-v1"
-    MEMORY_FORMAT = "qz1-advanced-memory-state-v1"
+    ARCHITECTURE = "QZ1-Brain-Memory-40M-Advanced-v2"
+    MEMORY_FORMAT = "qz1-advanced-memory-state-v2"
 
     def __init__(
         self,
@@ -280,6 +429,10 @@ class QZ1AdvancedBrain40M(nn.Module):
             powerlaw_state=None,
             hopfield_state=self.hopfield.init_state(batch_size, target, dtype=dtype),
             step=0,
+            byte_tail=torch.full(
+                (batch_size, 4), self.base.config.vocab_size,
+                dtype=torch.long, device=target,
+            ),
         )
 
     def reset_memory_state(
@@ -320,10 +473,23 @@ class QZ1AdvancedBrain40M(nn.Module):
             raise ValueError("advanced memory batch size mismatch")
         if state.hopfield_state.keys.device != device:
             raise ValueError("advanced memory state is on a different device")
+        if state.byte_tail is not None and (
+            tuple(state.byte_tail.shape) != (batch, 4)
+            or state.byte_tail.dtype != torch.long
+            or state.byte_tail.device != device
+            or bool(((state.byte_tail < 0) | (state.byte_tail > self.base.config.vocab_size)).any())
+        ):
+            raise ValueError("advanced byte-tail state must be valid int64 [batch,4] on the model device")
         if mask.shape != (batch, time) or mask.dtype != torch.bool or mask.device != device:
             raise ValueError("attention_mask must be boolean [batch,time] on the model device")
         if not bool(mask.any(dim=1).all()):
             raise ValueError("every sequence must contain at least one valid token")
+        lengths = mask.to(torch.long).sum(dim=1)
+        expected_mask = (
+            torch.arange(time, device=device).unsqueeze(0) < lengths.unsqueeze(1)
+        )
+        if not torch.equal(mask, expected_mask):
+            raise ValueError("attention_mask must describe contiguous right-padding only")
         if labels is not None and (
             not isinstance(labels, Tensor)
             or labels.shape != input_ids.shape
@@ -374,7 +540,9 @@ class QZ1AdvancedBrain40M(nn.Module):
         if hidden is None:
             raise RuntimeError("base Brain did not return hidden states")
 
-        byte_features = self.byte_patch(input_ids)
+        byte_features, next_byte_tail = self.byte_patch(
+            input_ids, state.byte_tail, valid_mask=mask, return_state=True
+        )
         sparse_output, sparse_state = self.sparse_memory(
             hidden,
             initial_state=state.sparse_state,
@@ -482,6 +650,7 @@ class QZ1AdvancedBrain40M(nn.Module):
             powerlaw_state=power_state,
             hopfield_state=next_cache_state,
             step=state.step + 1,
+            byte_tail=next_byte_tail,
         )
         return QZ1AdvancedRun(
             output=QZ1AdvancedOutput(
@@ -507,10 +676,12 @@ class QZ1AdvancedBrain40M(nn.Module):
         reward: float,
         value: float,
         next_value: float,
+        *,
+        terminal: bool = False,
     ) -> None:
-        """Append one externally verified environment transition to bounded replay."""
+        """Append one environment transition; terminal=True isolates episodes."""
         self.replay_buffer.append(
-            latent_state, action, reward, value, next_value
+            latent_state, action, reward, value, next_value, terminal=terminal
         )
 
     def replay_targets(self) -> tuple[Tensor, Tensor, Tensor]:
@@ -535,6 +706,7 @@ class QZ1AdvancedBrain40M(nn.Module):
                 "causal_byte_patch_encoder": {
                     "enabled": True,
                     "preceding_bytes": 4,
+                    "persistent_causal_tail": 4,
                     "lossless_tokenization": False,
                     "reduces_token_count": False,
                 },
@@ -586,6 +758,7 @@ def load_qz1_advanced_package(
     from pathlib import Path
 
     from .conversation_tokenizer import ByteConversationTokenizer
+    import hashlib
     from .package_integrity import sha256_file, verify_package_integrity
     from .v4 import QMiniLDLV4Config
 
@@ -633,9 +806,10 @@ def load_qz1_advanced_package(
     }:
         raise ValueError("advanced component configuration is malformed")
 
-    base = QZ1BrainMemory40M(
-        QMiniLDLV4Config(**config_payload), enforce_40m_budget=False
-    )
+    with torch.device("cpu"):
+        base = QZ1BrainMemory40M(
+            QMiniLDLV4Config(**config_payload), enforce_40m_budget=False
+        )
     if base_payload.get("parameter_count") != base.parameter_count(trainable_only=False):
         raise ValueError("base checkpoint parameter count mismatch")
     model = QZ1AdvancedBrain40M(base, **options)
@@ -646,7 +820,15 @@ def load_qz1_advanced_package(
     model.load_state_dict(payload["model_state"], strict=True)
     if any(not bool(torch.isfinite(parameter).all()) for parameter in model.parameters()):
         raise FloatingPointError("advanced checkpoint contains NaN or Inf parameters")
-    return model.to(device)
+    checkpoint_digest = sha256_file(advanced_path)
+    session_fingerprint = hashlib.sha256(
+        (checkpoint_digest + ":" + tokenizer.fingerprint).encode("ascii")
+    ).hexdigest()
+    model.base.session_fingerprint = session_fingerprint
+    model.session_fingerprint = session_fingerprint
+    model = model.to(device)
+    model.eval()
+    return model
 
 
 __all__ = [

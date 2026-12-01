@@ -26,6 +26,16 @@ else:
 
 @unittest.skipIf(torch is None, "optional PyTorch training extra is not installed")
 class QZ1GridWorldTrainingUtilityTests(unittest.TestCase):
+    def test_cpu_evaluator_sync_keeps_training_model_separate(self):
+        training_model = torch.nn.Linear(3, 2)
+        evaluation_model = torch.nn.Linear(3, 2)
+        with torch.no_grad():
+            training_model.weight.add_(0.75)
+        trainer._sync_cpu_evaluator(training_model, evaluation_model)
+        torch.testing.assert_close(evaluation_model.weight, training_model.weight.detach().cpu())
+        self.assertEqual(training_model.weight.device.type, "cpu")
+        self.assertEqual(evaluation_model.weight.device.type, "cpu")
+
     def test_episode_loss_is_finite_and_backpropagates(self):
         log_probs = [
             torch.tensor(-0.7, requires_grad=True),
@@ -58,15 +68,15 @@ class QZ1GridWorldTrainingUtilityTests(unittest.TestCase):
         self.assertTrue(all(item.grad is not None for item in log_probs))
         self.assertTrue(all(item.grad is not None for item in values))
 
-    def test_device_selection_never_silently_fakes_cuda(self):
+    def test_neural_updates_support_cpu_fallback_and_explicit_cuda(self):
         self.assertEqual(trainer._select_device("cpu").type, "cpu")
         if not torch.cuda.is_available():
+            self.assertEqual(trainer._select_device("auto").type, "cpu")
             with self.assertRaises(RuntimeError):
                 trainer._select_device("cuda")
-
-    def test_auto_device_matches_actual_cuda_visibility(self):
-        selected = trainer._select_device("auto")
-        self.assertEqual(selected.type, "cuda" if torch.cuda.is_available() else "cpu")
+        else:
+            self.assertEqual(trainer._select_device("auto").type, "cuda")
+            self.assertEqual(trainer._select_device("cuda").type, "cuda")
 
 
 if __name__ == "__main__":

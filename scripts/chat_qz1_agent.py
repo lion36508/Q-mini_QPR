@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """QZ1 CPU chat with opt-in episodic memory and correction capture."""
 from __future__ import annotations
-import argparse, os, re, sys, tempfile
+import argparse, json, os, re, sys, tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"src"))
 import torch
 from qz1.agent_runtime_40m import QZ1AgentMemoryStore,QZ1DriveEngine,build_agent_system_context
-from qz1.brain_memory_40m import QZ1BrainMemoryState
-from qz1.generation_40m import QZ1BrainMemoryGenerator,load_qz1_model_from_package
-from qz1_training.inference import load_trained_qz1_model
+from qz1.advanced_brain_40m import QZ1AdvancedMemoryState, load_qz1_advanced_package
+from qz1.advanced_generation_40m import QZ1AdvancedBrainGenerator
+from qz1.conversation_tokenizer import ByteConversationTokenizer
 
 def resolve_external(path,model_dir,training_dir,label):
     if path is None: return None
@@ -97,18 +97,45 @@ def main():
     session=resolve_external(a.session_state,model_dir,training,"session state")
     memory=resolve_external(a.agent_memory,model_dir,training,"agent memory")
     if session and memory and session==memory: raise ValueError("session state and memory must use different files")
-    if training: model,tokenizer,meta=load_trained_qz1_model(model_dir,training,prefer_best=True)
-    else: model,tokenizer,meta=load_qz1_model_from_package(model_dir)
-    if not meta["trained"] and not a.allow_untrained: raise RuntimeError("Train the existing model first; --allow-untrained is a smoke test only.")
-    if meta["trained"] and not meta["validated"] and not a.allow_unvalidated: raise RuntimeError("Selected weights have not passed held-out validation.")
+    model=load_qz1_advanced_package(str(model_dir),device="cpu")
+    tokenizer=ByteConversationTokenizer.load(model_dir/"tokenizer.json")
+    manifest=json.loads((model_dir/"manifest.json").read_text(encoding="utf-8"))
+    integration=manifest.get("advanced_integration",{})
+    history=integration.get("training_history",[]) if isinstance(integration,dict) else []
+    conversation_records=[
+        row for row in history
+        if isinstance(row,dict) and row.get("stage")=="conversation"
+        and isinstance(row.get("best_validation_loss"),(int,float))
+        and not isinstance(row.get("best_validation_loss"),bool)
+    ]
+    trained=bool(conversation_records)
+    validated=trained and all(
+        torch.isfinite(torch.tensor(float(row["best_validation_loss"])))
+        for row in conversation_records
+    )
+    if not trained and not a.allow_untrained:
+        raise RuntimeError("The same Drive model has not completed English conversation training; run Stage 0 and Stage 1 first. --allow-untrained is only for a smoke test.")
+    if trained and not validated and not a.allow_unvalidated:
+        raise RuntimeError("The active model has no finite held-out English conversation validation record.")
+    latest_conversation=conversation_records[-1] if conversation_records else {}
+    meta={
+        "trained":trained,
+        "validated":validated,
+        "step":latest_conversation.get("step",0),
+        "training_status":integration.get("training_status","initialized_not_trained"),
+        "trained_stage":integration.get("trained_stage","none"),
+        "parameter_count":integration.get("advanced_parameter_count"),
+        "checkpoint":integration.get("active_checkpoint","advanced_initial_checkpoint.pt"),
+    }
     torch.set_num_threads(max(1,min(2,os.cpu_count() or 1)))
-    model.to(torch.device("cpu")); chat=QZ1BrainMemoryGenerator(model,tokenizer)
+    model.eval(); chat=QZ1AdvancedBrainGenerator(model,tokenizer)
     store=QZ1AgentMemoryStore(memory) if memory else None
-    engine=QZ1DriveEngine(); state=model.initial_memory_state(batch_size=1)
+    engine=QZ1DriveEngine(); state=model.initial_memory_state(batch_size=1,device="cpu")
     if session and session.is_file():
-        state=QZ1BrainMemoryState.from_state_dict(torch.load(session,map_location="cpu",weights_only=True))
-        if state.batch_size not in (None,1) or state.model_fingerprint!=model.session_fingerprint: raise ValueError("saved working memory belongs to another model")
-    print(f"QZ1 40M | trained={meta['trained']} | validated={meta['validated']} | step={meta['step']} | CPU")
+        state=QZ1AdvancedMemoryState.from_state_dict(torch.load(session,map_location="cpu",weights_only=True))
+        if state.base_state.batch_size not in (None,1) or state.base_state.model_fingerprint!=model.base.session_fingerprint:
+            raise ValueError("saved advanced working memory belongs to another model or tokenizer")
+    print(f"QZ1 Advanced Brain | trained={meta['trained']} | validated={meta['validated']} | step={meta['step']} | CPU")
     if store: print("Persistent memory:",store.path)
     if not meta["trained"]: print("WARNING: random initialization; generated replies are not meaningful.")
     help_text(store is not None); last_turn=None
@@ -119,7 +146,7 @@ def main():
         if line=="/exit": break
         if line=="/help": help_text(store is not None); continue
         if line=="/reset":
-            state=model.reset_memory_state(batch_size=1); last_turn=None
+            state=model.reset_memory_state(batch_size=1,device="cpu"); last_turn=None
             print("Working memory reset; long-term memory retained."); continue
         if line=="/drives":
             d=engine.activate(request_active=False)
@@ -143,8 +170,10 @@ def main():
             uncertainty_event=uncertainty_event,
         )
         system=build_agent_system_context("You are a helpful assistant. Reply clearly and accurately in English.",recalled,drives)
-        result=chat.generate_reply([{"role":"system","content":system},{"role":"user","content":line}],
-                                   memory_state=state,max_new_tokens=a.max_new_tokens,do_sample=False)
+        result=chat.generate_reply(
+            [{"role":"system","content":system},{"role":"user","content":line}],
+            memory_state=state,max_new_tokens=a.max_new_tokens,do_sample=False,
+        )
         state=result.memory_state; last_turn=(line,result.text)
         print("Assistant:",result.text or "[no text generated]")
         words=re.findall(r"\w+",result.text.casefold())

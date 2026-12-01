@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -71,13 +72,18 @@ def _stage_best_checkpoint(training_dir: Path, stage: str) -> tuple[Path, dict[s
     if status_path.is_symlink() or not status_path.is_file():
         raise FileNotFoundError(f"completed {stage} status is missing: {status_path}")
     status = json.loads(status_path.read_text(encoding="utf-8"))
+    expected_format = {
+        "cognitive": "qz1-advanced-cognitive-status-v1",
+        "replay": "qz1-advanced-replay-status-v1",
+    }.get(stage, "qz1-advanced-language-status-v1")
     if (
         not isinstance(status, dict)
-        or status.get("format") != "qz1-advanced-language-status-v1"
+        or status.get("format") != expected_format
         or status.get("stage") != stage
         or status.get("status") != "completed"
+        or (stage == "replay" and status.get("accepted") is not True)
     ):
-        raise ValueError(f"{stage} language stage is not marked completed")
+        raise ValueError(f"{stage} stage is not marked completed and accepted")
     relative = status.get("best_checkpoint")
     digest = status.get("best_checkpoint_sha256")
     if not isinstance(relative, str) or not relative.startswith("checkpoints/advanced/") or ".." in Path(relative).parts:
@@ -91,8 +97,16 @@ def _stage_best_checkpoint(training_dir: Path, stage: str) -> tuple[Path, dict[s
         raise FileNotFoundError(candidate)
     if not isinstance(digest, str) or sha256_file(candidate) != digest:
         raise ValueError("best checkpoint SHA-256 does not match the training status")
-    if not isinstance(status.get("best_validation_loss"), (int, float)) or not torch.isfinite(torch.tensor(float(status["best_validation_loss"]))):
-        raise ValueError("best validation loss is missing or non-finite")
+    metric_key = "best_validation_loss" if stage in ("pretrain", "conversation") else "best_validation_accuracy"
+    metric = status.get(metric_key)
+    if (
+        isinstance(metric, bool)
+        or not isinstance(metric, (int, float))
+        or not math.isfinite(float(metric))
+        or (stage in ("cognitive", "replay") and not 0.0 <= float(metric) <= 1.0)
+        or (stage in ("pretrain", "conversation") and float(metric) < 0.0)
+    ):
+        raise ValueError(f"{metric_key} is missing or invalid")
     return candidate, status
 
 
@@ -107,9 +121,15 @@ def _promote(model_dir: Path, training_dir: Path, stage: str) -> dict[str, objec
     candidate_path, status = _stage_best_checkpoint(training_dir, stage)
     candidate = torch.load(candidate_path, map_location="cpu", weights_only=True)
     model = load_qz1_advanced_package(str(model_dir), device="cpu")
+    is_cognitive = stage == "cognitive"
     expected = {
-        "format": "qz1-advanced-language-checkpoint-v1",
-        "stage": stage,
+        "format": (
+            "qz1-advanced-cognitive-checkpoint-v1"
+            if is_cognitive else (
+                "qz1-advanced-replay-checkpoint-v1"
+                if stage == "replay" else "qz1-advanced-language-checkpoint-v1"
+            )
+        ),
         "architecture": model.ARCHITECTURE,
         "model_manifest_sha256": binding["model_package_manifest_sha256"],
         "model_parameter_count": model.parameter_count(trainable_only=False),
@@ -117,6 +137,8 @@ def _promote(model_dir: Path, training_dir: Path, stage: str) -> dict[str, objec
         "dataset_fingerprint": status.get("dataset_fingerprint"),
         "step": status.get("step"),
     }
+    if stage in ("pretrain", "conversation"):
+        expected["stage"] = stage
     if not isinstance(candidate, dict):
         raise ValueError("best checkpoint payload is malformed")
     for key, value in expected.items():
@@ -149,12 +171,50 @@ def _promote(model_dir: Path, training_dir: Path, stage: str) -> dict[str, objec
         initial_payload = torch.load(initial_path, map_location="cpu", weights_only=True)
         if not isinstance(initial_payload, dict) or initial_payload.get("format") != "qz1-advanced-brain-initial-weights-v1":
             raise ValueError("base advanced initialization checkpoint is unsupported")
-        promoted_payload = dict(initial_payload)
-        promoted_payload["model_state"] = _cpu_tree(candidate["model_state"])
-        promoted_payload["training_metadata"] = {
+        manifest_path = staged / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        integration = manifest.get("advanced_integration")
+        if not isinstance(integration, dict):
+            raise ValueError("advanced integration manifest section is missing")
+
+        previous_active_name = integration.get(
+            "active_checkpoint", "advanced_initial_checkpoint.pt"
+        )
+        if previous_active_name not in (
+            "advanced_initial_checkpoint.pt", "advanced_best_checkpoint.pt"
+        ):
+            raise ValueError("existing active checkpoint path is not allow-listed")
+        previous_active_path = model_dir / previous_active_name
+        previous_active_payload = torch.load(
+            previous_active_path, map_location="cpu", weights_only=True
+        )
+        previous_metadata = (
+            previous_active_payload.get("training_metadata", {})
+            if isinstance(previous_active_payload, dict) else {}
+        )
+        previous_weight_history = (
+            previous_metadata.get("history", [])
+            if isinstance(previous_metadata, dict) else []
+        )
+        if not isinstance(previous_weight_history, list) or any(
+            not isinstance(row, dict) for row in previous_weight_history
+        ):
+            raise ValueError("training history in existing active checkpoint is malformed")
+        previous_history = integration.get("training_history", previous_weight_history)
+        if not isinstance(previous_history, list) or any(
+            not isinstance(row, dict) for row in previous_history
+        ):
+            raise ValueError("advanced training history in manifest is malformed")
+
+        validation_metric_key = (
+            "best_validation_loss"
+            if stage in ("pretrain", "conversation")
+            else "best_validation_accuracy"
+        )
+        stage_record = {
             "stage": stage,
             "step": candidate["step"],
-            "best_validation_loss": float(status["best_validation_loss"]),
+            validation_metric_key: float(status[validation_metric_key]),
             "device": status.get("device"),
             "precision": status.get("precision"),
             "optimizer": status.get("optimizer"),
@@ -162,23 +222,30 @@ def _promote(model_dir: Path, training_dir: Path, stage: str) -> dict[str, objec
             "training_checkpoint_sha256": sha256_file(candidate_path),
             "promoted_utc": datetime.now(timezone.utc).isoformat(),
         }
+        training_history = list(previous_history) + [stage_record]
+
+        promoted_payload = dict(initial_payload)
+        promoted_payload["model_state"] = _cpu_tree(candidate["model_state"])
+        promoted_payload["training_metadata"] = {
+            "history": training_history,
+            **stage_record,
+        }
         active_path = staged / "advanced_best_checkpoint.pt"
         torch.save(promoted_payload, active_path)
 
-        manifest_path = staged / "manifest.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        integration = manifest.get("advanced_integration")
-        if not isinstance(integration, dict):
-            raise ValueError("advanced integration manifest section is missing")
         integration.update({
             "active_checkpoint": "advanced_best_checkpoint.pt",
             "training_status": "trained",
             "trained_stage": stage,
             "trained_step": candidate["step"],
-            "best_validation_loss": float(status["best_validation_loss"]),
+            validation_metric_key: float(status[validation_metric_key]),
             "training_checkpoint_sha256": sha256_file(candidate_path),
-            "promoted_utc": datetime.now(timezone.utc).isoformat(),
+            "promoted_utc": stage_record["promoted_utc"],
+            "training_history": training_history,
         })
+        if stage == "conversation":
+            integration["conversation_training_step"] = candidate["step"]
+            integration["conversation_validation_loss"] = float(status["best_validation_loss"])
         _write_json(manifest_path, manifest)
         _build_hashes(staged)
         staged_integrity = verify_package_integrity(staged)
@@ -241,7 +308,7 @@ def _promote(model_dir: Path, training_dir: Path, stage: str) -> dict[str, objec
             "status": "promoted",
             "stage": stage,
             "step": candidate["step"],
-            "best_validation_loss": float(status["best_validation_loss"]),
+            validation_metric_key: float(status[validation_metric_key]),
             "model_package": str(model_dir),
             "backup": str(backup),
             "archive_backup": str(archive_backup) if archive_backup else None,
@@ -271,7 +338,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-package", type=Path, required=True)
     parser.add_argument("--training-dir", type=Path, required=True)
-    parser.add_argument("--stage", choices=("pretrain", "conversation"), default="conversation")
+    parser.add_argument("--stage", choices=("pretrain", "conversation", "cognitive", "replay"), default="conversation")
     args = parser.parse_args()
     result = _promote(
         args.model_package.expanduser().resolve(),

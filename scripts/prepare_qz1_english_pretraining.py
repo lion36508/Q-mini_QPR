@@ -42,7 +42,9 @@ def _collect(root: Path) -> list[Path]:
     return files
 
 
-def _write_token_stream(files: list[Path], target: Path) -> tuple[int, str, list[dict[str, object]]]:
+def _write_token_stream(
+    files: list[Path], target: Path, *, source_root: Path
+) -> tuple[int, str, list[dict[str, object]]]:
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(
         prefix=target.name + ".", suffix=".tmp", dir=str(target.parent)
@@ -67,7 +69,7 @@ def _write_token_stream(files: list[Path], target: Path) -> tuple[int, str, list
                 output.write(b"\n")
                 total_bytes += 1
                 records.append({
-                    "relative_name": path.name,
+                    "relative_name": path.relative_to(source_root).as_posix(),
                     "sha256": file_hash.hexdigest(),
                     "utf8_bytes": file_bytes,
                 })
@@ -134,10 +136,16 @@ def main() -> int:
     validation_files = _collect(validation_root)
     train_output = output_root / "train.bin"
     validation_output = output_root / "validation.bin"
-    train_tokens, train_digest, train_records = _write_token_stream(train_files, train_output)
-    validation_tokens, validation_digest, validation_records = _write_token_stream(
-        validation_files, validation_output
+    train_tokens, train_digest, train_records = _write_token_stream(
+        train_files, train_output, source_root=train_root
     )
+    validation_tokens, validation_digest, validation_records = _write_token_stream(
+        validation_files, validation_output, source_root=validation_root
+    )
+    if len({item["sha256"] for item in train_records}) != len(train_records):
+        raise ValueError("duplicate source files found inside the training split")
+    if len({item["sha256"] for item in validation_records}) != len(validation_records):
+        raise ValueError("duplicate source files found inside the validation split")
     if train_tokens < 513 or validation_tokens < 513:
         raise ValueError("both token streams must contain at least 513 UTF-8 bytes")
     train_hashes = {item["sha256"] for item in train_records}

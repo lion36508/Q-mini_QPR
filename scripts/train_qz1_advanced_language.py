@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""GPU-first/CPU-fallback language training for the integrated QZ1 Advanced Brain.
+"""Device-flexible neural training for the integrated QZ1 Advanced Brain (CUDA preferred, CPU fallback).
 
 Stage 'pretrain' consumes a reviewed raw UTF-8 byte stream prepared by
 prepare_qz1_english_pretraining.py. Stage 'conversation' consumes approved
@@ -109,13 +109,11 @@ def _select_device(requested: str) -> torch.device:
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if requested == "cuda":
         if not torch.cuda.is_available():
-            raise RuntimeError("CUDA was explicitly requested but is not available")
+            raise RuntimeError("CUDA was explicitly requested but is unavailable")
         return torch.device("cuda")
     if requested == "cpu":
         return torch.device("cpu")
-    raise ValueError("supported device values are auto, cuda and cpu; TPU requires a separately validated backend")
-
-
+    raise ValueError("device must be auto, cuda or cpu; TPU requires a separate torch_xla backend")
 def _select_precision(device: torch.device, requested: str) -> tuple[str, torch.dtype | None]:
     if device.type != "cuda":
         if requested not in ("auto", "fp32"):
@@ -249,6 +247,8 @@ class ByteTokenStream:
     def __init__(self, path: Path):
         if path.is_symlink() or not path.is_file():
             raise FileNotFoundError(path)
+        if path.stat().st_size < 513:
+            raise ValueError(f"token stream must contain at least 513 bytes: {path}")
         self.handle = path.open("rb")
         self.mapping = mmap.mmap(self.handle.fileno(), 0, access=mmap.ACCESS_READ)
         self.length = len(self.mapping)
@@ -258,6 +258,10 @@ class ByteTokenStream:
 
     def sample(self, *, batch_size: int, sequence_length: int, rng: random.Random, device: torch.device):
         rows = []
+        if isinstance(sequence_length, bool) or not isinstance(sequence_length, int) or sequence_length < 2:
+            raise ValueError("sequence_length must be an integer >= 2")
+        if sequence_length > self.length:
+            raise ValueError("sequence_length exceeds the available pretraining byte stream")
         max_start = self.length - sequence_length
         for _ in range(batch_size):
             start = rng.randrange(max_start + 1)
@@ -295,7 +299,10 @@ def _pretraining_data(training_dir: Path):
         if not isinstance(manifest.get(field), str) or not manifest[field].strip():
             raise ValueError(f"pretraining manifest requires {field}")
     paths = {}
-    for field, digest_field in (("train_file", "train_sha256"), ("validation_file", "validation_sha256")):
+    for field, digest_field, token_field in (
+        ("train_file", "train_sha256", "train_tokens"),
+        ("validation_file", "validation_sha256", "validation_tokens"),
+    ):
         relative = manifest.get(field)
         if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
             raise ValueError(f"invalid pretraining token filename: {relative!r}")
@@ -304,8 +311,12 @@ def _pretraining_data(training_dir: Path):
             path.relative_to(data_root.resolve())
         except ValueError as exc:
             raise ValueError("pretraining token file escapes its data directory") from exc
-        if not path.is_file() or sha256_file(path) != manifest[digest_field]:
-            raise ValueError(f"pretraining token file failed SHA-256: {relative}")
+        if (
+            not path.is_file()
+            or sha256_file(path) != manifest[digest_field]
+            or path.stat().st_size != manifest.get(token_field)
+        ):
+            raise ValueError(f"pretraining token file failed SHA-256 or token count: {relative}")
         paths[field] = path
     fingerprint = _canonical_json_digest({
         "manifest_sha256": sha256_file(manifest_path),
@@ -346,6 +357,17 @@ def _make_conversation_batches(path: Path, tokenizer, *, batch_size: int, shuffl
         shuffle_buffer_size=512,
         max_conversation_tokens=max_tokens,
     )
+
+
+def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
+    """Copy trained weights to a CPU-only evaluator for validation probes."""
+    state = {
+        name: value.detach().to(device="cpu")
+        if isinstance(value, Tensor) else value
+        for name, value in training_model.state_dict().items()
+    }
+    evaluation_model.load_state_dict(state, strict=True)
+    evaluation_model.eval()
 
 
 def _validate(
@@ -417,7 +439,7 @@ def _parse_args():
     parser.add_argument("--precision", choices=("auto", "bf16", "fp16", "fp32"), default="auto")
     parser.add_argument("--optimizer", choices=("muon5sym", "adamw"), default="muon5sym")
     parser.add_argument("--steps", type=int, default=1000, help="absolute target optimizer step; resume continues up to this value")
-    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--sequence-length", type=int, default=512)
     parser.add_argument("--chunk-size", type=int, default=128)
     parser.add_argument("--save-every", type=int, default=25)
@@ -477,6 +499,9 @@ def main() -> int:
         torch.cuda.manual_seed_all(args.seed)
 
     model = load_qz1_advanced_package(str(model_dir), device=device)
+    # Validation stays on CPU; the CUDA-resident model is reserved for
+    # training forward/backward and optimizer updates.
+    cpu_evaluation_model = load_qz1_advanced_package(str(model_dir), device="cpu")
     tokenizer = ByteConversationTokenizer.load(model_dir / "tokenizer.json")
     if args.stage == "pretrain":
         train_file, validation_file, dataset_fingerprint, dataset_info = _pretraining_data(training_dir)
@@ -493,10 +518,27 @@ def main() -> int:
     pretrain_best_path = workspace_file_path(
         training_dir, "checkpoints/advanced/pretrain-best.pt"
     )
-    conversation_latest_path = workspace_file_path(
-        training_dir, "checkpoints/advanced/conversation-latest.pt"
+    manifest = json.loads((model_dir / "manifest.json").read_text(encoding="utf-8"))
+    integration = manifest.get("advanced_integration")
+    promoted_history = (
+        integration.get("training_history", [])
+        if isinstance(integration, dict) else []
+    )
+    if not isinstance(promoted_history, list) or any(
+        not isinstance(item, dict) for item in promoted_history
+    ):
+        raise ValueError("advanced model training history is malformed")
+    pretrain_already_promoted = any(
+        item.get("stage") == "pretrain" for item in promoted_history
     )
     if (
+        args.stage == "conversation"
+        and not args.resume
+        and not args.no_pretrain_init
+        and pretrain_already_promoted
+    ):
+        initialized_from_stage = "pretrain_promoted"
+    elif (
         args.stage == "conversation"
         and not args.resume
         and not args.no_pretrain_init
@@ -517,6 +559,15 @@ def main() -> int:
             raise ValueError("best Stage-0 pretraining checkpoint does not match the advanced Brain")
         model.load_state_dict(pretrain_payload["model_state"], strict=True)
         initialized_from_stage = "pretrain"
+    elif (
+        args.stage == "conversation"
+        and not args.resume
+        and not args.no_pretrain_init
+    ):
+        raise FileNotFoundError(
+            "best Stage-0 pretraining checkpoint is missing; finish Stage 0 first "
+            "or explicitly pass --no-pretrain-init to skip pretraining initialization"
+        )
     optimizer = _build_optimizer(model, args.optimizer, args.learning_rate, args.weight_decay)
     use_scaler = device.type == "cuda" and precision_dtype == torch.float16
     scaler = torch.cuda.amp.GradScaler(enabled=use_scaler)
@@ -532,7 +583,21 @@ def main() -> int:
     batch_index = 0
     best_validation_loss = float("inf")
     rng = random.Random(args.seed)
+    if args.resume and status_path.exists() and not checkpoint_path.is_file():
+        raise FileNotFoundError("advanced training status exists but the matching checkpoint is missing")
+    if not args.resume and any(path.exists() for path in (checkpoint_path, best_checkpoint_path, status_path)):
+        raise FileExistsError("advanced stage checkpoints already exist; pass --resume or archive the old stage first")
     if args.resume and checkpoint_path.is_file():
+        if checkpoint_path.is_symlink() or status_path.is_symlink() or not status_path.is_file():
+            raise ValueError("advanced resume requires regular checkpoint and status files")
+        saved_status = json.loads(status_path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(saved_status, dict)
+            or saved_status.get("format") != "qz1-advanced-language-status-v1"
+            or saved_status.get("stage") != args.stage
+            or saved_status.get("checkpoint_sha256") != sha256_file(checkpoint_path)
+        ):
+            raise ValueError("advanced checkpoint SHA-256/status validation failed")
         checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
         expected = {
             "format": "qz1-advanced-language-checkpoint-v1",
@@ -645,9 +710,10 @@ def main() -> int:
                 validation_rng = random.Random(args.seed + 9_000_000 + step)
             else:
                 validation_rng = random.Random(args.seed + step)
+            _sync_cpu_evaluator(model, cpu_evaluation_model)
             metrics = _validate(
-                model, args.stage, device=device,
-                precision_dtype=precision_dtype, chunk_size=args.chunk_size,
+                cpu_evaluation_model, args.stage, device=torch.device("cpu"),
+                precision_dtype=None, chunk_size=args.chunk_size,
                 eval_batches=args.eval_batches, train_dir=training_dir,
                 tokenizer=tokenizer, validation_file=validation_file,
                 rng=validation_rng, sequence_length=args.sequence_length,

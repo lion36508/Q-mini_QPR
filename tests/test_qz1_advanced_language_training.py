@@ -16,6 +16,7 @@ except ModuleNotFoundError as exc:
     torch = None
 
 ROOT = Path(__file__).resolve().parents[1]
+trainer = None
 if torch is not None:
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
@@ -27,7 +28,7 @@ if torch is not None:
     from qz1.v4 import QMiniLDLV4Config
 
 
-@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
+@unittest.skipIf(torch is None, "optional PyTorch training extra is not installed")
 class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
     def small_model(self):
         config = QMiniLDLV4Config(
@@ -75,6 +76,19 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
         self.assertIsNotNone(model.base.core.token_embedding.weight.grad)
         self.assertIsNotNone(model.sparse_memory.router.weight.grad)
         self.assertIsNotNone(model.powerlaw_memory.output_projection.weight.grad)
+
+    def test_cpu_evaluator_sync_copies_current_training_weights(self):
+        training_model = self.small_model()
+        evaluation_model = self.small_model()
+        parameter = next(training_model.parameters())
+        with torch.no_grad():
+            parameter.add_(0.125)
+        trainer._sync_cpu_evaluator(training_model, evaluation_model)
+        self.assertTrue(all(item.device.type == "cpu" for item in evaluation_model.parameters()))
+        for name, value in training_model.state_dict().items():
+            other = evaluation_model.state_dict()[name]
+            if isinstance(value, torch.Tensor):
+                torch.testing.assert_close(other, value.detach().cpu())
 
     def test_chunked_loss_rejects_empty_row_in_later_chunk(self):
         model = self.small_model()
@@ -128,8 +142,10 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
                 "license": "CC0-1.0",
                 "revision": "test-sha",
                 "train_file": "train.bin",
+                "train_tokens": train.stat().st_size,
                 "train_sha256": train_sha,
                 "validation_file": "validation.bin",
+                "validation_tokens": validation.stat().st_size,
                 "validation_sha256": validation_sha,
             }
             (root / "pretraining_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -161,10 +177,10 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             (train_dir / "a.txt").write_text("English training sample " * 80, encoding="utf-8")
             (validation_dir / "b.txt").write_text("Different validation sample " * 80, encoding="utf-8")
             train_bytes, train_sha, train_rows = _write_token_stream(
-                _collect(train_dir), output_dir / "train.bin"
+                _collect(train_dir), output_dir / "train.bin", source_root=train_dir
             )
             val_bytes, val_sha, val_rows = _write_token_stream(
-                _collect(validation_dir), output_dir / "validation.bin"
+                _collect(validation_dir), output_dir / "validation.bin", source_root=validation_dir
             )
             self.assertGreater(train_bytes, 513)
             self.assertGreater(val_bytes, 513)
@@ -215,11 +231,15 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             trainer._select_precision(torch.device("cpu"), "bf16")
 
-    def test_explicit_cuda_does_not_silently_fallback(self):
-        if not torch.cuda.is_available():
+    def test_device_selection_uses_cpu_fallback_but_honors_explicit_cuda(self):
+        self.assertEqual(trainer._select_device("cpu").type, "cpu")
+        if torch.cuda.is_available():
+            self.assertEqual(trainer._select_device("auto").type, "cuda")
+            self.assertEqual(trainer._select_device("cuda").type, "cuda")
+        else:
+            self.assertEqual(trainer._select_device("auto").type, "cpu")
             with self.assertRaises(RuntimeError):
                 trainer._select_device("cuda")
-        self.assertEqual(trainer._select_device("cpu").type, "cpu")
 
 
 if __name__ == "__main__":

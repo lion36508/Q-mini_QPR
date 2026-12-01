@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Train QZ1's action/value heads and shared Brain from the verified GridWorld.
+"""Train QZ1's action/value heads from the verified CPU-side GridWorld.
 
-The environment runs as a separate CPU-side simulator. Neural forward/backward
-and optimizer updates use CUDA when available; CPU is a safe fallback.
+The simulator and bookkeeping run on CPU. Neural forward/backward and optimizer
+updates use CUDA when available or CPU when auto mode selects it.
 """
 from __future__ import annotations
 
@@ -125,6 +125,17 @@ def _observation_tokens(tokenizer: ByteConversationTokenizer, observation: str, 
     return torch.tensor([ids], dtype=torch.long, device=device)
 
 
+def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
+    """Copy current policy weights to the CPU-only held-out evaluator."""
+    state = {
+        name: value.detach().to(device="cpu")
+        if isinstance(value, torch.Tensor) else value
+        for name, value in training_model.state_dict().items()
+    }
+    evaluation_model.load_state_dict(state, strict=True)
+    evaluation_model.eval()
+
+
 def _episode(model, env, tokenizer, *, device, seed: int, greedy: bool):
     observation, _ = env.reset(seed=seed)
     memory_state = model.initial_memory_state(1, device=device)
@@ -132,6 +143,7 @@ def _episode(model, env, tokenizer, *, device, seed: int, greedy: bool):
     entropies = []
     values = []
     rewards = []
+    terminals = []
     latent_states = []
     actions = []
     first = True
@@ -155,6 +167,7 @@ def _episode(model, env, tokenizer, *, device, seed: int, greedy: bool):
                 actions.append(action)
         observation, reward, terminated, truncated, _ = env.step(action)
         rewards.append(float(reward))
+        terminals.append(bool(terminated or truncated))
         memory_state = run.memory_state.detach()
         if terminated or truncated:
             break
@@ -163,6 +176,7 @@ def _episode(model, env, tokenizer, *, device, seed: int, greedy: bool):
         "entropies": entropies,
         "values": values,
         "rewards": rewards,
+        "terminals": terminals,
         "latent_states": latent_states,
         "actions": actions,
         "total_reward": float(sum(rewards)),
@@ -196,11 +210,11 @@ def _select_device(requested: str) -> torch.device:
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if requested == "cuda":
         if not torch.cuda.is_available():
-            raise RuntimeError("--device cuda was requested but CUDA is unavailable")
+            raise RuntimeError("CUDA was explicitly requested but is unavailable")
         return torch.device("cuda")
-    return torch.device("cpu")
-
-
+    if requested == "cpu":
+        return torch.device("cpu")
+    raise ValueError("device must be auto, cuda or cpu; TPU requires a separate torch_xla backend")
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-package", type=Path, required=True)
@@ -217,6 +231,8 @@ def parse_args():
     parser.add_argument("--value-weight", type=float, default=0.5)
     parser.add_argument("--seed", type=int, default=3407)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--train-backbone", action="store_true",
+                        help="also update the language/memory backbone; default freezes it")
     return parser.parse_args()
 
 
@@ -248,6 +264,20 @@ def main() -> int:
     ):
         raise ValueError("training workspace is not prepared for the exact advanced QZ1 package")
 
+    manifest = json.loads((model_dir / "manifest.json").read_text(encoding="utf-8"))
+    integration = manifest.get("advanced_integration")
+    if (
+        not isinstance(integration, dict)
+        or not isinstance(integration.get("training_history"), list)
+        or not any(
+            isinstance(row, dict) and row.get("stage") == "conversation"
+            for row in integration["training_history"]
+        )
+    ):
+        raise ValueError(
+            "GridWorld policy training requires the English conversation checkpoint to be promoted first"
+        )
+
     device = _select_device(args.device)
     torch.manual_seed(args.seed)
     random.seed(args.seed)
@@ -255,7 +285,16 @@ def main() -> int:
         torch.cuda.manual_seed_all(args.seed)
 
     model = load_qz1_advanced_package(str(model_dir), device=device)
+    # Evaluation episodes run through a separate CPU copy. CUDA is reserved
+    # for policy training forward/backward and optimizer updates.
+    cpu_evaluation_model = load_qz1_advanced_package(str(model_dir), device="cpu")
     tokenizer = ByteConversationTokenizer.load(model_dir / "tokenizer.json")
+    for parameter in model.parameters():
+        parameter.requires_grad_(bool(args.train_backbone))
+    for parameter in model.environment_action_head.parameters():
+        parameter.requires_grad_(True)
+    for parameter in model.environment_value_head.parameters():
+        parameter.requires_grad_(True)
     optimizer = _make_optimizer(model, args.optimizer, args.learning_rate, args.weight_decay)
     scaler = torch.cuda.amp.GradScaler(
         enabled=(device.type == "cuda" and not torch.cuda.is_bf16_supported())
@@ -267,7 +306,27 @@ def main() -> int:
     replay_path = experiences / "gridworld-replay.pt"
     status_path = training_dir / "advanced_gridworld_status.json"
     start_episode = 0
+    for path in (checkpoint_path, replay_path, status_path):
+        if path.is_symlink():
+            raise ValueError(f"GridWorld training artifact cannot be a symlink: {path}")
+    if args.resume and any(path.exists() for path in (status_path, replay_path)) and not checkpoint_path.is_file():
+        raise FileNotFoundError("GridWorld status/replay exists but the latest checkpoint is missing")
+    if not args.resume and any(path.exists() for path in (checkpoint_path, replay_path, status_path)):
+        raise FileExistsError("GridWorld training artifacts already exist; pass --resume to continue")
     if args.resume and checkpoint_path.is_file():
+        if not status_path.is_file():
+            raise FileNotFoundError("GridWorld resume requires its matching status file")
+        saved_status = json.loads(status_path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(saved_status, dict)
+            or saved_status.get("format") != "qz1-advanced-gridworld-status-v1"
+            or saved_status.get("checkpoint_sha256") != sha256_file(checkpoint_path)
+        ):
+            raise ValueError("GridWorld checkpoint hash/status validation failed")
+        if replay_path.is_symlink() or not replay_path.is_file():
+            raise FileNotFoundError("GridWorld resume requires the separately stored replay file")
+        if saved_status.get("replay_sha256") != sha256_file(replay_path):
+            raise ValueError("GridWorld replay hash/status validation failed")
         payload = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
         if (
             not isinstance(payload, dict)
@@ -276,14 +335,19 @@ def main() -> int:
             or payload.get("model_parameter_count") != model.parameter_count(trainable_only=False)
             or payload.get("model_manifest_sha256") != binding["model_package_manifest_sha256"]
             or payload.get("optimizer_name") != args.optimizer
+            or payload.get("train_backbone") != args.train_backbone
         ):
             raise ValueError("advanced GridWorld checkpoint fingerprint mismatch")
+        episode = payload.get("episode")
+        if isinstance(episode, bool) or not isinstance(episode, int) or episode < 0:
+            raise ValueError("GridWorld checkpoint episode counter is invalid")
         model.load_state_dict(payload["model_state"], strict=True)
         optimizer.load_state_dict(payload["optimizer_state"])
-        start_episode = int(payload["episode"])
+        start_episode = episode
         replay_payload = payload.get("replay_state")
-        if isinstance(replay_payload, dict):
-            model.load_replay_state_dict(replay_payload)
+        if not isinstance(replay_payload, dict):
+            raise ValueError("GridWorld checkpoint replay state is missing")
+        model.load_replay_state_dict(replay_payload)
 
     env = QZ1GridWorld(GridWorldConfig())
     history = []
@@ -336,6 +400,7 @@ def main() -> int:
                 result["rewards"][index],
                 float(values[index].detach().cpu()),
                 next_value,
+                terminal=result["terminals"][index],
             )
 
         record = {
@@ -348,17 +413,17 @@ def main() -> int:
         }
         history.append(record)
         if (episode + 1) % args.eval_every == 0:
-            model.eval()
+            _sync_cpu_evaluator(model, cpu_evaluation_model)
             with torch.no_grad():
                 evaluations = [
                     _episode(
-                        model, env, tokenizer, device=device,
+                        cpu_evaluation_model, env, tokenizer,
+                        device=torch.device("cpu"),
                         seed=args.seed + 1_000_000 + episode * 10 + index,
                         greedy=True,
                     )
                     for index in range(5)
                 ]
-            model.train()
             record["eval_mean_reward"] = sum(item["total_reward"] for item in evaluations) / len(evaluations)
             record["eval_success_rate"] = sum(item["success"] for item in evaluations) / len(evaluations)
         print(json.dumps(record, sort_keys=True), flush=True)
@@ -372,6 +437,7 @@ def main() -> int:
                 "model_parameter_count": model.parameter_count(trainable_only=False),
                 "model_manifest_sha256": binding["model_package_manifest_sha256"],
                 "optimizer_name": args.optimizer,
+                "train_backbone": args.train_backbone,
                 "optimizer_state": optimizer.state_dict(),
                 "model_state": model.state_dict(),
                 "replay_state": model.replay_state_dict(),
@@ -393,6 +459,7 @@ def main() -> int:
                     else "float16-autocast" if device.type == "cuda" else "float32"
                 ),
                 "optimizer": args.optimizer,
+                "train_backbone": args.train_backbone,
                 "checkpoint": "checkpoints/advanced/gridworld-latest.pt",
                 "checkpoint_sha256": checkpoint_digest,
                 "replay": "experiences/gridworld-replay.pt",
