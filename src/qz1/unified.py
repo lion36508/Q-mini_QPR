@@ -152,6 +152,9 @@ class QZ1UnifiedModel(nn.Module):
             )
         if input_ids.device != self.language_model.core.token_embedding.weight.device:
             raise ValueError("input_ids and model parameters must share a device")
+        # Validate token IDs before the shared embedding lookup below. Without
+        # this guard, invalid IDs leak an implementation-level IndexError.
+        self.language_model.core._validate_ids(input_ids, name="input_ids")
         return batch, time
 
     def forward(
@@ -227,6 +230,7 @@ class QZ1UnifiedModel(nn.Module):
             labels=labels,
             attention_mask=attention_mask,
             input_context=brain_context,
+            episode_reset=sensory_packet.episode_reset,
         )
 
         brain_loss = self.brain.compute_sequence_self_supervised_loss(
