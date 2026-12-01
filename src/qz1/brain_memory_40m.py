@@ -26,8 +26,8 @@ class QZ1BrainMemoryState:
     format: str
     batch_size: Optional[int]
     layer_states: tuple[Optional[Tensor], ...]
-    power_law_states: tuple[Optional[Tensor], ...] = ()
     model_fingerprint: Optional[str] = None
+    power_law_states: tuple[Optional[Tensor], ...] = ()
 
     def detach(self) -> "QZ1BrainMemoryState":
         return QZ1BrainMemoryState(
