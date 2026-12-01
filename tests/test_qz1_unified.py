@@ -113,7 +113,7 @@ class TestQZ1UnifiedModel(unittest.TestCase):
                 packet.alu_feedback[:, 2:3]
                 if packet.alu_feedback is not None else None
             ),
-            episode_reset=torch.zeros((2, 1), dtype=torch.bool),
+            episode_reset=torch.ones((2, 1), dtype=torch.bool),
         )
         isolated = self.model(ids[:, 2:3], isolated_packet)
 
@@ -189,6 +189,7 @@ class TestQZ1UnifiedModel(unittest.TestCase):
                 obs=packet.obs[:, 2:3],
                 prev_action=packet.prev_action[:, 2:3],
                 vitals=packet.vitals[:, 2:3],
+                episode_reset=torch.ones((2, 1), dtype=torch.bool),
             ),
         )
         torch.testing.assert_close(
