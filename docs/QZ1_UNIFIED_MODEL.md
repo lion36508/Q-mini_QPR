@@ -50,8 +50,12 @@ combined loss. State for each branch remains caller-owned and independently
 versioned.
 
 The current contract deliberately requires identical batch and time
-dimensions. If the actual experience dataset has asynchronous modalities,
-the external data adapter must align them or a separately specified alignment
+dimensions and unpadded sequences. The Brain v1 path does not yet freeze its
+recurrent state on arbitrary masked timesteps, so the unified model rejects
+false entries in padding/validity masks rather than silently allowing padding
+to contaminate memory. Use equal-length buckets and episode_reset boundaries.
+If the actual experience dataset has asynchronous modalities, the external
+data adapter must align them or a separately specified alignment/masking
 module must be implemented and tested before use.
 
 ## Parameter count and weight loading
