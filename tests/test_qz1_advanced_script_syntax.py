@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = (
     "prepare_qz1_english_pretraining.py",
     "train_qz1_advanced_language.py",
+    "run_qz1_advanced_language_pipeline.py",
     "train_qz1_advanced_cognitive_traces.py",
     "train_qz1_advanced_gridworld.py",
     "consolidate_qz1_advanced_replay.py",
@@ -32,11 +33,14 @@ class QZ1AdvancedScriptSyntaxTests(unittest.TestCase):
         )
         self.assertIn("train_qz1_advanced_language.py", documentation)
         self.assertIn("promote_qz1_advanced_checkpoint.py", documentation)
+        self.assertIn("run_qz1_advanced_language_pipeline.py", documentation)
+        self.assertIn("run_qz1_advanced_language_pipeline.py", documentation)
         self.assertIn("initialized, not trained", documentation)
 
     def test_advanced_neural_update_scripts_enforce_gpu_only_policy(self):
         for name in (
             "train_qz1_advanced_language.py",
+            "run_qz1_advanced_language_pipeline.py",
             "train_qz1_advanced_cognitive_traces.py",
             "train_qz1_advanced_gridworld.py",
             "consolidate_qz1_advanced_replay.py",

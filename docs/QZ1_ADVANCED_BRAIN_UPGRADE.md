@@ -160,3 +160,48 @@ The approved manifest records the pinned dataset commit and SHA-256 for both JSO
 ## Device policy (strict)
 
 All neural training/gradient-update stages (English pretraining, conversation fine-tuning, verified cognitive traces, GridWorld policy updates, and Fisher/Q5 replay consolidation) require CUDA. Their `--device auto` mode means “select CUDA or stop”; it never falls back to CPU. Passing `--device cpu` is rejected. CPU remains responsible for dataset cleaning/tokenization, manifest checks, model construction/packaging, integrity verification, promotion probes, simulator bookkeeping, and chat inference. TPU is not enabled.
+
+## One-command resumable English training and promotion
+
+The Stage-0/Stage-1 launcher below is the supported single-command path. It does not download or approve datasets; it verifies the manually approved manifests, source provenance, pinned revisions, byte counts and SHA-256 hashes before selecting CUDA. It then runs Stage 0, validates and promotes the best checkpoint into the **same** Drive model package, rebinds the training workspace, and continues with Stage 1. If a stage was already promoted it skips that stage; if it was interrupted it resumes from the matching authenticated latest checkpoint.
+
+### Prepare the pretraining corpus
+
+Place reviewed UTF-8 `.txt` files in separate `train/` and `validation/` folders outside the generated output directory. Use an exact source name/URL, license identifier and pinned immutable revision. First prepare a pending manifest:
+
+    python scripts/prepare_qz1_english_pretraining.py \
+      --train-dir /content/drive/MyDrive/QZ1-40M/datasets/pretraining/train \
+      --validation-dir /content/drive/MyDrive/QZ1-40M/datasets/pretraining/validation \
+      --output-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training/data/english_pretraining \
+      --source "Exact dataset name and source URL" \
+      --license "Exact license identifier" \
+      --revision "Exact immutable dataset revision"
+
+Inspect the source files and `pretraining_manifest.json`. Only after checking provenance, license, quality, and train/validation independence, rerun with `--approval APPROVE`. Never enter an approximate or guessed license.
+
+### Prepare English OASST1 conversations
+
+First import OASST1 as pending review:
+
+    python scripts/import_oasst1_english.py \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training
+
+Inspect `oasst1_import_report.json` and copy its exact `dataset_revision`. Then approve that same pinned revision—not a moving `main` branch:
+
+    python scripts/import_oasst1_english.py \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --revision "PASTE_THE_EXACT_DATASET_REVISION_FROM_THE_REPORT" \
+      --approve --overwrite
+
+### Run Stage 0 + Stage 1 together
+
+Run from the repository root after both manifests show `approved`:
+
+    python scripts/run_qz1_advanced_language_pipeline.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --device auto --optimizer muon5sym \
+      --stage0-steps 100000 --stage1-steps 5000 \
+      --stage0-batch-size 4 --sequence-length 512 --chunk-size 128
+
+The target step counts are absolute targets, so a second run does not repeat completed steps. The launcher verifies/promotes each best checkpoint before advancing. CUDA is mandatory for forward/backward and optimizer updates; if Colab does not supply a GPU, the launcher stops before starting training. All manifest and package work stays on CPU. CPU fallback and TPU are disabled.
