@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Resumable GPU-only Stage-0 English pretraining + Stage-1 conversation pipeline.
+"""Resumable Stage-0 English pretraining + Stage-1 conversation pipeline (CUDA preferred, CPU fallback).
 
 This launcher never downloads or approves datasets. It requires an explicitly
 approved pretraining manifest and an approved, SHA-256-pinned English OASST1
@@ -342,20 +342,11 @@ def _run_stage(
     }
 
 
-def _require_cuda() -> torch.device:
-    """Fail closed before any neural model/training object is built."""
-    if not torch.cuda.is_available():
-        raise RuntimeError(
-            "GPU-only policy: CUDA is required; CPU training fallback is disabled"
-        )
-    return torch.device("cuda")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-package", type=Path, required=True)
     parser.add_argument("--training-dir", type=Path, required=True)
-    parser.add_argument("--device", choices=("auto", "cuda"), default="auto")
+    parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--precision", choices=("auto", "bf16", "fp16", "fp32"), default="auto")
     parser.add_argument("--optimizer", choices=("muon5sym", "adamw"), default="muon5sym")
     parser.add_argument("--stage0-steps", type=int, default=100_000)
@@ -375,9 +366,15 @@ def main() -> int:
     if args.stage0_batch_size <= 0:
         raise ValueError("stage0_batch_size must be positive")
 
-    if args.device not in ("auto", "cuda"):
-        raise ValueError("only CUDA training is supported; CPU fallback is disabled")
-    _require_cuda()
+    if args.device == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA was explicitly requested but is unavailable")
+        selected_device = "cuda"
+    elif args.device == "cpu":
+        selected_device = "cpu"
+    else:
+        selected_device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Neural training device: {selected_device}", flush=True)
 
     model_dir = args.model_package.expanduser().resolve()
     training_dir = args.training_dir.expanduser().resolve()
@@ -397,7 +394,7 @@ def main() -> int:
             steps=args.stage0_steps,
             model_dir=model_dir,
             training_dir=training_dir,
-            device=args.device,
+            device=selected_device,
             precision=args.precision,
             optimizer=args.optimizer,
             batch_size=args.stage0_batch_size,
@@ -428,7 +425,7 @@ def main() -> int:
         "status": "completed",
         "model_package": str(model_dir),
         "training_dir": str(training_dir),
-        "device": "cuda",
+        "device": selected_device,
         "results": results,
         "promoted_stages": _promoted_stages(final),
         "parameter_count": final["advanced_integration"].get("advanced_parameter_count"),

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""GPU-only neural training for the integrated QZ1 Advanced Brain.
+"""Device-flexible neural training for the integrated QZ1 Advanced Brain (CUDA preferred, CPU fallback).
 
 Stage 'pretrain' consumes a reviewed raw UTF-8 byte stream prepared by
 prepare_qz1_english_pretraining.py. Stage 'conversation' consumes approved

@@ -231,17 +231,15 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             trainer._select_precision(torch.device("cpu"), "bf16")
 
-    def test_explicit_cuda_does_not_silently_fallback(self):
-        if not torch.cuda.is_available():
-            with self.assertRaises(RuntimeError):
-                trainer._select_device("cuda")
-        with self.assertRaisesRegex(ValueError, "GPU-only"):
-            trainer._select_device("cpu")
+    def test_device_selection_uses_cpu_fallback_but_honors_explicit_cuda(self):
+        self.assertEqual(trainer._select_device("cpu").type, "cpu")
         if torch.cuda.is_available():
             self.assertEqual(trainer._select_device("auto").type, "cuda")
+            self.assertEqual(trainer._select_device("cuda").type, "cuda")
         else:
-            with self.assertRaisesRegex(RuntimeError, "GPU-only policy"):
-                trainer._select_device("auto")
+            self.assertEqual(trainer._select_device("auto").type, "cpu")
+            with self.assertRaises(RuntimeError):
+                trainer._select_device("cuda")
 
 
 if __name__ == "__main__":

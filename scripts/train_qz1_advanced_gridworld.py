@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Train QZ1's action/value heads from the verified CPU-side GridWorld.
 
-The simulator and bookkeeping run on CPU. Neural forward/backward, gradient
-computation and optimizer updates require CUDA; CPU training fallback is disabled.
+The simulator and bookkeeping run on CPU. Neural forward/backward and optimizer
+updates use CUDA when available or CPU when auto mode selects it.
 """
 from __future__ import annotations
 

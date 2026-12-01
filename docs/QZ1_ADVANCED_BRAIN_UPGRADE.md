@@ -204,7 +204,7 @@ Run from the repository root after both manifests show `approved`:
       --stage0-steps 100000 --stage1-steps 5000 \
       --stage0-batch-size 4 --sequence-length 512 --chunk-size 128
 
-The target step counts are absolute targets, so a second run does not repeat completed steps. The launcher verifies/promotes each best checkpoint before advancing. CUDA is mandatory for forward/backward and optimizer updates; if Colab does not supply a GPU, the launcher stops before starting training. All manifest and package work stays on CPU. CPU fallback and TPU are disabled.
+The target step counts are absolute targets, so a second run does not repeat completed steps. The launcher verifies/promotes each best checkpoint before advancing. CUDA is mandatory for forward/backward and optimizer updates; if Colab does not supply a GPU, the launcher stops before starting training. All manifest and package work stays on CPU. CUDA is preferred; CPU training fallback is supported. TPU is not enabled until a dedicated torch_xla backend and checkpoint tests pass.
 
 
 ## CPU-only held-out validation

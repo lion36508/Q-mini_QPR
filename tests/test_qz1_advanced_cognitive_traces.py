@@ -117,14 +117,15 @@ class QZ1AdvancedCognitiveTraceTests(unittest.TestCase):
         self.assertGreaterEqual(result["macro_field_accuracy"], 0.0)
         self.assertLessEqual(result["macro_field_accuracy"], 1.0)
 
-    def test_cognitive_training_requires_cuda_and_rejects_cpu_fallback(self):
-        with self.assertRaisesRegex(ValueError, "GPU-only"):
-            cognitive._select_device("cpu")
+    def test_cognitive_training_supports_cpu_fallback_and_explicit_cuda(self):
+        self.assertEqual(cognitive._select_device("cpu").type, "cpu")
         if torch.cuda.is_available():
             self.assertEqual(cognitive._select_device("auto").type, "cuda")
+            self.assertEqual(cognitive._select_device("cuda").type, "cuda")
         else:
-            with self.assertRaisesRegex(RuntimeError, "GPU-only policy"):
-                cognitive._select_device("auto")
+            self.assertEqual(cognitive._select_device("auto").type, "cpu")
+            with self.assertRaises(RuntimeError):
+                cognitive._select_device("cuda")
 
     def test_cpu_evaluator_sync_copies_cognitive_controller_weights(self):
         training_model = self.small_model()

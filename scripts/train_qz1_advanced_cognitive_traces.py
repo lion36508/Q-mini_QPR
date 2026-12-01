@@ -102,17 +102,15 @@ def _atomic_torch_save(path: Path, payload: object) -> str:
 
 
 def _select_device(requested: str) -> torch.device:
-    if requested not in ("auto", "cuda"):
-        raise ValueError(
-            "neural training and gradient computation are GPU-only; CPU is reserved "
-            "for data preparation, packaging, validation probes and inference"
-        )
-    if not torch.cuda.is_available():
-        raise RuntimeError(
-            "GPU-only policy: CUDA is unavailable. Stop here; CPU training fallback is disabled."
-        )
-    return torch.device("cuda")
-
+    if requested == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if requested == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA was explicitly requested but is unavailable")
+        return torch.device("cuda")
+    if requested == "cpu":
+        return torch.device("cpu")
+    raise ValueError("device must be auto, cuda or cpu; TPU requires a separate torch_xla backend")
 
 
 def _precision(device: torch.device, name: str):
@@ -342,7 +340,7 @@ def main() -> int:
     parser.add_argument("--training-dir", type=Path, required=True)
     parser.add_argument("--train-jsonl", default="qz1-cognitive-train.jsonl")
     parser.add_argument("--validation-jsonl", default="qz1-cognitive-validation.jsonl")
-    parser.add_argument("--device", choices=("auto", "cuda"), default="auto")
+    parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--precision", choices=("auto", "bf16", "fp16", "fp32"), default="auto")
     parser.add_argument("--optimizer", choices=("muon5sym", "adamw"), default="adamw")
     parser.add_argument("--epochs", type=int, default=5)

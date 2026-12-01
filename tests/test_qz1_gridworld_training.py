@@ -68,12 +68,10 @@ class QZ1GridWorldTrainingUtilityTests(unittest.TestCase):
         self.assertTrue(all(item.grad is not None for item in log_probs))
         self.assertTrue(all(item.grad is not None for item in values))
 
-    def test_neural_updates_reject_cpu_and_require_cuda(self):
-        with self.assertRaisesRegex(ValueError, "GPU-only"):
-            trainer._select_device("cpu")
+    def test_neural_updates_support_cpu_fallback_and_explicit_cuda(self):
+        self.assertEqual(trainer._select_device("cpu").type, "cpu")
         if not torch.cuda.is_available():
-            with self.assertRaisesRegex(RuntimeError, "GPU-only policy"):
-                trainer._select_device("auto")
+            self.assertEqual(trainer._select_device("auto").type, "cpu")
             with self.assertRaises(RuntimeError):
                 trainer._select_device("cuda")
         else:

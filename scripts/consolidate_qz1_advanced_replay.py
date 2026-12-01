@@ -89,17 +89,15 @@ def _atomic_json(path: Path, payload: dict[str, object]) -> None:
 
 
 def _select_device(requested: str) -> torch.device:
-    if requested not in ("auto", "cuda"):
-        raise ValueError(
-            "neural training and gradient computation are GPU-only; CPU is reserved "
-            "for data preparation, packaging, validation probes and inference"
-        )
-    if not torch.cuda.is_available():
-        raise RuntimeError(
-            "GPU-only policy: CUDA is unavailable. Stop here; CPU training fallback is disabled."
-        )
-    return torch.device("cuda")
-
+    if requested == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if requested == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA was explicitly requested but is unavailable")
+        return torch.device("cuda")
+    if requested == "cpu":
+        return torch.device("cpu")
+    raise ValueError("device must be auto, cuda or cpu; TPU requires a separate torch_xla backend")
 
 
 def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
@@ -241,7 +239,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-package", type=Path, required=True)
     parser.add_argument("--training-dir", type=Path, required=True)
-    parser.add_argument("--device", choices=("auto", "cuda"), default="auto")
+    parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--eval-episodes", type=int, default=30)
     parser.add_argument("--seed", type=int, default=5521)
