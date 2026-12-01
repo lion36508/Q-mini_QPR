@@ -60,7 +60,7 @@ class TestQZ1UnifiedModel(unittest.TestCase):
         output.loss.backward()
         self.assertIsNotNone(self.model.text_to_brain[0].weight.grad)
         self.assertIsNotNone(self.model.brain_to_text[0].weight.grad)
-        self.assertIsNotNone(self.model.brain.motor_head.weight.grad)
+        self.assertIsNotNone(self.model.brain.next_obs_head.weight.grad)
         self.assertIsNotNone(self.model.language_model.core.token_embedding.weight.grad)
 
     def test_state_continues_for_both_components(self):
