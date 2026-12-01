@@ -12,6 +12,7 @@ if torch is not None:
     from qmini.core.interface import BrainConfig, SensoryPacket
     from qz1.unified import QZ1UnifiedConfig, QZ1UnifiedModel
     from qz1.v4 import QMiniLDLV4Config
+    from qz1.powerlaw_memory import PowerLawMultiPoleMemory
 
 
 @unittest.skipIf(torch is None, "PyTorch is an optional dependency")
@@ -156,6 +157,100 @@ class TestQZ1UnifiedModel(unittest.TestCase):
             expected,
             rtol=1e-6,
             atol=1e-7,
+        )
+
+    def test_reset_at_chunk_start_clears_incoming_memory(self):
+        self.model.eval()
+        ids = torch.tensor([[31, 32, 33], [41, 42, 43]], dtype=torch.long)
+        packet = self.packet(batch=2, time=3)
+        prefix = self.model(
+            ids[:, :2],
+            SensoryPacket(
+                obs=packet.obs[:, :2],
+                prev_action=packet.prev_action[:, :2],
+                vitals=packet.vitals[:, :2],
+            ),
+        )
+        reset_packet = SensoryPacket(
+            obs=packet.obs[:, 2:3],
+            prev_action=packet.prev_action[:, 2:3],
+            vitals=packet.vitals[:, 2:3],
+            episode_reset=torch.ones((2, 1), dtype=torch.bool),
+        )
+        carried_but_reset = self.model(
+            ids[:, 2:3],
+            reset_packet,
+            memory_state=prefix.memory_state,
+        )
+        fresh = self.model(
+            ids[:, 2:3],
+            SensoryPacket(
+                obs=packet.obs[:, 2:3],
+                prev_action=packet.prev_action[:, 2:3],
+                vitals=packet.vitals[:, 2:3],
+            ),
+        )
+        torch.testing.assert_close(
+            carried_but_reset.language.output.logits,
+            fresh.language.output.logits,
+            rtol=1e-5,
+            atol=1e-6,
+        )
+        torch.testing.assert_close(
+            carried_but_reset.brain.latent_state,
+            fresh.brain.latent_state,
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+    def test_vitals_prediction_in_recurrent_state_is_validated(self):
+        ids = torch.randint(0, 272, (2, 3))
+        first = self.model(ids, self.packet(time=3))
+        corrupted = dict(first.memory_state.brain)
+        corrupted["last_pred_next_vit"] = torch.zeros((2, 2), dtype=torch.long)
+        bad_state = type(first.memory_state)(
+            language=first.memory_state.language,
+            brain=corrupted,
+        )
+        with self.assertRaisesRegex(TypeError, "last_pred_next_vit"):
+            self.model(ids, self.packet(time=3), memory_state=bad_state)
+
+    def test_powerlaw_memory_reset_matches_fresh_state(self):
+        torch.manual_seed(7)
+        memory = PowerLawMultiPoleMemory(
+            model_dim=8,
+            num_heads=2,
+            key_dim=4,
+            value_dim=4,
+            num_poles=2,
+        )
+        hidden = torch.randn(2, 3, 8)
+        initial = torch.randn(2, 2, 2, 4, 4)
+        reset = torch.tensor(
+            [[False, True, False], [False, True, False]],
+            dtype=torch.bool,
+        )
+        output, final_state = memory(
+            hidden,
+            initial_state=initial,
+            return_state=True,
+            reset_mask=reset,
+        )
+        fresh_output, fresh_state = memory(
+            hidden[:, 1:],
+            return_state=True,
+        )
+        torch.testing.assert_close(
+            output[:, 1:],
+            fresh_output,
+            rtol=1e-5,
+            atol=1e-6,
+        )
+        torch.testing.assert_close(
+            final_state,
+            fresh_state,
+            rtol=1e-5,
+            atol=1e-6,
         )
 
 
