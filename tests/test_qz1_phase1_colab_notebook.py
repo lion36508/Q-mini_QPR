@@ -29,7 +29,7 @@ class QZ1Phase1ColabNotebookTests(unittest.TestCase):
         compile(source, PROGRAM.name, "exec")
         payload = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
         notebook_source = "".join(
-            cell["source"][0]
+            "".join(cell["source"])
             for cell in payload["cells"]
             if cell.get("cell_type") == "code"
         )
