@@ -26,6 +26,7 @@ class QZ1BrainMemoryState:
     format: str
     batch_size: Optional[int]
     layer_states: tuple[Optional[Tensor], ...]
+    power_law_states: tuple[Optional[Tensor], ...] = ()
     model_fingerprint: Optional[str] = None
 
     def detach(self) -> "QZ1BrainMemoryState":
@@ -35,6 +36,10 @@ class QZ1BrainMemoryState:
             layer_states=tuple(
                 state.detach() if state is not None else None
                 for state in self.layer_states
+            ),
+            power_law_states=tuple(
+                state.detach() if state is not None else None
+                for state in self.power_law_states
             ),
             model_fingerprint=self.model_fingerprint,
         )
@@ -48,18 +53,26 @@ class QZ1BrainMemoryState:
                 state.detach().cpu().clone() if state is not None else None
                 for state in self.layer_states
             ),
+            "power_law_states": tuple(
+                state.detach().cpu().clone() if state is not None else None
+                for state in self.power_law_states
+            ),
             "model_fingerprint": self.model_fingerprint,
         }
 
     @classmethod
     def from_state_dict(cls, payload: dict[str, object]) -> "QZ1BrainMemoryState":
         """Restore a versioned state snapshot; the model validates dimensions."""
-        required = {"format", "batch_size", "layer_states", "model_fingerprint"}
-        if not isinstance(payload, dict) or set(payload) != required:
+        legacy_required = {"format", "batch_size", "layer_states", "model_fingerprint"}
+        current_required = legacy_required | {"power_law_states"}
+        if not isinstance(payload, dict) or set(payload) not in (
+            legacy_required, current_required
+        ):
             raise ValueError("Brain+Memory state snapshot has an invalid schema")
         format_id = payload["format"]
         batch_size = payload["batch_size"]
         layers = payload["layer_states"]
+        power_layers = payload.get("power_law_states", ())
         model_fingerprint = payload["model_fingerprint"]
         if not isinstance(format_id, str) or not format_id:
             raise ValueError("Brain+Memory state snapshot format is invalid")
@@ -77,20 +90,24 @@ class QZ1BrainMemoryState:
             raise ValueError("Brain+Memory state snapshot batch size is invalid")
         if not isinstance(layers, (tuple, list)):
             raise TypeError("Brain+Memory state snapshot layers must be a sequence")
-        for index, tensor in enumerate(layers):
-            if tensor is not None:
-                if not isinstance(tensor, Tensor) or not torch.is_floating_point(tensor):
-                    raise TypeError(
-                        f"Brain+Memory state snapshot layer {index} must be a floating tensor or None"
-                    )
-                if not bool(torch.isfinite(tensor).all()):
-                    raise ValueError(
-                        f"Brain+Memory state snapshot layer {index} contains NaN or Inf"
-                    )
+        if not isinstance(power_layers, (tuple, list)):
+            raise TypeError("Brain+Memory power-law state snapshot must be a sequence")
+        for name, values in (("layer", layers), ("power-law layer", power_layers)):
+            for index, tensor in enumerate(values):
+                if tensor is not None:
+                    if not isinstance(tensor, Tensor) or not torch.is_floating_point(tensor):
+                        raise TypeError(
+                            f"Brain+Memory {name} state snapshot {index} must be a floating tensor or None"
+                        )
+                    if not bool(torch.isfinite(tensor).all()):
+                        raise ValueError(
+                            f"Brain+Memory {name} state snapshot {index} contains NaN or Inf"
+                        )
         return cls(
             format=format_id,
             batch_size=batch_size,
             layer_states=tuple(layers),
+            power_law_states=tuple(power_layers),
             model_fingerprint=model_fingerprint,
         )
 
@@ -101,6 +118,10 @@ class QZ1BrainMemoryState:
             layer_states=tuple(
                 state.to(device=device) if state is not None else None
                 for state in self.layer_states
+            ),
+            power_law_states=tuple(
+                state.to(device=device) if state is not None else None
+                for state in self.power_law_states
             ),
             model_fingerprint=self.model_fingerprint,
         )
@@ -195,6 +216,10 @@ class QZ1BrainMemory40M(QMiniLDLV4):
             format=self.MEMORY_STATE_FORMAT,
             batch_size=batch_size,
             layer_states=(None,) * self.config.num_layers,
+            power_law_states=(
+                (None,) * self.config.num_layers
+                if self.config.power_law_poles > 0 else ()
+            ),
             model_fingerprint=self.session_fingerprint,
         )
 
@@ -238,6 +263,11 @@ class QZ1BrainMemory40M(QMiniLDLV4):
             raise ValueError("Brain+Memory state batch size mismatch")
         if len(state.layer_states) != self.config.num_layers:
             raise ValueError("Brain+Memory state layer count mismatch")
+        expected_power_layers = (
+            self.config.num_layers if self.config.power_law_poles > 0 else 0
+        )
+        if len(state.power_law_states) != expected_power_layers:
+            raise ValueError("Brain+Memory power-law state layer count mismatch")
         for index, tensor in enumerate(state.layer_states):
             if tensor is None:
                 continue
@@ -255,11 +285,44 @@ class QZ1BrainMemory40M(QMiniLDLV4):
                 raise ValueError(f"memory state layer {index} is on the wrong device")
             if not torch.is_floating_point(tensor):
                 raise TypeError(f"memory state layer {index} must be floating point")
+            if not bool(torch.isfinite(tensor).all()):
+                raise ValueError(f"memory state layer {index} contains NaN or Inf")
+
+        expected_power_shape = (
+            batch_size,
+            self.config.power_law_poles,
+            self.config.num_heads,
+            self.config.value_dim,
+            self.config.key_dim,
+        )
+        for index, tensor in enumerate(state.power_law_states):
+            if tensor is None:
+                continue
+            if not isinstance(tensor, Tensor) or tuple(tensor.shape) != expected_power_shape:
+                raise ValueError(
+                    f"power-law memory state layer {index} must have shape {expected_power_shape}"
+                )
+            if tensor.device != self.core.token_embedding.weight.device:
+                raise ValueError(
+                    f"power-law memory state layer {index} is on the wrong device"
+                )
+            if not torch.is_floating_point(tensor):
+                raise TypeError(
+                    f"power-law memory state layer {index} must be floating point"
+                )
+            if not bool(torch.isfinite(tensor).all()):
+                raise ValueError(
+                    f"power-law memory state layer {index} contains NaN or Inf"
+                )
 
         output = super().forward(
             input_ids,
             labels=labels,
             initial_states=state.layer_states,
+            initial_power_law_states=(
+                state.power_law_states
+                if self.config.power_law_poles > 0 else None
+            ),
             return_states=True,
             attention_mask=attention_mask,
             input_context=input_context,
@@ -273,6 +336,10 @@ class QZ1BrainMemory40M(QMiniLDLV4):
             format=self.MEMORY_STATE_FORMAT,
             batch_size=batch_size,
             layer_states=tuple(output.states),
+            power_law_states=(
+                tuple(output.power_law_states)
+                if output.power_law_states is not None else ()
+            ),
             model_fingerprint=self.session_fingerprint,
         )
         return QZ1BrainMemoryRun(output=output, memory_state=next_state)
