@@ -211,6 +211,7 @@ class QZ1BrainMemory40M(QMiniLDLV4):
         *,
         labels=None,
         attention_mask=None,
+        input_context=None,
         validate_input_ids: bool = True,
         validate_attention_mask: bool = True,
     ) -> "QZ1BrainMemoryRun":
@@ -260,6 +261,7 @@ class QZ1BrainMemory40M(QMiniLDLV4):
             initial_states=state.layer_states,
             return_states=True,
             attention_mask=attention_mask,
+            input_context=input_context,
             validate_input_ids=validate_input_ids,
             validate_attention_mask=validate_attention_mask,
         )
