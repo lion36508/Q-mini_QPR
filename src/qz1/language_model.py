@@ -219,6 +219,7 @@ class QMiniLDLForCausalLM(nn.Module):
         return_hidden: bool = False,
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         attention_mask: Optional[Tensor] = None,
+        input_context: Optional[Tensor] = None,
         validate_input_ids: bool = True,
         validate_attention_mask: bool = True,
     ) -> QMiniLDLOutput:
@@ -272,6 +273,15 @@ class QMiniLDLForCausalLM(nn.Module):
             power_layer_states = (None,) * self.num_layers
 
         hidden = self.token_embedding(input_ids.to(dtype=torch.long))
+        if input_context is not None:
+            if not isinstance(input_context, Tensor) or tuple(input_context.shape) != tuple(hidden.shape):
+                raise ValueError(f"input_context must have shape {tuple(hidden.shape)}")
+            if not torch.is_floating_point(input_context):
+                raise TypeError("input_context must be floating point")
+            if input_context.device != hidden.device:
+                raise ValueError("input_context and input_ids must share a device")
+            context = torch.nan_to_num(input_context.to(dtype=hidden.dtype), nan=0.0, posinf=1.0e4, neginf=-1.0e4).clamp(min=-1.0e4, max=1.0e4)
+            hidden = hidden + context
         final_states = []
         final_power_states = []
         for block, initial_state, initial_power_state in zip(
