@@ -9,14 +9,24 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
 try:
-    import promote_qz1_advanced_checkpoint as promoter
-finally:
-    sys.path.pop(0)
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
+
+ROOT = Path(__file__).resolve().parents[1]
+promoter = None
+if torch is not None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import promote_qz1_advanced_checkpoint as promoter
+    finally:
+        sys.path.pop(0)
 
 
+@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
 class QZ1AdvancedCheckpointPromotionTests(unittest.TestCase):
     def test_cognitive_best_checkpoint_requires_complete_status_and_valid_hash(self):
         with tempfile.TemporaryDirectory() as temporary:

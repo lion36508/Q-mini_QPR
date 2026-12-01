@@ -8,20 +8,27 @@ import sys
 import tempfile
 import unittest
 
-import torch
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-try:
-    import train_qz1_advanced_language as trainer
-finally:
-    sys.path.pop(0)
+trainer = None
+if torch is not None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import train_qz1_advanced_language as trainer
+    finally:
+        sys.path.pop(0)
+    from qz1.advanced_brain_40m import QZ1AdvancedBrain40M
+    from qz1.brain_memory_40m import QZ1BrainMemory40M
+    from qz1.v4 import QMiniLDLV4Config
 
-from qz1.advanced_brain_40m import QZ1AdvancedBrain40M
-from qz1.brain_memory_40m import QZ1BrainMemory40M
-from qz1.v4 import QMiniLDLV4Config
 
-
+@unittest.skipIf(torch is None, "optional PyTorch training extra is not installed")
 class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
     def small_model(self):
         config = QMiniLDLV4Config(
