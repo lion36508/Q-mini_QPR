@@ -88,6 +88,34 @@ class TestQZ1UnifiedModel(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "input_ids must be in"):
             self.model(invalid, self.packet())
 
+    def test_future_text_and_sensory_changes_do_not_change_earlier_outputs(self):
+        self.model.eval()
+        ids = torch.tensor([[11, 12, 13, 14], [21, 22, 23, 24]], dtype=torch.long)
+        packet = self.packet(batch=2, time=4)
+        changed_ids = ids.clone()
+        changed_ids[:, 3] = torch.tensor([31, 32])
+        changed_obs = packet.obs.clone()
+        changed_obs[:, 3] = changed_obs[:, 3] + 100.0
+        changed_packet = SensoryPacket(
+            obs=changed_obs,
+            prev_action=packet.prev_action,
+            vitals=packet.vitals,
+        )
+        original = self.model(ids, packet)
+        changed = self.model(changed_ids, changed_packet)
+        torch.testing.assert_close(
+            original.brain.latent_state[:, :3],
+            changed.brain.latent_state[:, :3],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+        torch.testing.assert_close(
+            original.language.output.logits[:, :3],
+            changed.language.output.logits[:, :3],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
     def test_episode_reset_clears_both_recurrent_branches(self):
         self.model.eval()
         ids = torch.tensor([[11, 12, 13], [21, 22, 23]], dtype=torch.long)
