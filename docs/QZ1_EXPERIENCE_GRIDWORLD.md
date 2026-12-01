@@ -31,3 +31,31 @@ Run after the advanced Drive upgrade:
 ## Limits
 
 This small grid task is only an initial action-feedback experiment. It does not establish general-world understanding. Muon5Sym is a reference optimizer; this experiment does not claim it outperforms AdamW. Replay only records experiences and calculates reverse returns/priorities; autonomous sleep scheduling and Fisher-weighted weight consolidation are not enabled. The runner does not perform broad English pretraining, conversation fine-tuning, speech recognition, image caption training, or final five-symbol QAT.
+
+
+## Replay, terminal boundaries and Fisher/Q5 consolidation
+
+Every transition now records `terminal=true` for either goal termination or time-limit truncation. Reverse lambda returns stop at that boundary and do not bootstrap from the following episode. Replay state format v2 records terminal flags; the loader accepts legacy v1 records and treats their terminal flags as unknown/false.
+
+After the GridWorld runner reports `training_is_complete: true`, run the separate consolidation job:
+
+    python scripts/consolidate_qz1_advanced_replay.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --device auto --batch-size 32 --eval-episodes 30
+
+It samples terminal-aware replay, computes log-policy gradients for the five-action head, applies a diagonal Fisher/shadow-residual update with five-symbol stochastic commits, and evaluates the candidate on the exact same deterministic held-out seeds as the unmodified head. If mean reward or success rate regresses past its tolerance, parameters are restored and status becomes `rejected`; the promoter refuses rejected candidates.
+
+An accepted candidate can be promoted into the active Drive model with:
+
+    python scripts/promote_qz1_advanced_checkpoint.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --stage replay
+
+The full model package is backed up before promotion. The trainer and simulator remain outside the immutable model package.
+
+
+### GPU-only neural updates
+
+GridWorld neural forward/backward and optimizer updates require CUDA. The Python simulator, dataset processing, replay hashing and checkpoint/package operations remain CPU-side. `--device auto` selects CUDA only; it fails explicitly when CUDA is unavailable. CPU training fallback is intentionally disabled.

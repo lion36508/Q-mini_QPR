@@ -93,3 +93,70 @@ After conversation training reports status=completed and a finite held-out valid
       --stage conversation
 
 Promotion verifies checkpoint hash, architecture, data/tokenizer fingerprints, validation record and a CPU inference probe. It makes a timestamped model-package backup, writes a separate active best checkpoint, refreshes package SHA-256 metadata, and updates the workspace binding. The original base initialization remains in the package. The training optimizer state remains outside the immutable model package.
+
+
+## Cognitive trace learning (verified CALL_ALU)
+
+The advanced cognitive trainer reuses the existing strict trace verifier. Every CALL_ALU record is executed through ExactScratchpad and an independent Python int/Fraction oracle before it can be used for training. Training and validation traces must be separate approved manifest entries with splits `cognitive_train` and `cognitive_validation`; duplicate fingerprints and train/validation overlap are rejected.
+
+After the English conversation checkpoint is validated and promoted:
+
+    python scripts/train_qz1_advanced_cognitive_traces.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --train-jsonl qz1-cognitive-train.jsonl \
+      --validation-jsonl qz1-cognitive-validation.jsonl \
+      --device auto --optimizer adamw --epochs 5 --resume
+
+By default, the advanced language/memory backbone is frozen. The trainable parameters are the THINK/CALL_ALU/EMIT controller and exact-number feedback encoder. Verified results are teacher-forced into the ongoing advanced recurrent state after each CALL_ALU token. This avoids destabilizing the language backbone while the controller learns its typed actions. Use `--train-backbone` only as a deliberate separate experiment with a positive language-loss weight.
+
+The best controller checkpoint is stored under `checkpoints/advanced/cognitive-best.pt`. The model package remains unchanged until promotion:
+
+    python scripts/promote_qz1_advanced_checkpoint.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --stage cognitive
+
+Promotion requires a completed stage, matching checkpoint SHA-256, matching architecture/manifest/tokenizer/dataset identities, finite weights, and a CPU inference probe. It creates another full model backup before updating the active package.
+
+## Episode-aware Fisher/Q5 replay consolidation
+
+The Reverse SWR buffer now stores an explicit terminal flag per transition. Reverse lambda returns stop at terminal episode boundaries, so returns from a later GridWorld episode cannot leak into an earlier episode. Its state format is `qz1-reverse-swr-v2`; the loader still accepts v1 replay files (which have no terminal metadata).
+
+After a complete GridWorld run (its status must explicitly report `training_is_complete: true`), run:
+
+    python scripts/consolidate_qz1_advanced_replay.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --device auto --batch-size 32 --eval-episodes 30
+
+This updates only the environment action head using sampled replay policy gradients, diagonal Fisher weighting and five-symbol stochastic residual commits. It evaluates the unmodified and candidate policies on the same deterministic held-out seeds. A candidate is rejected (and rolled back in memory) if mean reward or success rate regresses beyond the configured tolerance. Rejected candidates are not promotable. Accepted candidates remain in the training workspace until explicitly promoted:
+
+    python scripts/promote_qz1_advanced_checkpoint.py \
+      --model-package /content/drive/MyDrive/QZ1-40M/model/QZ1-40M-Model \
+      --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training \
+      --stage replay
+
+This is a bounded research experiment on a small navigation environment, not proof of general-world learning. The consolidation step does not update the whole language model and does not start an autonomous schedule.
+
+
+## Human-reviewed English assistant data
+
+The OASST1 importer now exports both complete alternating conversation paths and independently reviewed direct user→assistant pairs. It preserves the official train/validation tree split, deduplicates normalized examples, and applies the same English, human/non-synthetic, non-deleted, ready-for-export, zero-safety-label and conservative Detoxify filters to both sides of every pair. The final report includes complete-path and pairwise counts separately.
+
+To prepare OASST1 in the Drive training workspace, first import it as pending review:
+
+    python scripts/import_oasst1_english.py --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training
+
+Inspect `oasst1_import_report.json`, especially the revision, train/validation counts, pairwise counts, and safety filters. Then explicitly approve it after review:
+
+    python scripts/import_oasst1_english.py --training-dir /content/drive/MyDrive/QZ1-40M/training/QZ1-40M-Training --approve --overwrite
+
+The approved manifest records the pinned dataset commit and SHA-256 for both JSONL files. OASST1 is described by its publisher as human-generated and human-annotated and declares Apache-2.0. The resulting number of eligible examples is determined by the reviewed data and the strict filters; the importer prints the actual count rather than assuming a target.
+
+**Do not silently substitute synthetic stories for human assistant conversations.** The public TinyStories card describes stories generated by GPT-3.5/GPT-4 and declares CDLA-Sharing-1.0; it is not used automatically by this workflow. Any pretraining text source must be independently checked for the exact license, provenance, quality and permitted use before the manifest is approved.
+
+
+## Device policy (strict)
+
+All neural training/gradient-update stages (English pretraining, conversation fine-tuning, verified cognitive traces, GridWorld policy updates, and Fisher/Q5 replay consolidation) require CUDA. Their `--device auto` mode means “select CUDA or stop”; it never falls back to CPU. Passing `--device cpu` is rejected. CPU remains responsible for dataset cleaning/tokenization, manifest checks, model construction/packaging, integrity verification, promotion probes, simulator bookkeeping, and chat inference. TPU is not enabled.

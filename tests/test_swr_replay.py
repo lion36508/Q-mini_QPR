@@ -45,6 +45,38 @@ class ReverseSWRReplayTests(unittest.TestCase):
         self.assertEqual(tuple(batch.states.shape), (4, 2))
         self.assertTrue(bool((batch.states[:, 0] >= 3).all()))
 
+    def test_terminal_flags_prevent_returns_leaking_between_episodes(self):
+        replay = HippocampalReverseSWRReplay(
+            capacity=8, discount=0.9, lambda_td=0.8
+        )
+        replay.append(torch.tensor([1.0]), 0, 0.5, 0.0, 0.5)
+        replay.append(torch.tensor([2.0]), 1, 1.0, 0.0, 7.0, terminal=True)
+        replay.append(torch.tensor([3.0]), 2, 5.0, 0.0, 99.0, terminal=True)
+        returns, _, _ = replay.reverse_returns()
+        expected_first = 0.5 + 0.9 * (0.2 * 0.5 + 0.8 * 1.0)
+        self.assertTrue(torch.allclose(
+            returns, torch.tensor([expected_first, 1.0, 5.0]), atol=1e-6
+        ))
+
+    def test_replay_v2_round_trip_and_legacy_v1_compatibility(self):
+        replay = HippocampalReverseSWRReplay(capacity=4)
+        replay.append(torch.tensor([1.0, 2.0]), 0, 1.0, 0.0, 0.0, terminal=True)
+        payload = replay.state_dict()
+        self.assertEqual(payload["format"], "qz1-reverse-swr-v2")
+        self.assertTrue(payload["items"][0]["terminal"])
+        restored = HippocampalReverseSWRReplay(capacity=4)
+        restored.load_state_dict(payload)
+        self.assertEqual(restored.state_dict()["items"][0]["terminal"], True)
+
+        legacy = dict(payload)
+        legacy["format"] = "qz1-reverse-swr-v1"
+        legacy["items"] = [
+            {key: value for key, value in item.items() if key != "terminal"}
+            for item in payload["items"]
+        ]
+        restored.load_state_dict(legacy)
+        self.assertFalse(restored.state_dict()["items"][0]["terminal"])
+
     def test_prioritized_sampling_weights_are_normalized(self):
         replay = HippocampalReverseSWRReplay(capacity=16)
         for index in range(12):

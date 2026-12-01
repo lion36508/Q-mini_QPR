@@ -8,26 +8,20 @@ import sys
 import tempfile
 import unittest
 
-try:
-    import torch
-except ModuleNotFoundError as exc:
-    if exc.name != "torch":
-        raise
-    torch = None
+import torch
 
 ROOT = Path(__file__).resolve().parents[1]
-if torch is not None:
-    sys.path.insert(0, str(ROOT / "scripts"))
-    try:
-        import train_qz1_advanced_language as trainer
-    finally:
-        sys.path.pop(0)
-    from qz1.advanced_brain_40m import QZ1AdvancedBrain40M
-    from qz1.brain_memory_40m import QZ1BrainMemory40M
-    from qz1.v4 import QMiniLDLV4Config
+sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    import train_qz1_advanced_language as trainer
+finally:
+    sys.path.pop(0)
+
+from qz1.advanced_brain_40m import QZ1AdvancedBrain40M
+from qz1.brain_memory_40m import QZ1BrainMemory40M
+from qz1.v4 import QMiniLDLV4Config
 
 
-@unittest.skipIf(torch is None, "optional PyTorch extra is not installed")
 class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
     def small_model(self):
         config = QMiniLDLV4Config(
@@ -128,8 +122,10 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
                 "license": "CC0-1.0",
                 "revision": "test-sha",
                 "train_file": "train.bin",
+                "train_tokens": train.stat().st_size,
                 "train_sha256": train_sha,
                 "validation_file": "validation.bin",
+                "validation_tokens": validation.stat().st_size,
                 "validation_sha256": validation_sha,
             }
             (root / "pretraining_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -161,10 +157,10 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             (train_dir / "a.txt").write_text("English training sample " * 80, encoding="utf-8")
             (validation_dir / "b.txt").write_text("Different validation sample " * 80, encoding="utf-8")
             train_bytes, train_sha, train_rows = _write_token_stream(
-                _collect(train_dir), output_dir / "train.bin"
+                _collect(train_dir), output_dir / "train.bin", source_root=train_dir
             )
             val_bytes, val_sha, val_rows = _write_token_stream(
-                _collect(validation_dir), output_dir / "validation.bin"
+                _collect(validation_dir), output_dir / "validation.bin", source_root=validation_dir
             )
             self.assertGreater(train_bytes, 513)
             self.assertGreater(val_bytes, 513)
@@ -219,7 +215,13 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
         if not torch.cuda.is_available():
             with self.assertRaises(RuntimeError):
                 trainer._select_device("cuda")
-        self.assertEqual(trainer._select_device("cpu").type, "cpu")
+        with self.assertRaisesRegex(ValueError, "GPU-only"):
+            trainer._select_device("cpu")
+        if torch.cuda.is_available():
+            self.assertEqual(trainer._select_device("auto").type, "cuda")
+        else:
+            with self.assertRaisesRegex(RuntimeError, "GPU-only policy"):
+                trainer._select_device("auto")
 
 
 if __name__ == "__main__":

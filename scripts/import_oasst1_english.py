@@ -256,6 +256,136 @@ def build_conversation_paths(
     return output, report
 
 
+def build_user_assistant_pairs(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    max_conversation_tokens: int = 32_768,
+) -> tuple[list[dict[str, list[dict[str, str]]]], dict[str, int]]:
+    """Export every clean direct prompter→assistant edge as a two-message example.
+
+    This supplements complete tree paths when an ancestor was excluded by
+    strict review/safety filtering. Parent and answer must independently pass
+    all existing filters, and the original official train/validation split is
+    preserved by the caller at tree level.
+    """
+    if (
+        isinstance(max_conversation_tokens, bool)
+        or not isinstance(max_conversation_tokens, int)
+        or max_conversation_tokens < 2
+    ):
+        raise ValueError("max_conversation_tokens must be an integer >= 2")
+
+    by_tree: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    raw_count = 0
+    eligible_count = 0
+    for row in rows:
+        raw_count += 1
+        if not isinstance(row, Mapping):
+            continue
+        tree_id = row.get("message_tree_id")
+        if not isinstance(tree_id, str) or not tree_id:
+            continue
+        if _row_is_usable(row):
+            by_tree[tree_id].append(row)
+            eligible_count += 1
+
+    output: list[dict[str, list[dict[str, str]]]] = []
+    seen: set[str] = set()
+    candidate_pairs = 0
+    duplicate_pairs = 0
+    oversized_pairs = 0
+    missing_parent_ids = 0
+
+    for tree_id in sorted(by_tree):
+        rows_by_id: dict[str, Mapping[str, Any]] = {}
+        children: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in by_tree[tree_id]:
+            message_id = row.get("message_id")
+            if not isinstance(message_id, str) or not message_id:
+                continue
+            if message_id in rows_by_id:
+                raise ValueError(f"duplicate OASST message_id {message_id!r}")
+            rows_by_id[message_id] = row
+        for row in rows_by_id.values():
+            parent_id = row.get("parent_id")
+            if isinstance(parent_id, str) and parent_id in rows_by_id:
+                children[parent_id].append(row)
+            elif parent_id is not None:
+                missing_parent_ids += 1
+
+        def order_key(row: Mapping[str, Any]):
+            rank = row.get("rank")
+            rank_key = (1, 0) if rank is None else (0, int(rank))
+            return rank_key + (
+                str(row.get("created_date") or ""),
+                str(row.get("message_id") or ""),
+            )
+
+        for parent_id, parent in rows_by_id.items():
+            if parent.get("role") != "prompter":
+                continue
+            assistant_children = [
+                child for child in children.get(parent_id, [])
+                if child.get("role") == "assistant"
+            ]
+            if not assistant_children:
+                continue
+            # Select the highest-ranked eligible answer for this prompt.
+            assistant_children.sort(key=order_key)
+            child = assistant_children[0]
+            candidate_pairs += 1
+            messages = [
+                {"role": "user", "content": str(parent["text"]).strip()},
+                {"role": "assistant", "content": str(child["text"]).strip()},
+            ]
+            token_count = 2 + sum(
+                3 + len(message["content"].encode("utf-8"))
+                for message in messages
+            )
+            if token_count > max_conversation_tokens:
+                oversized_pairs += 1
+                continue
+            key = hashlib.sha256(
+                _canonical_messages(messages).encode("utf-8")
+            ).hexdigest()
+            if key in seen:
+                duplicate_pairs += 1
+                continue
+            seen.add(key)
+            output.append({"messages": messages})
+
+    report = {
+        "raw_messages": raw_count,
+        "eligible_english_messages": eligible_count,
+        "candidate_user_assistant_pairs": candidate_pairs,
+        "exported_user_assistant_pairs": len(output),
+        "duplicate_pairs_removed": duplicate_pairs,
+        "overlong_pairs_removed": oversized_pairs,
+        "eligible_messages_with_missing_parent": missing_parent_ids,
+    }
+    return output, report
+
+
+def merge_conversation_examples(
+    *collections: list[dict[str, list[dict[str, str]]]],
+) -> tuple[list[dict[str, list[dict[str, str]]]], int]:
+    """Merge complete paths and direct pairs without exact duplicate examples."""
+    output: list[dict[str, list[dict[str, str]]]] = []
+    seen: set[str] = set()
+    duplicates = 0
+    for records in collections:
+        for record in records:
+            key = hashlib.sha256(
+                _canonical_messages(record["messages"]).encode("utf-8")
+            ).hexdigest()
+            if key in seen:
+                duplicates += 1
+                continue
+            seen.add(key)
+            output.append(record)
+    return output, duplicates
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -413,6 +543,26 @@ def import_oasst1(
         max_conversation_tokens=max_conversation_tokens,
         max_messages=max_messages,
     )
+    train_pairs, train_pair_report = build_user_assistant_pairs(
+        train_rows, max_conversation_tokens=max_conversation_tokens
+    )
+    validation_pairs, validation_pair_report = build_user_assistant_pairs(
+        validation_rows, max_conversation_tokens=max_conversation_tokens
+    )
+    train_records, train_duplicates = merge_conversation_examples(train_records, train_pairs)
+    validation_records, validation_duplicates = merge_conversation_examples(
+        validation_records, validation_pairs
+    )
+    train_report.update({
+        "pairwise": train_pair_report,
+        "pairwise_or_path_duplicates_removed": train_duplicates,
+        "exported_conversations": len(train_records),
+    })
+    validation_report.update({
+        "pairwise": validation_pair_report,
+        "pairwise_or_path_duplicates_removed": validation_duplicates,
+        "exported_conversations": len(validation_records),
+    })
     if not train_records or not validation_records:
         raise ValueError("English safety filtering produced an empty train or validation split")
     train_hashes = {

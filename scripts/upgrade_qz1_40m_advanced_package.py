@@ -28,7 +28,8 @@ import torch
 
 from qz1.brain_memory_40m import QZ1BrainMemory40M
 from qz1.v4 import QMiniLDLV4Config
-from qz1.advanced_brain_40m import QZ1AdvancedBrain40M
+from qz1.advanced_brain_40m import QZ1AdvancedBrain40M, load_qz1_advanced_package
+from qz1.conversation_tokenizer import ByteConversationTokenizer, SPECIAL_TOKEN_IDS
 from qz1.package_integrity import sha256_file, verify_package_integrity
 from qz1_training.workspace import verify_workspace_binding
 
@@ -121,8 +122,9 @@ def _update_workspace_binding(training_dir: Path, model_dir: Path) -> Optional[s
         upgraded_config = {
             "format": "qz1-advanced-training-config-v1",
             "framework": "PyTorch",
-            "device_policy": "auto",
-            "device_preference": ["cuda", "cpu"],
+            "device_policy": "cuda_required",
+            "device_preference": ["cuda"],
+            "cpu_training_fallback": False,
             "tpu_compatibility": "not_enabled_until_dedicated_backend_and_checkpoint_smoke_tests_pass",
             "precision_policy": ["bfloat16", "float16", "float32"],
             "optimizer": "Muon5Sym",
@@ -136,8 +138,9 @@ def _update_workspace_binding(training_dir: Path, model_dir: Path) -> Optional[s
                 "stage0_language_pretraining": {
                     "status": "not_started",
                     "target_tokens": 200000000,
-                    "dataset_candidates": ["English TinyStories", "FineWeb-Edu"],
+                    "dataset_candidates": ["approved_english_corpus_only"],
                     "pin_dataset_revision_and_hash": True,
+                    "human_review_and_license_approval_required": True,
                 },
                 "stage1_conversation_finetuning": {
                     "status": "not_started",
@@ -311,12 +314,14 @@ def _create_advanced_checkpoint(
 
 
 def _integrate_snapshot(package: Path) -> None:
-    source = REPO_ROOT / "src" / "qz1" / "advanced_brain_40m.py"
-    if not source.is_file():
-        raise FileNotFoundError(source)
-    target = package / "source_snapshot" / "src" / "qz1" / source.name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
+    source_root = REPO_ROOT / "src" / "qz1"
+    target_root = package / "source_snapshot" / "src" / "qz1"
+    target_root.mkdir(parents=True, exist_ok=True)
+    for name in ("advanced_brain_40m.py", "advanced_generation_40m.py"):
+        source = source_root / name
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        shutil.copy2(source, target_root / name)
 
 
 def _write_model_card(package: Path, checkpoint: dict[str, object]) -> None:
@@ -337,9 +342,7 @@ def _write_model_card(package: Path, checkpoint: dict[str, object]) -> None:
         "- Runtime memory/cache state: caller-owned and separate from learned weights.\n"
         "- Environment: remains an external adapter; no simulator is embedded.\n"
         "- Byte patches are causal feature adapters; they do not reduce token count.\n"
-        "- Replay records do not update weights automatically; consolidation requires an explicit reviewed training run.\n"
-        "- A bounded 3–8 step latent THINK loop uses uncertainty, residual and ACC-conflict stop signals.\n"
-        "- Trainable RGB image and mono waveform adapters inject sensory features into recurrent memory; they are not pretrained perception encoders.\n\n"
+        "- Replay records do not update weights automatically; consolidation requires an explicit reviewed training run.\n\n"
         "The original package checkpoint and its checksum remain present for rollback and compatibility. "
         "See advanced_config.json for exact component and parameter metadata.\n",
         encoding="utf-8",
@@ -358,12 +361,29 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
     # successfully but stopped before rebinding workspace.json.
     if (model_dir / "advanced_initial_checkpoint.pt").is_file():
         verify_package_integrity(model_dir)
-        legacy_config_backup = _update_workspace_binding(training_dir, model_dir)
+        existing_manifest = json.loads(
+            (model_dir / "manifest.json").read_text(encoding="utf-8")
+        )
+        existing_integration = existing_manifest.get("advanced_integration")
+        if (
+            not isinstance(existing_integration, dict)
+            or existing_integration.get("architecture") != QZ1AdvancedBrain40M.ARCHITECTURE
+        ):
+            raise RuntimeError(
+                "an older Advanced Brain architecture is already installed. "
+                "Restore its timestamped pre-upgrade backup before applying this incompatible architecture version."
+            )
         advanced = torch.load(
             model_dir / "advanced_initial_checkpoint.pt",
             map_location="cpu",
             weights_only=True,
         )
+        if (
+            not isinstance(advanced, dict)
+            or advanced.get("architecture") != QZ1AdvancedBrain40M.ARCHITECTURE
+        ):
+            raise ValueError("existing Advanced checkpoint architecture fingerprint mismatch")
+        legacy_config_backup = _update_workspace_binding(training_dir, model_dir)
         return {
             "status": "already_upgraded",
             "backup": None,
@@ -375,8 +395,6 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
         }
 
     original_integrity = verify_package_integrity(model_dir)
-    # Never rebind a training workspace that belongs to a different model.
-    original_binding = verify_workspace_binding(training_dir, model_dir)
     manifest = json.loads((model_dir / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("package_status") != "initialized_not_trained":
         raise ValueError(
@@ -419,6 +437,28 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
         if staged_integrity.get("status") != "verified":
             raise RuntimeError("staged advanced package failed integrity verification")
 
+        # Load the exact staged package, create a fresh session and run a tiny
+        # CPU forward-pass before replacing any live Drive directory.
+        smoke_model = load_qz1_advanced_package(str(staged_package), device="cpu")
+        smoke_tokenizer = ByteConversationTokenizer.load(staged_package / "tokenizer.json")
+        smoke_ids = torch.tensor(
+            [[SPECIAL_TOKEN_IDS["bos"], ord("O"), ord("K")]],
+            dtype=torch.long,
+            device="cpu",
+        )
+        with torch.no_grad():
+            smoke_run = smoke_model.forward_with_memory_state(
+                smoke_ids,
+                smoke_model.initial_memory_state(1, device="cpu"),
+            )
+        if (
+            smoke_run.output.logits.shape != (1, 3, smoke_model.base.config.vocab_size)
+            or not bool(torch.isfinite(smoke_run.output.logits).all())
+            or smoke_run.memory_state.step != 1
+        ):
+            raise RuntimeError("staged advanced model failed its CPU forward/state smoke test")
+        del smoke_run, smoke_model, smoke_tokenizer
+
         os.replace(model_dir, displaced)
         try:
             os.replace(staged_package, model_dir)
@@ -452,10 +492,10 @@ def _upgrade_in_place(model_dir: Path, training_dir: Path, seed: int) -> dict[st
             "base_checkpoint_sha256": checkpoint["base_checkpoint_sha256"],
             "new_manifest_sha256": final_integrity["manifest_sha256"],
             "model_integrity": "verified",
+            "cpu_forward_smoke": "passed",
             "workspace_binding": "verified",
             "legacy_training_config_backup": legacy_config_backup,
             "old_package_integrity": original_integrity["status"],
-            "old_workspace_binding": "verified",
             "training_started": False,
         }
     finally:

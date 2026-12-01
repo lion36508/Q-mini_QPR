@@ -26,6 +26,7 @@ class ReplayTransition:
     reward: float
     value: float
     next_value: float
+    terminal: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +98,7 @@ class HippocampalReverseSWRReplay:
     def state_dict(self) -> dict[str, object]:
         """Return a detached replay snapshot preserving chronological order."""
         return {
-            "format": "qz1-reverse-swr-v1",
+            "format": "qz1-reverse-swr-v2",
             "capacity": self.capacity,
             "discount": self.discount,
             "lambda_td": self.lambda_td,
@@ -111,6 +112,7 @@ class HippocampalReverseSWRReplay:
                     "reward": item.reward,
                     "value": item.value,
                     "next_value": item.next_value,
+                    "terminal": item.terminal,
                 }
                 for item in self._items
             ],
@@ -124,8 +126,9 @@ class HippocampalReverseSWRReplay:
         }
         if not isinstance(state, dict) or set(state) != required:
             raise ValueError("replay state has an invalid schema")
-        if state["format"] != "qz1-reverse-swr-v1":
+        if state["format"] not in ("qz1-reverse-swr-v1", "qz1-reverse-swr-v2"):
             raise ValueError("unsupported replay state format")
+        version_two = state["format"] == "qz1-reverse-swr-v2"
         for name, current in (
             ("capacity", self.capacity),
             ("discount", self.discount),
@@ -159,6 +162,8 @@ class HippocampalReverseSWRReplay:
             eps=self.eps,
         )
         expected_item_keys = {"state", "action", "reward", "value", "next_value"}
+        if version_two:
+            expected_item_keys.add("terminal")
         for index, item in enumerate(items):
             if not isinstance(item, dict) or set(item) != expected_item_keys:
                 raise ValueError(f"replay item {index} has an invalid schema")
@@ -168,6 +173,7 @@ class HippocampalReverseSWRReplay:
                 item["reward"],
                 item["value"],
                 item["next_value"],
+                terminal=item.get("terminal", False),
             )
         self._items = staged._items
         self._state_shape = staged._state_shape
@@ -179,6 +185,8 @@ class HippocampalReverseSWRReplay:
         reward: float,
         value: float,
         next_value: float,
+        *,
+        terminal: bool = False,
     ) -> None:
         if not isinstance(state, Tensor) or state.ndim < 1 or not torch.is_floating_point(state):
             raise TypeError("state must be a floating-point tensor with at least one dimension")
@@ -186,6 +194,8 @@ class HippocampalReverseSWRReplay:
             raise ValueError("state contains NaN or Inf")
         if isinstance(action, bool) or not isinstance(action, int):
             raise TypeError("action must be an integer")
+        if not isinstance(terminal, bool):
+            raise TypeError("terminal must be boolean")
         if action < 0:
             raise ValueError("action must be non-negative")
         scalars = (reward, value, next_value)
@@ -202,6 +212,7 @@ class HippocampalReverseSWRReplay:
             reward=float(reward),
             value=float(value),
             next_value=float(next_value),
+            terminal=terminal,
         )
         if len(self._items) == self.capacity:
             self._items.pop(0)
@@ -217,12 +228,19 @@ class HippocampalReverseSWRReplay:
         reverse_return = 0.0
         for index in range(count - 1, -1, -1):
             item = self._items[index]
-            target = item.reward + self.discount * (
-                (1.0 - self.lambda_td) * item.next_value
-                + self.lambda_td * reverse_return
-            )
+            if item.terminal:
+                continuation_value = 0.0
+            else:
+                continuation_value = (
+                    (1.0 - self.lambda_td) * item.next_value
+                    + self.lambda_td * reverse_return
+                )
+            target = item.reward + self.discount * continuation_value
             returns[index] = target
             errors[index] = target - item.value
+            # The terminal transition's own reward still belongs to the
+            # preceding transition in this episode. Its terminal flag only
+            # cuts continuation while computing this transition's target.
             reverse_return = float(target)
         priorities = (errors.abs() + self.eps).pow(self.priority_exponent)
         return returns.float(), errors.float(), priorities.float()

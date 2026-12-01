@@ -9,6 +9,8 @@ from scripts.import_oasst1_english import (
     SAFETY_LABELS,
     _row_is_usable,
     build_conversation_paths,
+    build_user_assistant_pairs,
+    merge_conversation_examples,
     resolve_huggingface_cache_dir,
 )
 
@@ -108,6 +110,37 @@ class OASST1EnglishImporterTests(unittest.TestCase):
         ])
         self.assertEqual(report["exported_conversations"], 1)
         self.assertEqual(report["eligible_english_messages"], 4)
+
+    def test_pairwise_export_recovers_clean_turns_when_full_path_ancestor_is_missing(self):
+        rows = [
+            row("u-root", None, "prompter", "A root that will not be included"),
+            row("u-followup", "missing-ancestor", "prompter", "How does this work?"),
+            row("a-followup", "u-followup", "assistant", "Here is the explanation.", rank=0),
+            row("a-lower", "u-followup", "assistant", "A lower ranked answer.", rank=1),
+            row("u-unsafe", "missing-parent", "prompter", "Unsafe parent", review_result=False),
+            row("a-unsafe", "u-unsafe", "assistant", "Must not be exported.", rank=0),
+        ]
+        pairs, report = build_user_assistant_pairs(rows)
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]["messages"], [
+            {"role": "user", "content": "How does this work?"},
+            {"role": "assistant", "content": "Here is the explanation."},
+        ])
+        self.assertEqual(report["candidate_user_assistant_pairs"], 1)
+        self.assertEqual(report["exported_user_assistant_pairs"], 1)
+
+    def test_pairwise_and_complete_paths_merge_without_duplicate_examples(self):
+        rows = [
+            row("u1", None, "prompter", "Hello"),
+            row("a1", "u1", "assistant", "Welcome", rank=0),
+        ]
+        paths, _ = build_conversation_paths(rows)
+        pairs, _ = build_user_assistant_pairs(rows)
+        merged, duplicates = merge_conversation_examples(paths, pairs)
+        self.assertEqual(len(paths), 1)
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(duplicates, 1)
 
     def test_published_oasst_schema_without_fails_task_is_accepted(self):
         # The official OASST1 label sequence does not guarantee a
