@@ -114,10 +114,87 @@ class QZ1TrainingPipelineTests(unittest.TestCase):
     def test_dataset_paths_reject_absolute_and_noncanonical_names(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = self.make_package(directory)
-            for name in ("../secret.jsonl", "/etc/passwd", "nested\\\\..\\\\secret.jsonl"):
+            for name in (
+                "../secret.jsonl",
+                "/etc/passwd",
+                "nested\\\\..\\\\secret.jsonl",
+                "data/train.jsonl",
+                "C:/outside/train.jsonl",
+                "",
+            ):
                 with self.subTest(name=name):
                     with self.assertRaisesRegex(ValueError, "canonical relative path"):
                         resolve_approved_dataset(workspace, name)
+
+    def test_dataset_data_directory_symlink_cannot_escape_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = self.make_package(root)
+            data = workspace / "data"
+            outside = root / "outside-data"
+            data.rename(outside)
+            try:
+                data.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks are unavailable: {exc}")
+            with self.assertRaisesRegex(ValueError, "data directory must not be a symlink"):
+                resolve_approved_dataset(workspace, "train.jsonl")
+
+    def test_dataset_file_symlink_cannot_escape_data_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = self.make_package(root)
+            outside = root / "outside.jsonl"
+            outside.write_text(
+                json.dumps({"messages": [
+                    {"role": "user", "content": "outside"},
+                    {"role": "assistant", "content": "outside"},
+                ]}) + "\\n",
+                encoding="utf-8",
+            )
+            train = workspace / "data" / "train.jsonl"
+            train.unlink()
+            try:
+                train.symlink_to(outside)
+            except OSError as exc:
+                self.skipTest(f"file symlinks are unavailable: {exc}")
+            with self.assertRaisesRegex(ValueError, "inside the training workspace data directory"):
+                resolve_approved_dataset(workspace, "train.jsonl")
+
+    def test_dataset_manifest_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = self.make_package(root)
+            manifest = workspace / "data" / "dataset_manifest.json"
+            outside = root / "outside-manifest.json"
+            outside.write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
+            manifest.unlink()
+            try:
+                manifest.symlink_to(outside)
+            except OSError as exc:
+                self.skipTest(f"file symlinks are unavailable: {exc}")
+            with self.assertRaisesRegex(ValueError, "dataset manifest must not be a symlink"):
+                resolve_approved_dataset(workspace, "train.jsonl")
+
+    def test_workspace_root_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = self.make_package(root)
+            link = root / "workspace-link"
+            try:
+                link.symlink_to(workspace, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks are unavailable: {exc}")
+            with self.assertRaisesRegex(ValueError, "workspace root must not be a symlink"):
+                resolve_approved_dataset(link, "train.jsonl")
+
+    def test_expected_split_is_closed_set(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = self.make_package(directory)
+            with self.assertRaisesRegex(ValueError, "exactly 'train' or 'validation'"):
+                resolve_approved_dataset(
+                    workspace, "train.jsonl", expected_split="test"
+                )
 
     def test_batch_iterator_rejects_invalid_sizes(self):
         with tempfile.TemporaryDirectory() as directory:

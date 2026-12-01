@@ -41,42 +41,86 @@ from qz1_training.workspace import (
 )
 
 
-def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected_split: str = 'train') -> tuple[Path, str]:
+def resolve_approved_dataset(
+    training_dir: Path,
+    relative_name: str,
+    *,
+    expected_split: str = "train",
+) -> tuple[Path, str]:
+    """Resolve an approved dataset under the real training workspace data root.
+
+    All user-supplied paths are relative to WORKSPACE/data. Symlinks are
+    checked after resolution so nested links cannot escape the data root.
+    The workspace data directory and manifest themselves may not be symlinks.
+    """
+    invalid_path_message = (
+        "dataset filename must be a canonical relative path "
+        "inside the training workspace data directory"
+    )
     if (
         not isinstance(relative_name, str)
         or not relative_name
         or "\\" in relative_name
         or "\x00" in relative_name
     ):
-        raise ValueError("dataset filename must be a canonical relative path")
+        raise ValueError(invalid_path_message)
+
     relative_path = Path(relative_name)
     if (
         relative_path.is_absolute()
-        or any(part in ("", ".", "..") for part in relative_path.parts)
         or relative_path.as_posix() != relative_name
+        or any(part in ("", ".", "..") for part in relative_path.parts)
+        or (relative_path.parts and relative_path.parts[0] == "data")
+        or re.match(r"^[A-Za-z]:", relative_name) is not None
     ):
-        raise ValueError("dataset filename must be a canonical relative path")
-    training_root = training_dir.expanduser().resolve()
-    data_path = training_root / "data"
-    if data_path.is_symlink() or not data_path.is_dir():
-        raise ValueError("training workspace data directory must be a real directory inside the workspace")
-    data_root = data_path.resolve()
+        raise ValueError(invalid_path_message)
+    if expected_split not in ("train", "validation"):
+        raise ValueError("expected_split must be exactly 'train' or 'validation'")
+
+    workspace_link = Path(training_dir).expanduser()
+    if workspace_link.is_symlink():
+        raise ValueError("training workspace root must not be a symlink")
+    training_root = workspace_link.resolve()
+    if not training_root.is_dir():
+        raise FileNotFoundError(training_root)
+
+    data_link = training_root / "data"
+    if data_link.is_symlink():
+        raise ValueError("training workspace data directory must not be a symlink")
+    data_root = data_link.resolve()
     try:
         data_root.relative_to(training_root)
     except ValueError as exc:
-        raise ValueError("training workspace data directory escapes the workspace") from exc
-    source = (data_root / relative_name).resolve()
+        raise ValueError(
+            "training workspace data directory must remain inside the workspace"
+        ) from exc
+    if not data_root.is_dir():
+        raise FileNotFoundError(data_root)
+
+    source = (data_root / relative_path).resolve()
     try:
         source.relative_to(data_root)
     except ValueError as exc:
-        raise ValueError("training JSONL must be inside the separate training workspace data directory") from exc
+        raise ValueError(
+            "training JSONL must be inside the training workspace data directory"
+        ) from exc
     if not source.is_file():
         raise FileNotFoundError(source)
 
+    manifest_link = data_root / "dataset_manifest.json"
+    if manifest_link.is_symlink():
+        raise ValueError("dataset manifest must not be a symlink")
+    manifest_path = manifest_link.resolve()
+    try:
+        manifest_path.relative_to(data_root)
+    except ValueError as exc:
+        raise ValueError(
+            "dataset manifest must remain inside the training workspace data directory"
+        ) from exc
+    if not manifest_path.is_file():
+        raise FileNotFoundError(manifest_path)
+
     digest = sha256_file(source)
-    manifest_path = data_root / "dataset_manifest.json"
-    if manifest_path.is_symlink() or not manifest_path.is_file():
-        raise ValueError("dataset manifest must be a real file inside the training workspace")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("format") != "qz1-dataset-manifest-v1":
         raise ValueError("unsupported dataset manifest")
@@ -103,10 +147,9 @@ def resolve_approved_dataset(training_dir: Path, relative_name: str, *, expected
             f"dataset manifest entry must have split={expected_split!r}, "
             f"not {entry['split']!r}"
         )
-    if entry["sha256"] != digest:
+    if entry["sha256"].lower() != digest:
         raise ValueError("training JSONL SHA-256 does not match dataset manifest")
     return source, digest
-
 
 def _canonical_conversation_hash(record: object, *, source: Path, line_number: int) -> str:
     """Hash normalized role/content pairs for exact and whitespace-normalized dedup."""
