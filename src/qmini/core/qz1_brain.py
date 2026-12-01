@@ -309,14 +309,17 @@ class QZ1CognitiveBrain(nn.Module):
                 )
         for name in (
             "previous_uncertainty", "has_last_prediction",
-            "last_pred_next_obs", "phase_state",
+            "last_pred_next_obs", "last_pred_next_vit", "phase_state",
         ):
-            if state[name].device != self.motor_head.weight.device:
+            value = state[name]
+            if value.device != self.motor_head.weight.device:
                 raise ValueError(f"memory_state[{name!r}] is on the wrong device")
         if not torch.is_floating_point(state["previous_uncertainty"]):
             raise TypeError("previous_uncertainty must be floating point")
         if not torch.is_floating_point(state["last_pred_next_obs"]):
             raise TypeError("last_pred_next_obs must be floating point")
+        if not torch.is_floating_point(state["last_pred_next_vit"]):
+            raise TypeError("last_pred_next_vit must be floating point")
         if not torch.is_floating_point(state["phase_state"]):
             raise TypeError("phase_state must be floating point")
         return dict(state)
