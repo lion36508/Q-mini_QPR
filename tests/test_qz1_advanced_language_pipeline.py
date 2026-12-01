@@ -156,12 +156,15 @@ class QZ1AdvancedLanguagePipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlinks"):
                 pipeline._safe_workspace_file(inside, "linked.txt", "test")
 
-    def test_training_policy_never_falls_back_to_cpu(self):
+    def test_pipeline_device_selection_prefers_cuda_and_supports_cpu(self):
+        self.assertEqual(pipeline._select_device("cpu").type, "cpu")
         if torch.cuda.is_available():
-            self.assertEqual(pipeline._require_cuda().type, "cuda")
+            self.assertEqual(pipeline._select_device("auto").type, "cuda")
+            self.assertEqual(pipeline._select_device("cuda").type, "cuda")
         else:
-            with self.assertRaisesRegex(RuntimeError, "CPU training fallback is disabled"):
-                pipeline._require_cuda()
+            self.assertEqual(pipeline._select_device("auto").type, "cpu")
+            with self.assertRaises(RuntimeError):
+                pipeline._select_device("cuda")
 
     def test_conversation_cannot_be_promoted_without_stage_zero(self):
         manifest = {

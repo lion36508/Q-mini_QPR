@@ -105,19 +105,15 @@ def _cpu_tree(value):
 
 
 def _select_device(requested: str) -> torch.device:
-    if requested not in ("auto", "cuda"):
-        raise ValueError(
-            "neural training and gradient computation are GPU-only; CPU is reserved "
-            "for data preparation, packaging, validation probes and inference"
-        )
-    if not torch.cuda.is_available():
-        raise RuntimeError(
-            "GPU-only policy: CUDA is unavailable. Stop here; CPU training fallback is disabled."
-        )
-    return torch.device("cuda")
-
-
-
+    if requested == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if requested == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA was explicitly requested but is unavailable")
+        return torch.device("cuda")
+    if requested == "cpu":
+        return torch.device("cpu")
+    raise ValueError("device must be auto, cuda or cpu; TPU requires a separate torch_xla backend")
 def _select_precision(device: torch.device, requested: str) -> tuple[str, torch.dtype | None]:
     if device.type != "cuda":
         if requested not in ("auto", "fp32"):

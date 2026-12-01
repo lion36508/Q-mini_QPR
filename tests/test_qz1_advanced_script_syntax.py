@@ -48,7 +48,7 @@ class QZ1AdvancedScriptSyntaxTests(unittest.TestCase):
             self.assertIn("_sync_cpu_evaluator", source, name)
             self.assertIn('device=torch.device("cpu")', source, name)
 
-    def test_advanced_neural_update_scripts_enforce_gpu_only_policy(self):
+    def test_advanced_neural_update_scripts_support_cpu_and_cuda(self):
         for name in (
             "train_qz1_advanced_language.py",
             "run_qz1_advanced_language_pipeline.py",
@@ -57,8 +57,11 @@ class QZ1AdvancedScriptSyntaxTests(unittest.TestCase):
             "consolidate_qz1_advanced_replay.py",
         ):
             source = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-            self.assertIn("GPU-only policy", source)
-            self.assertIn("CPU training fallback is disabled", source)
+            self.assertIn('choices=("auto", "cuda", "cpu")', source, name)
+            self.assertIn("cpu", source, name)
+            self.assertIn("torch_xla", source, name)
+
+
 
 
 if __name__ == "__main__":

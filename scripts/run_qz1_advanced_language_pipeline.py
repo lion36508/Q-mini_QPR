@@ -342,6 +342,18 @@ def _run_stage(
     }
 
 
+def _select_device(requested: str) -> torch.device:
+    if requested == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if requested == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA was explicitly requested but is unavailable")
+        return torch.device("cuda")
+    if requested == "cpu":
+        return torch.device("cpu")
+    raise ValueError("device must be auto, cuda or cpu; TPU requires a separate torch_xla backend")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-package", type=Path, required=True)
@@ -366,14 +378,7 @@ def main() -> int:
     if args.stage0_batch_size <= 0:
         raise ValueError("stage0_batch_size must be positive")
 
-    if args.device == "cuda":
-        if not torch.cuda.is_available():
-            raise RuntimeError("CUDA was explicitly requested but is unavailable")
-        selected_device = "cuda"
-    elif args.device == "cpu":
-        selected_device = "cpu"
-    else:
-        selected_device = "cuda" if torch.cuda.is_available() else "cpu"
+    selected_device = _select_device(args.device).type
     print(f"Neural training device: {selected_device}", flush=True)
 
     model_dir = args.model_package.expanduser().resolve()
@@ -411,7 +416,7 @@ def main() -> int:
             steps=args.stage1_steps,
             model_dir=model_dir,
             training_dir=training_dir,
-            device=args.device,
+            device=selected_device,
             precision=args.precision,
             optimizer=args.optimizer,
             batch_size=1,
