@@ -219,6 +219,8 @@ class QMiniLDLForCausalLM(nn.Module):
         return_hidden: bool = False,
         initial_power_law_states: Optional[Sequence[Optional[Tensor]]] = None,
         attention_mask: Optional[Tensor] = None,
+        input_context: Optional[Tensor] = None,
+        episode_reset: Optional[Tensor] = None,
         validate_input_ids: bool = True,
         validate_attention_mask: bool = True,
     ) -> QMiniLDLOutput:
@@ -247,6 +249,12 @@ class QMiniLDLForCausalLM(nn.Module):
             if validate_attention_mask and not bool(attention_mask.any()):
                 raise ValueError("batch must contain at least one valid token")
 
+        if episode_reset is not None:
+            if not isinstance(episode_reset, Tensor) or tuple(episode_reset.shape) != (batch, time):
+                raise ValueError(f"episode_reset must have shape {(batch, time)}")
+            if episode_reset.dtype != torch.bool or episode_reset.device != input_ids.device:
+                raise TypeError("episode_reset must be boolean and share input_ids device")
+
         if labels is not None:
             self._validate_ids(labels, name="labels")
             if tuple(labels.shape) != (batch, time):
@@ -272,6 +280,15 @@ class QMiniLDLForCausalLM(nn.Module):
             power_layer_states = (None,) * self.num_layers
 
         hidden = self.token_embedding(input_ids.to(dtype=torch.long))
+        if input_context is not None:
+            if not isinstance(input_context, Tensor) or tuple(input_context.shape) != tuple(hidden.shape):
+                raise ValueError(f"input_context must have shape {tuple(hidden.shape)}")
+            if not torch.is_floating_point(input_context):
+                raise TypeError("input_context must be floating point")
+            if input_context.device != hidden.device:
+                raise ValueError("input_context and input_ids must share a device")
+            context = torch.nan_to_num(input_context.to(dtype=hidden.dtype), nan=0.0, posinf=1.0e4, neginf=-1.0e4).clamp(min=-1.0e4, max=1.0e4)
+            hidden = hidden + context
         final_states = []
         final_power_states = []
         for block, initial_state, initial_power_state in zip(
@@ -283,6 +300,7 @@ class QMiniLDLForCausalLM(nn.Module):
                 initial_power_law_state=initial_power_state,
                 return_state=True,
                 valid_mask=attention_mask,
+                reset_mask=episode_reset,
             )
             if self.power_law_poles > 0:
                 hidden, final_state, final_power_state = result
@@ -302,7 +320,13 @@ class QMiniLDLForCausalLM(nn.Module):
             shifted_labels = labels[:, 1:].to(dtype=torch.long).contiguous()
             if attention_mask is not None:
                 valid_transition = attention_mask[:, :-1] & attention_mask[:, 1:]
-                shifted_labels = shifted_labels.masked_fill(~valid_transition, self.ignore_index)
+            else:
+                valid_transition = torch.ones(
+                    (batch, time - 1), dtype=torch.bool, device=input_ids.device
+                )
+            if episode_reset is not None:
+                valid_transition = valid_transition & (~episode_reset[:, 1:])
+            shifted_labels = shifted_labels.masked_fill(~valid_transition, self.ignore_index)
             valid_count = int((shifted_labels != self.ignore_index).sum().item())
             if valid_count == 0:
                 loss = shifted_logits.sum() * 0.0

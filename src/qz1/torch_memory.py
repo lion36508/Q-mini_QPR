@@ -278,6 +278,7 @@ class BlockCayleyDeltaMemory(nn.Module):
         initial_state: Optional[Tensor] = None,
         return_state: bool = False,
         valid_mask: Optional[Tensor] = None,
+        reset_mask: Optional[Tensor] = None,
         alpha_override: Optional[Tensor] = None,
         beta_override: Optional[Tensor] = None,
         alpha_scale: Optional[Tensor] = None,
@@ -296,6 +297,11 @@ class BlockCayleyDeltaMemory(nn.Module):
                 raise ValueError(f"valid_mask must have shape {(batch, time)}")
             if valid_mask.dtype != torch.bool or valid_mask.device != query.device:
                 raise TypeError("valid_mask must be boolean and share the input device")
+        if reset_mask is not None:
+            if not isinstance(reset_mask, Tensor) or tuple(reset_mask.shape) != (batch, time):
+                raise ValueError(f"reset_mask must have shape {(batch, time)}")
+            if reset_mask.dtype != torch.bool or reset_mask.device != query.device:
+                raise TypeError("reset_mask must be boolean and share the input device")
         if (alpha_override is None) != (beta_override is None):
             raise ValueError("alpha_override and beta_override must be supplied together")
         if (alpha_scale is None) != (beta_shift is None):
@@ -390,6 +396,9 @@ class BlockCayleyDeltaMemory(nn.Module):
 
         outputs = []
         for step in range(time):
+            if reset_mask is not None:
+                reset = reset_mask[:, step, None, None, None]
+                state = torch.where(reset, torch.zeros_like(state), state)
             transported = self._rotate_state(state, cosine[:, step], sine[:, step])
             key_t = k[:, step]       # [B, H, K]
             query_t = q[:, step]     # [B, H, K]

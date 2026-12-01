@@ -309,14 +309,17 @@ class QZ1CognitiveBrain(nn.Module):
                 )
         for name in (
             "previous_uncertainty", "has_last_prediction",
-            "last_pred_next_obs", "phase_state",
+            "last_pred_next_obs", "last_pred_next_vit", "phase_state",
         ):
-            if state[name].device != self.motor_head.weight.device:
+            value = state[name]
+            if value.device != self.motor_head.weight.device:
                 raise ValueError(f"memory_state[{name!r}] is on the wrong device")
         if not torch.is_floating_point(state["previous_uncertainty"]):
             raise TypeError("previous_uncertainty must be floating point")
         if not torch.is_floating_point(state["last_pred_next_obs"]):
             raise TypeError("last_pred_next_obs must be floating point")
+        if not torch.is_floating_point(state["last_pred_next_vit"]):
+            raise TypeError("last_pred_next_vit must be floating point")
         if not torch.is_floating_point(state["phase_state"]):
             raise TypeError("phase_state must be floating point")
         return dict(state)
@@ -467,10 +470,20 @@ class QZ1CognitiveBrain(nn.Module):
         packet: SensoryPacket,
         *,
         memory_state: Optional[dict[str, object]] = None,
+        latent_context: Optional[Tensor] = None,
     ) -> BrainOutput:
         batch, time, reset_mask = self._validate_packet(packet)
         state = self._coerce_memory_state(memory_state, batch)
         encoded = self.state_bus(packet)
+        if latent_context is not None:
+            if not isinstance(latent_context, Tensor) or tuple(latent_context.shape) != tuple(encoded.shape):
+                raise ValueError(f"latent_context must have shape {tuple(encoded.shape)}")
+            if not torch.is_floating_point(latent_context):
+                raise TypeError("latent_context must be floating point")
+            if latent_context.device != encoded.device:
+                raise ValueError("latent_context and sensory inputs must share a device")
+            context = torch.nan_to_num(latent_context.to(dtype=encoded.dtype), nan=0.0, posinf=1.0e4, neginf=-1.0e4).clamp(min=-1.0e4, max=1.0e4)
+            encoded = encoded + context
 
         layer_states = list(state["layer_states"])
         pole_states = list(state["power_law_states"])
