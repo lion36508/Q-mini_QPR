@@ -39,6 +39,8 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
         self.assertIn("verify_package_integrity", build)
         self.assertIn("verify_workspace_binding", build)
         self.assertIn("load_qz1_advanced_package", build)
+        self.assertIn("isinstance(smoke.generated_token_ids, tuple)", build)
+        self.assertNotIn("isinstance(smoke.generated_token_ids, list)", build)
 
     def test_optional_oasst_import_does_not_auto_approve(self):
         importer = self.code_cells[1]
