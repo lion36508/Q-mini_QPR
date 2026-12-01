@@ -56,7 +56,11 @@ memory and optional multi-pole states. The shifted next-token objective also
 masks a target at `t+1` whenever `episode_reset[b,t+1]` is true, so it never
 teaches a token transition across two independent episodes. The reset uses
 row-wise `torch.where` selection, which also cuts recurrent gradient flow
-across the boundary.
+across the boundary. The 40M wrapper also carries optional multi-pole states
+between chunks when that branch is enabled. Older v2 session snapshots that
+omit this optional field remain readable for the zero-pole configuration;
+a pole-enabled model rejects such an incomplete snapshot instead of silently
+restarting long-timescale memory.
 
 The current contract deliberately requires identical batch and time
 dimensions and unpadded sequences. The Brain v1 path does not yet freeze its
