@@ -137,8 +137,12 @@ class QZ1UnifiedModel(nn.Module):
     ) -> tuple[int, int]:
         if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
             raise ValueError("input_ids must have shape [B,T]")
+        if input_ids.dtype not in (torch.int32, torch.int64):
+            raise TypeError("input_ids must use torch.int32 or torch.int64")
         if not isinstance(packet, SensoryPacket):
             raise TypeError("sensory_packet must be a SensoryPacket")
+        if not isinstance(packet.obs, Tensor) or packet.obs.ndim != 3:
+            raise ValueError("sensory_packet.obs must have shape [B,T,D]")
         batch, time = input_ids.shape
         if batch <= 0 or time <= 0:
             raise ValueError("input_ids must have non-empty batch and time dimensions")
@@ -181,6 +185,10 @@ class QZ1UnifiedModel(nn.Module):
                 raise ValueError("attention_mask must have shape [B,T]")
             if attention_mask.dtype != torch.bool or attention_mask.device != input_ids.device:
                 raise TypeError("attention_mask must be boolean and share the input device")
+            if not bool(attention_mask.all()):
+                raise ValueError(
+                    "QZ1 unified v1 requires unpadded aligned sequences; bucket equal-length records"
+                )
         valid_mask = sensory_valid_mask
         if valid_mask is None:
             valid_mask = attention_mask
@@ -189,6 +197,11 @@ class QZ1UnifiedModel(nn.Module):
                 raise ValueError("sensory_valid_mask must have shape [B,T]")
             if valid_mask.dtype != torch.bool or valid_mask.device != input_ids.device:
                 raise TypeError("sensory_valid_mask must be boolean and share the input device")
+            if not bool(valid_mask.all()):
+                raise ValueError(
+                    "QZ1 unified v1 does not freeze Brain state on masked timesteps; "
+                    "use unpadded aligned sequences"
+                )
 
         # Direction 1: text token representations provide context to the
         # non-verbal Brain without introducing tokenizer imports into qmini.
