@@ -52,6 +52,7 @@ class CausalBytePatchEncoder(nn.Module):
         input_ids: Tensor,
         previous_tokens: Optional[Tensor] = None,
         *,
+        valid_mask: Optional[Tensor] = None,
         return_state: bool = False,
     ) -> Tensor | tuple[Tensor, Tensor]:
         if not isinstance(input_ids, Tensor) or input_ids.ndim != 2:
@@ -64,6 +65,27 @@ class CausalBytePatchEncoder(nn.Module):
         ):
             raise ValueError("input_ids contain an out-of-vocabulary token")
         batch, time = input_ids.shape
+        if valid_mask is None:
+            mask = torch.ones(
+                (batch, time), dtype=torch.bool, device=input_ids.device
+            )
+        else:
+            if (
+                not isinstance(valid_mask, Tensor)
+                or tuple(valid_mask.shape) != (batch, time)
+                or valid_mask.dtype != torch.bool
+                or valid_mask.device != input_ids.device
+            ):
+                raise ValueError("valid_mask must be boolean [batch,time] on the input device")
+            lengths = valid_mask.to(torch.long).sum(dim=1)
+            expected = (
+                torch.arange(time, device=input_ids.device).unsqueeze(0)
+                < lengths.unsqueeze(1)
+            )
+            if not torch.equal(valid_mask, expected):
+                raise ValueError("valid_mask must describe contiguous right-padding only")
+            mask = valid_mask
+        lengths = mask.to(torch.long).sum(dim=1)
         if previous_tokens is None:
             prefix = torch.full(
                 (batch, 4), self.vocab_size,
@@ -81,12 +103,15 @@ class CausalBytePatchEncoder(nn.Module):
                 raise ValueError("previous_tokens contain an invalid token ID")
             prefix = previous_tokens
         joined = torch.cat((prefix, input_ids.to(torch.long)), dim=1)
-        next_tokens = joined[:, -4:].contiguous()
+        tail_positions = lengths.unsqueeze(1) + torch.arange(
+            4, dtype=torch.long, device=input_ids.device
+        ).unsqueeze(0)
+        next_tokens = joined.gather(1, tail_positions).contiguous()
         if time == 0:
             empty = self.projection.weight.new_empty((batch, 0, self.model_dim))
             return (empty, next_tokens) if return_state else empty
         windows = joined.unfold(1, 4, 1)[:, :time, :]
-        valid = windows.lt(256).all(dim=-1)
+        valid = windows.lt(256).all(dim=-1) & mask
         safe_ids = windows.clamp(min=0, max=self.vocab_size)
         embedded = self.byte_embedding(safe_ids)
         features = self.norm(self.projection(embedded.reshape(batch, time, 4 * self.byte_dim)))
@@ -516,7 +541,7 @@ class QZ1AdvancedBrain40M(nn.Module):
             raise RuntimeError("base Brain did not return hidden states")
 
         byte_features, next_byte_tail = self.byte_patch(
-            input_ids, state.byte_tail, return_state=True
+            input_ids, state.byte_tail, valid_mask=mask, return_state=True
         )
         sparse_output, sparse_state = self.sparse_memory(
             hidden,

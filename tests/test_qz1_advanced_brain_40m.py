@@ -62,6 +62,28 @@ class QZ1AdvancedBrainTests(unittest.TestCase):
         changed_features = encoder(changed_future)
         torch.testing.assert_close(features[:, :7], changed_features[:, :7])
 
+    def test_byte_tail_ignores_right_padding_for_each_batch_item(self):
+        encoder = CausalBytePatchEncoder(32, vocab_size=272, byte_dim=8)
+        tokens = torch.tensor([
+            [65, 66, 67, 68, 256, 256],
+            [70, 71, 72, 256, 256, 256],
+        ], dtype=torch.long)
+        mask = torch.tensor([
+            [True, True, True, True, False, False],
+            [True, True, True, False, False, False],
+        ])
+        _, tail = encoder(tokens, valid_mask=mask, return_state=True)
+        torch.testing.assert_close(
+            tail,
+            torch.tensor([
+                [65, 66, 67, 68],
+                [272, 70, 71, 72],
+            ], dtype=torch.long),
+        )
+        next_bytes = torch.tensor([[73], [73]], dtype=torch.long)
+        next_features = encoder(next_bytes, tail)
+        self.assertGreater(float(next_features.abs().sum()), 0.0)
+
     def test_integrated_brain_runs_all_memory_paths_and_returns_state(self):
         model = QZ1AdvancedBrain40M(
             self.small_brain(),
