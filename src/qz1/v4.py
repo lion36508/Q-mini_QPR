@@ -198,6 +198,7 @@ class QMiniLDLV4(nn.Module):
         return_states: bool = False,
         cognitive_targets: Optional[CognitiveTargets] = None,
         attention_mask: Optional[Tensor] = None,
+        input_context: Optional[Tensor] = None,
         validate_input_ids: bool = True,
         validate_attention_mask: bool = True,
     ) -> QMiniLDLV4Output:
@@ -209,6 +210,7 @@ class QMiniLDLV4(nn.Module):
             return_states=return_states,
             return_hidden=True,
             attention_mask=attention_mask,
+            input_context=input_context,
             validate_input_ids=validate_input_ids,
             validate_attention_mask=validate_attention_mask,
         )
