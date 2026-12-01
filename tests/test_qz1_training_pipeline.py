@@ -164,7 +164,15 @@ class QZ1TrainingPipelineTests(unittest.TestCase):
     def test_dataset_path_rejects_noncanonical_forms(self):
         with tempfile.TemporaryDirectory() as directory:
             package = self.make_package(directory)
-            for path in ("./train.jsonl", "data/train.jsonl", "train\\file.jsonl", ""):
+            for path in (
+                "./train.jsonl",
+                "data/train.jsonl",
+                "train\\file.jsonl",
+                "../secret.jsonl",
+                "/tmp/train.jsonl",
+                "C:/outside/train.jsonl",
+                "",
+            ):
                 with self.subTest(path=path):
                     with self.assertRaisesRegex(ValueError, "canonical relative path"):
                         resolve_approved_dataset(package, path)
