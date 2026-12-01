@@ -50,20 +50,26 @@ def resolve_approved_dataset(
     package_root = package.expanduser().resolve()
     if not package_root.is_dir():
         raise FileNotFoundError(package_root)
+    invalid_path_message = (
+        "training dataset path must be a canonical relative path "
+        "inside the package data directory"
+    )
     if (
         not isinstance(relative_name, str)
         or not relative_name
         or "\\" in relative_name
         or "\x00" in relative_name
     ):
-        raise ValueError("training dataset path must be a canonical relative path")
+        raise ValueError(invalid_path_message)
     relative_path = Path(relative_name)
     if (
         relative_path.is_absolute()
         or relative_path.as_posix() != relative_name
         or any(part in ("", ".", "..") for part in relative_path.parts)
+        or relative_path.parts[0] == "data"
+        or re.match(r"^[A-Za-z]:", relative_name) is not None
     ):
-        raise ValueError("training dataset path must be a canonical relative path")
+        raise ValueError(invalid_path_message)
     if expected_split not in ("train", "validation"):
         raise ValueError("expected_split must be 'train' or 'validation'")
 
