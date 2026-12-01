@@ -1,46 +1,43 @@
-# QZ1 Phase-1 Colab guide
+# QZ1 Phase-1 Colab guide — one-cell edition
 
-This notebook trains only the standalone, non-verbal QZ1 Brain. It does not include an Environment, simulator, reward function, task logic, tokenizer, language-model head or Language Bridge.
-
-## Open in Colab
+Open the single-cell notebook:
 
 https://colab.research.google.com/github/lion36508/Q-mini_QPR/blob/feat/phase1-brain-colab-drive-training/colab/QZ1-Phase1-Standalone-Brain-Experience-Learning.ipynb
 
-## Drive layout
+Run the one Python cell from top to bottom. The cell itself:
+1. Mounts Google Drive.
+2. Checks out a pinned source revision.
+3. Installs the project training extra.
+4. Adds the repository src directory directly to sys.path and checks that qmini resolves to the expected package. This prevents the prior ModuleNotFoundError caused by a missing install/path or a restarted notebook kernel.
+5. Runs the standalone Brain tests and a temporary in-memory smoke test.
+6. Looks for genuine train/validation data and only starts learning when both exist.
+7. Saves epoch checkpoints, optimizer state and best-validation weights in Drive.
 
-Create the following files after collecting and reviewing real experience data:
+## Required Drive files
 
 - MyDrive/QZ1-Brain-Phase1/data/train.npz
 - MyDrive/QZ1-Brain-Phase1/data/validation.npz
 
-Each file must contain:
+Both files require:
 - obs: float32 [episodes, time, observation_features]
 - prev_action: float32 [episodes, time, action_features]
 - vitals: float32 [episodes, time, vitals_features]
-- optional alu_feedback: float32 [episodes, time, alu_features]
-- optional episode_reset: bool [episodes, time]
-- optional valid_mask: bool [episodes, time]
 
-Each first-axis row is one independent episode. Use a separate held-out validation set. If examples have different lengths, pad them to a common sequence length and set padding positions to false in valid_mask. The notebook forces episode_reset at t=0 for each row.
+Optional:
+- alu_feedback: float32 [episodes, time, alu_features]
+- episode_reset: bool [episodes, time]
+- valid_mask: bool [episodes, time]
 
-The sensor producer/adapter is intentionally not part of the Brain. It must map real observations, previous actions and vitals to stable, consistently scaled numeric features. Values must be finite. Remove personal/sensitive information unless the data is explicitly authorized for this use.
+Each row is one independent episode. For variable-length episodes, right-pad and set valid_mask=False at the padded tail. Validation episodes must be held out from training. Inputs must be consistently scaled, numeric and finite.
 
-## Learning objective
+## What is trained
 
-The built-in Phase-1 trainer predicts the next observation and next vitals from the current sensory sequence. It uses shifted temporal targets, masks padding and episode boundaries, checks finite gradients, clips gradients, and applies AdamW.
+The Phase-1 Brain learns next-observation and next-vitals prediction using a shifted, masked self-supervised loss. It does not learn useful motor actions or ALU commands from this loss alone. Environment adapters, action execution and later language training remain outside this package.
 
-Predictive loss updates the shared representation and predictive heads. It does not supervise useful motor choices, the THINK/CALL_ALU/EMIT policy, or ALU command fields. Those require a distinct approved trace source and objective.
-
-## Storage and resume
-
-Model/training outputs are kept under:
+## Drive output
 
 MyDrive/QZ1-Brain-Phase1/runs/baseline-v1/
 
-The model is initialized on CPU and trained on CUDA when available; otherwise the notebook falls back to CPU. The latest checkpoint contains optimizer state and strict identities for source revision, configuration and data hashes. It rejects a resume if any identity changes. Use a new run folder when changing dimensions or architecture.
+The latest checkpoint includes model and optimizer state. Resume is rejected when source revision, Brain configuration or dataset hashes differ. A temporary random smoke test is never written as a trained checkpoint.
 
-A random-input smoke test is included only to verify code paths. It is never saved or used as the training corpus.
-
-## Current status caveat
-
-A successful notebook setup, unit-test run, or smoke test does not mean the Brain has learned. A trained predictive checkpoint exists only after real data has been supplied and training plus held-out validation has completed.
+No pretrained or trained model is supplied by this notebook; actual predictive learning requires genuine experience data and held-out validation.
