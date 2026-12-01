@@ -435,7 +435,7 @@ def _parse_args():
     parser.add_argument("--model-package", type=Path, required=True)
     parser.add_argument("--training-dir", type=Path, required=True)
     parser.add_argument("--stage", choices=("pretrain", "conversation"), required=True)
-    parser.add_argument("--device", choices=("auto", "cuda"), default="auto")
+    parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--precision", choices=("auto", "bf16", "fp16", "fp32"), default="auto")
     parser.add_argument("--optimizer", choices=("muon5sym", "adamw"), default="muon5sym")
     parser.add_argument("--steps", type=int, default=1000, help="absolute target optimizer step; resume continues up to this value")
