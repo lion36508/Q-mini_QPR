@@ -125,6 +125,17 @@ def _observation_tokens(tokenizer: ByteConversationTokenizer, observation: str, 
     return torch.tensor([ids], dtype=torch.long, device=device)
 
 
+def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
+    """Copy current policy weights to the CPU-only held-out evaluator."""
+    state = {
+        name: value.detach().to(device="cpu")
+        if isinstance(value, torch.Tensor) else value
+        for name, value in training_model.state_dict().items()
+    }
+    evaluation_model.load_state_dict(state, strict=True)
+    evaluation_model.eval()
+
+
 def _episode(model, env, tokenizer, *, device, seed: int, greedy: bool):
     observation, _ = env.reset(seed=seed)
     memory_state = model.initial_memory_state(1, device=device)
@@ -278,6 +289,9 @@ def main() -> int:
         torch.cuda.manual_seed_all(args.seed)
 
     model = load_qz1_advanced_package(str(model_dir), device=device)
+    # Evaluation episodes run through a separate CPU copy. CUDA is reserved
+    # for policy training forward/backward and optimizer updates.
+    cpu_evaluation_model = load_qz1_advanced_package(str(model_dir), device="cpu")
     tokenizer = ByteConversationTokenizer.load(model_dir / "tokenizer.json")
     for parameter in model.parameters():
         parameter.requires_grad_(bool(args.train_backbone))
@@ -403,17 +417,17 @@ def main() -> int:
         }
         history.append(record)
         if (episode + 1) % args.eval_every == 0:
-            model.eval()
+            _sync_cpu_evaluator(model, cpu_evaluation_model)
             with torch.no_grad():
                 evaluations = [
                     _episode(
-                        model, env, tokenizer, device=device,
+                        cpu_evaluation_model, env, tokenizer,
+                        device=torch.device("cpu"),
                         seed=args.seed + 1_000_000 + episode * 10 + index,
                         greedy=True,
                     )
                     for index in range(5)
                 ]
-            model.train()
             record["eval_mean_reward"] = sum(item["total_reward"] for item in evaluations) / len(evaluations)
             record["eval_success_rate"] = sum(item["success"] for item in evaluations) / len(evaluations)
         print(json.dumps(record, sort_keys=True), flush=True)

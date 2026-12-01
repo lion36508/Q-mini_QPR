@@ -275,6 +275,17 @@ def _trace_loss(outputs, trace: VerifiedCognitiveTrace, *, device: torch.device,
     return total, metrics
 
 
+def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
+    """Copy current trained weights into the CPU-only validation model."""
+    state = {
+        name: value.detach().to(device="cpu")
+        if isinstance(value, Tensor) else value
+        for name, value in training_model.state_dict().items()
+    }
+    evaluation_model.load_state_dict(state, strict=True)
+    evaluation_model.eval()
+
+
 @torch.no_grad()
 def _evaluate(model, traces, *, device, precision_dtype, language_weight):
     was_training = model.training
@@ -401,6 +412,9 @@ def main() -> int:
             "verified English conversation fine-tuning must be promoted before cognitive trace training"
         )
     model = load_qz1_advanced_package(str(model_dir), device=device)
+    # Only neural training/gradient updates use CUDA. Held-out trace
+    # verification and model evaluation run on this CPU copy.
+    cpu_evaluation_model = load_qz1_advanced_package(str(model_dir), device="cpu")
     tokenizer = ByteConversationTokenizer.load(model_dir / "tokenizer.json")
     train_path, train_sha = resolve_trace_dataset(
         training_dir, args.train_jsonl, expected_split="cognitive_train"
@@ -594,9 +608,10 @@ def main() -> int:
                 return _atomic_torch_save(path, payload)
 
             if step % args.eval_every == 0 or trace_index == len(train_traces):
+                _sync_cpu_evaluator(model, cpu_evaluation_model)
                 validation = _evaluate(
-                    model, validation_traces, device=device,
-                    precision_dtype=precision_dtype,
+                    cpu_evaluation_model, validation_traces,
+                    device=torch.device("cpu"), precision_dtype=None,
                     language_weight=args.language_loss_weight,
                 )
                 accuracy = float(validation["macro_field_accuracy"])

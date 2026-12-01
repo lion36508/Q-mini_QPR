@@ -102,6 +102,17 @@ def _select_device(requested: str) -> torch.device:
 
 
 
+def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
+    """Copy candidate weights to a CPU-only deterministic policy evaluator."""
+    state = {
+        name: value.detach().to(device="cpu")
+        if isinstance(value, torch.Tensor) else value
+        for name, value in training_model.state_dict().items()
+    }
+    evaluation_model.load_state_dict(state, strict=True)
+    evaluation_model.eval()
+
+
 def _evaluate(model, tokenizer, *, device: torch.device, seed: int, episodes: int):
     was_training = model.training
     model.eval()
@@ -269,6 +280,9 @@ def main() -> int:
         raise ValueError("replay consolidation requires promoted English conversation weights")
     device = _select_device(args.device)
     model = load_qz1_advanced_package(str(model_dir), device=device)
+    # Policy-gradient/Fisher calculations use CUDA. Held-out environment
+    # evaluation uses a separately loaded CPU-only model copy.
+    cpu_evaluation_model = load_qz1_advanced_package(str(model_dir), device="cpu")
     tokenizer = ByteConversationTokenizer.load(model_dir / "tokenizer.json")
     source_path, source, grid_status, replay = _load_source_checkpoint(training_dir, binding)
     if source.get("model_parameter_count") != model.parameter_count(trainable_only=False):
@@ -278,6 +292,7 @@ def main() -> int:
         raise ValueError("GridWorld checkpoint episode count is invalid")
     model.load_state_dict(source["model_state"], strict=True)
     model.load_replay_state_dict(source["replay_state"])
+    _sync_cpu_evaluator(model, cpu_evaluation_model)
 
     status_path = workspace_file_path(training_dir, "advanced_replay_status.json")
     latest_path = ensure_workspace_directory(training_dir, "checkpoints/advanced") / "replay-best.pt"
@@ -288,8 +303,8 @@ def main() -> int:
 
     evaluation_seed = args.seed + 1_000_000
     baseline = _evaluate(
-        model, tokenizer, device=device, seed=evaluation_seed,
-        episodes=args.eval_episodes,
+        cpu_evaluation_model, tokenizer, device=torch.device("cpu"),
+        seed=evaluation_seed, episodes=args.eval_episodes,
     )
 
     generator = torch.Generator(device="cpu").manual_seed(args.seed)
@@ -342,9 +357,10 @@ def main() -> int:
         scales,
         generator=torch.Generator(device=device.type).manual_seed(args.seed + 1),
     )
+    _sync_cpu_evaluator(model, cpu_evaluation_model)
     after = _evaluate(
-        model, tokenizer, device=device, seed=evaluation_seed,
-        episodes=args.eval_episodes,
+        cpu_evaluation_model, tokenizer, device=torch.device("cpu"),
+        seed=evaluation_seed, episodes=args.eval_episodes,
     )
 
     reward_drop = baseline["mean_reward"] - after["mean_reward"]

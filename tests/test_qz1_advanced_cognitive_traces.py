@@ -126,6 +126,18 @@ class QZ1AdvancedCognitiveTraceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "GPU-only policy"):
                 cognitive._select_device("auto")
 
+    def test_cpu_evaluator_sync_copies_cognitive_controller_weights(self):
+        training_model = self.small_model()
+        evaluation_model = self.small_model()
+        with torch.no_grad():
+            training_model.base.controller.action_head.weight.add_(0.25)
+        cognitive._sync_cpu_evaluator(training_model, evaluation_model)
+        self.assertTrue(all(item.device.type == "cpu" for item in evaluation_model.parameters()))
+        torch.testing.assert_close(
+            evaluation_model.base.controller.action_head.weight,
+            training_model.base.controller.action_head.weight.detach().cpu(),
+        )
+
     def test_boolean_alu_feedback_is_rejected_before_injection(self):
         trace = verify_cognitive_trace_record({
             "input_ids": [257, 267, 263],

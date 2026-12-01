@@ -37,6 +37,17 @@ class QZ1AdvancedScriptSyntaxTests(unittest.TestCase):
         self.assertIn("run_qz1_advanced_language_pipeline.py", documentation)
         self.assertIn("initialized, not trained", documentation)
 
+    def test_all_held_out_validation_uses_a_cpu_evaluator_copy(self):
+        for name in (
+            "train_qz1_advanced_language.py",
+            "train_qz1_advanced_cognitive_traces.py",
+            "train_qz1_advanced_gridworld.py",
+            "consolidate_qz1_advanced_replay.py",
+        ):
+            source = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            self.assertIn("_sync_cpu_evaluator", source, name)
+            self.assertIn('device=torch.device("cpu")', source, name)
+
     def test_advanced_neural_update_scripts_enforce_gpu_only_policy(self):
         for name in (
             "train_qz1_advanced_language.py",

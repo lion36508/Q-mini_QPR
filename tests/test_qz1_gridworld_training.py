@@ -26,6 +26,16 @@ else:
 
 @unittest.skipIf(torch is None, "optional PyTorch training extra is not installed")
 class QZ1GridWorldTrainingUtilityTests(unittest.TestCase):
+    def test_cpu_evaluator_sync_keeps_training_model_separate(self):
+        training_model = torch.nn.Linear(3, 2)
+        evaluation_model = torch.nn.Linear(3, 2)
+        with torch.no_grad():
+            training_model.weight.add_(0.75)
+        trainer._sync_cpu_evaluator(training_model, evaluation_model)
+        torch.testing.assert_close(evaluation_model.weight, training_model.weight.detach().cpu())
+        self.assertEqual(training_model.weight.device.type, "cpu")
+        self.assertEqual(evaluation_model.weight.device.type, "cpu")
+
     def test_episode_loss_is_finite_and_backpropagates(self):
         log_probs = [
             torch.tensor(-0.7, requires_grad=True),

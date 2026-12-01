@@ -48,7 +48,7 @@ def _safe_workspace_file(root: Path, relative: object, label: str) -> Path:
         raise ValueError(f"{label} path must be a non-empty relative path")
     candidate_name = Path(relative)
     if candidate_name.is_absolute() or ".." in candidate_name.parts:
-        raise ValueError(f"{label} path must remain inside the training workspace")
+        raise ValueError(f"{label} path must be a safe relative path inside the training workspace")
     candidate = root / candidate_name
     current = candidate
     while current != root and root in current.parents:

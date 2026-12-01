@@ -363,6 +363,17 @@ def _make_conversation_batches(path: Path, tokenizer, *, batch_size: int, shuffl
     )
 
 
+def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
+    """Copy trained weights to a CPU-only evaluator for validation probes."""
+    state = {
+        name: value.detach().to(device="cpu")
+        if isinstance(value, Tensor) else value
+        for name, value in training_model.state_dict().items()
+    }
+    evaluation_model.load_state_dict(state, strict=True)
+    evaluation_model.eval()
+
+
 def _validate(
     model,
     stage: str,
@@ -492,6 +503,9 @@ def main() -> int:
         torch.cuda.manual_seed_all(args.seed)
 
     model = load_qz1_advanced_package(str(model_dir), device=device)
+    # Validation stays on CPU; the CUDA-resident model is reserved for
+    # training forward/backward and optimizer updates.
+    cpu_evaluation_model = load_qz1_advanced_package(str(model_dir), device="cpu")
     tokenizer = ByteConversationTokenizer.load(model_dir / "tokenizer.json")
     if args.stage == "pretrain":
         train_file, validation_file, dataset_fingerprint, dataset_info = _pretraining_data(training_dir)
@@ -700,9 +714,10 @@ def main() -> int:
                 validation_rng = random.Random(args.seed + 9_000_000 + step)
             else:
                 validation_rng = random.Random(args.seed + step)
+            _sync_cpu_evaluator(model, cpu_evaluation_model)
             metrics = _validate(
-                model, args.stage, device=device,
-                precision_dtype=precision_dtype, chunk_size=args.chunk_size,
+                cpu_evaluation_model, args.stage, device=torch.device("cpu"),
+                precision_dtype=None, chunk_size=args.chunk_size,
                 eval_batches=args.eval_batches, train_dir=training_dir,
                 tokenizer=tokenizer, validation_file=validation_file,
                 rng=validation_rng, sequence_length=args.sequence_length,

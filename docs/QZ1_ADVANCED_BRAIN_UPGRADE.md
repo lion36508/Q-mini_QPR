@@ -205,3 +205,8 @@ Run from the repository root after both manifests show `approved`:
       --stage0-batch-size 4 --sequence-length 512 --chunk-size 128
 
 The target step counts are absolute targets, so a second run does not repeat completed steps. The launcher verifies/promotes each best checkpoint before advancing. CUDA is mandatory for forward/backward and optimizer updates; if Colab does not supply a GPU, the launcher stops before starting training. All manifest and package work stays on CPU. CPU fallback and TPU are disabled.
+
+
+## CPU-only held-out validation
+
+Every advanced neural training script now keeps a CPU evaluator copy alongside the CUDA training model. Train/validation loss, cognitive trace accuracy, GridWorld held-out episodes and replay before/after policy comparisons run on CPU. The CUDA model is reserved for training forward/backward, gradient calculations, and optimizer/Fisher updates. This makes the device split explicit rather than assuming that the selected training device should also run validation.

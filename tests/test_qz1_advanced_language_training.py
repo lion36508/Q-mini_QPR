@@ -77,6 +77,19 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
         self.assertIsNotNone(model.sparse_memory.router.weight.grad)
         self.assertIsNotNone(model.powerlaw_memory.output_projection.weight.grad)
 
+    def test_cpu_evaluator_sync_copies_current_training_weights(self):
+        training_model = self.small_model()
+        evaluation_model = self.small_model()
+        parameter = next(training_model.parameters())
+        with torch.no_grad():
+            parameter.add_(0.125)
+        trainer._sync_cpu_evaluator(training_model, evaluation_model)
+        self.assertTrue(all(item.device.type == "cpu" for item in evaluation_model.parameters()))
+        for name, value in training_model.state_dict().items():
+            other = evaluation_model.state_dict()[name]
+            if isinstance(value, torch.Tensor):
+                torch.testing.assert_close(other, value.detach().cpu())
+
     def test_chunked_loss_rejects_empty_row_in_later_chunk(self):
         model = self.small_model()
         ids = torch.tensor([[257, 65, 66, 67, 256, 256, 256, 256]], dtype=torch.long)
