@@ -39,3 +39,36 @@ The default targets (100,000 pretraining steps and 5,000 conversation steps) are
 ## Colab limits
 
 Select **Runtime → Change runtime type → GPU** before training. Colab does not guarantee a specific GPU model or uninterrupted session availability. TPU is not enabled in this project workflow.
+
+
+## Exact data preparation commands
+
+Stage 0 input folders:
+
+- `MyDrive/QZ1-Advanced-Fresh-Model/datasets/pretraining/train/`
+- `MyDrive/QZ1-Advanced-Fresh-Model/datasets/pretraining/validation/`
+
+First create a pending manifest:
+
+```bash
+python scripts/prepare_qz1_english_pretraining.py \
+  --train-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/datasets/pretraining/train \
+  --validation-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/datasets/pretraining/validation \
+  --output-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/training/QZ1-Advanced-Training/data/english_pretraining \
+  --source "Exact dataset name and URL" \
+  --license "Exact license identifier" \
+  --revision "Exact immutable dataset revision"
+```
+
+Only after verifying the exact source/license, source files, hashes and disjoint splits, rerun with `--approval APPROVE`.
+
+The OASST1 import cell resolves the dataset revision to an immutable commit and deliberately leaves it pending. Review `oasst1_import_report.json` and sample JSONL records, then approve that exact revision:
+
+```bash
+python scripts/import_oasst1_english.py \
+  --training-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/training/QZ1-Advanced-Training \
+  --revision "EXACT_COMMIT_FROM_oasst1_import_report.json" \
+  --approve --overwrite
+```
+
+Do not approve a corpus whose license, provenance, privacy or content you have not checked.
