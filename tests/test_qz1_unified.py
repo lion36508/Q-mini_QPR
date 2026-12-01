@@ -10,6 +10,7 @@ except ImportError:  # pragma: no cover - exercised on minimal installations
 
 if torch is not None:
     from qmini.core.interface import BrainConfig, SensoryPacket
+    from qz1.brain_memory_40m import QZ1BrainMemory40M, QZ1BrainMemoryState
     from qz1.unified import QZ1UnifiedConfig, QZ1UnifiedModel
     from qz1.v4 import QMiniLDLV4Config
     from qz1.powerlaw_memory import PowerLawMultiPoleMemory
@@ -249,6 +250,48 @@ class TestQZ1UnifiedModel(unittest.TestCase):
         torch.testing.assert_close(
             final_state,
             fresh_state,
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+    def test_40m_wrapper_carries_optional_multi_pole_state_and_reads_legacy(self):
+        config = QMiniLDLV4Config(
+            vocab_size=272,
+            model_dim=24,
+            num_layers=1,
+            num_heads=2,
+            key_dim=8,
+            value_dim=8,
+            ffn_multiplier=2.0,
+            power_law_poles=2,
+        )
+        language = QZ1BrainMemory40M(config, enforce_40m_budget=False)
+        ids = torch.randint(0, 272, (2, 3))
+        first = language.forward_with_memory_state(ids)
+        self.assertEqual(len(first.memory_state.power_law_states), 1)
+        self.assertIsNotNone(first.memory_state.power_law_states[0])
+
+        snapshot = first.memory_state.state_dict()
+        restored = QZ1BrainMemoryState.from_state_dict(snapshot)
+        self.assertEqual(len(restored.power_law_states), 1)
+
+        # Older v2 snapshots omit this optional field and remain readable.
+        legacy = dict(snapshot)
+        legacy.pop("power_law_states")
+        legacy_state = QZ1BrainMemoryState.from_state_dict(legacy)
+        self.assertEqual(legacy_state.power_law_states, ())
+
+        next_ids = torch.randint(0, 272, (2, 1))
+        reset = torch.ones((2, 1), dtype=torch.bool)
+        reset_run = language.forward_with_memory_state(
+            next_ids,
+            restored,
+            episode_reset=reset,
+        )
+        fresh_run = language.forward_with_memory_state(next_ids)
+        torch.testing.assert_close(
+            reset_run.output.logits,
+            fresh_run.output.logits,
             rtol=1e-5,
             atol=1e-6,
         )
