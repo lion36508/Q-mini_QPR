@@ -188,6 +188,59 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             self.assertEqual(len(val_sha), 64)
             self.assertNotEqual(train_rows[0]["sha256"], val_rows[0]["sha256"])
 
+    def test_generic_pretraining_importer_reuses_and_approves_without_overwrite(self):
+        import json
+        from unittest.mock import patch
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import prepare_qz1_english_pretraining as prepare
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            train_dir = base / "train"
+            validation_dir = base / "validation"
+            output_dir = base / "out"
+            train_dir.mkdir()
+            validation_dir.mkdir()
+            (train_dir / "a.txt").write_text("English training corpus. " * 80, encoding="utf-8")
+            (validation_dir / "b.txt").write_text("Held-out validation corpus. " * 80, encoding="utf-8")
+            common = [
+                "--train-dir", str(train_dir),
+                "--validation-dir", str(validation_dir),
+                "--output-dir", str(output_dir),
+                "--source", "Test source",
+                "--license", "CC0-1.0",
+                "--revision", "immutable-test-revision",
+            ]
+            with patch.object(sys, "argv", ["prepare", *common]):
+                self.assertEqual(prepare.main(), 0)
+            manifest_path = output_dir / "pretraining_manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["status"], "pending_review")
+            self.assertEqual(manifest["token_unit"], "utf8_byte")
+            before = {
+                name: (output_dir / name).read_bytes()
+                for name in ("train.bin", "validation.bin")
+            }
+            with patch.object(sys, "argv", ["prepare", *common, "--approval", "APPROVE"]):
+                self.assertEqual(prepare.main(), 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["status"], "approved")
+            self.assertEqual(
+                {name: (output_dir / name).read_bytes() for name in before},
+                before,
+            )
+            (train_dir / "a.txt").write_text("Different changed source. " * 80, encoding="utf-8")
+            with patch.object(sys, "argv", ["prepare", *common]):
+                with self.assertRaisesRegex(ValueError, "different source files"):
+                    prepare.main()
+            self.assertEqual(
+                {name: (output_dir / name).read_bytes() for name in before},
+                before,
+            )
+
     def test_best_checkpoint_requires_status_hash_and_completed_stage(self):
         import json
         from pathlib import Path
