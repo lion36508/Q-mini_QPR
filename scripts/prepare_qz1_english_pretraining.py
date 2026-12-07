@@ -255,52 +255,70 @@ def main() -> int:
 
     train_output = output_root / "train.bin"
     validation_output = output_root / "validation.bin"
-    for target in (train_output, validation_output, output_root / "pretraining_manifest.json"):
+    manifest_output = output_root / "pretraining_manifest.json"
+    for target in (train_output, validation_output, manifest_output):
         if target.exists() or target.is_symlink():
             raise FileExistsError(f"refusing to overwrite existing output: {target}")
-    train_tokens, train_digest, train_records = _write_token_stream(
-        train_files, train_output, source_root=train_root
-    )
-    validation_tokens, validation_digest, validation_records = _write_token_stream(
-        validation_files, validation_output, source_root=validation_root
-    )
-    if len({item["sha256"] for item in train_records}) != len(train_records):
-        raise ValueError("duplicate source files found inside the training split")
-    if len({item["sha256"] for item in validation_records}) != len(validation_records):
-        raise ValueError("duplicate source files found inside the validation split")
-    if train_tokens < 513 or validation_tokens < 513:
-        raise ValueError("both token streams must contain at least 513 UTF-8 bytes")
-    train_hashes = {item["sha256"] for item in train_records}
-    validation_hashes = {item["sha256"] for item in validation_records}
-    if train_hashes.intersection(validation_hashes):
-        raise ValueError("identical source text files appear in both train and validation splits")
 
-    status = "approved" if args.approval == "APPROVE" else "pending_review"
-    manifest = {
-        "format": "qz1-byte-pretraining-manifest-v1",
-        "status": status,
-        "source": args.source,
-        "license": args.license,
-        "revision": args.revision,
-        "encoding": "UTF-8 raw byte IDs 0..255; one byte per token; no BPE or lossy normalization",
-        "token_unit": "utf8_byte",
-        "vocab_size": 272,
-        "train_file": "train.bin",
-        "train_tokens": train_tokens,
-        "train_sha256": train_digest,
-        "train_sources": train_records,
-        "validation_file": "validation.bin",
-        "validation_tokens": validation_tokens,
-        "validation_sha256": validation_digest,
-        "validation_sources": validation_records,
-        "created_utc": datetime.now(timezone.utc).isoformat(),
-        "approval_note": (
-            "Explicitly approved by caller after source/license/data review."
-            if status == "approved"
-            else "Pending manual source, license, and sample-content review."
-        ),
-    }
-    _atomic_json(output_root / "pretraining_manifest.json", manifest)
+    # Count expected output bytes before writing. The stream builder appends one
+    # newline per source file, so each validated UTF-8 file contributes bytes+1.
+    expected_train_bytes = sum(int(row["utf8_bytes"]) + 1 for row in train_source_records)
+    expected_validation_bytes = sum(int(row["utf8_bytes"]) + 1 for row in validation_source_records)
+    if expected_train_bytes < 513 or expected_validation_bytes < 513:
+        raise ValueError("both token streams must contain at least 513 UTF-8 bytes")
+
+    created_outputs: list[Path] = []
+    try:
+        train_tokens, train_digest, train_records = _write_token_stream(
+            train_files, train_output, source_root=train_root
+        )
+        created_outputs.append(train_output)
+        validation_tokens, validation_digest, validation_records = _write_token_stream(
+            validation_files, validation_output, source_root=validation_root
+        )
+        created_outputs.append(validation_output)
+        if train_records != train_source_records or validation_records != validation_source_records:
+            raise RuntimeError("source files changed while byte streams were being prepared")
+        if train_tokens != expected_train_bytes or validation_tokens != expected_validation_bytes:
+            raise RuntimeError("prepared byte-stream size disagrees with validated source byte counts")
+
+        status = "approved" if args.approval == "APPROVE" else "pending_review"
+        manifest = {
+            "format": "qz1-byte-pretraining-manifest-v1",
+            "status": status,
+            "source": args.source,
+            "license": args.license,
+            "revision": args.revision,
+            "encoding": "UTF-8 raw byte IDs 0..255; one byte per token; no BPE or lossy normalization",
+            "token_unit": "utf8_byte",
+            "vocab_size": 272,
+            "train_file": "train.bin",
+            "train_tokens": train_tokens,
+            "train_sha256": train_digest,
+            "train_sources": train_records,
+            "validation_file": "validation.bin",
+            "validation_tokens": validation_tokens,
+            "validation_sha256": validation_digest,
+            "validation_sources": validation_records,
+            "created_utc": datetime.now(timezone.utc).isoformat(),
+            "approval_note": (
+                "Explicitly approved by caller after source/license/data review."
+                if status == "approved"
+                else "Pending manual source, license, and sample-content review."
+            ),
+        }
+        _atomic_json(manifest_output, manifest)
+        created_outputs.append(manifest_output)
+    except BaseException:
+        # Only remove outputs created by this invocation. Never clear an
+        # unrecognized directory or delete pre-existing user files.
+        for target in reversed(created_outputs):
+            try:
+                target.unlink()
+            except FileNotFoundError:
+                pass
+        raise
+
     print(json.dumps({
         "status": status,
         "output_dir": str(output_root),
