@@ -14,7 +14,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "src"))
 try:
     import prepare_qz1_conversation_data as importer
-    from qz1_training.conversation_audit import resolve_approved_conversation_splits
+    from qz1_training.conversation_audit import (
+        resolve_approved_conversation_splits,
+        resolve_approved_dataset,
+    )
 finally:
     sys.path.pop(0)
     sys.path.pop(0)
@@ -114,6 +117,45 @@ class QZ1ConversationImportTests(unittest.TestCase):
                     importer.main()
             self.assertFalse((workspace / "data" / "dataset_manifest.json").exists())
             self.assertFalse((workspace / "data" / "curated-chat-train.jsonl").exists())
+
+    def test_approved_conversation_resolver_rejects_internal_symlinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            data = workspace / "data"
+            data.mkdir()
+            actual = data / "actual.jsonl"
+            actual.write_text(
+                json.dumps({"messages": [
+                    {"role": "user", "content": "Hello"},
+                    {"role": "assistant", "content": "Hi"},
+                ]}) + "\\n",
+                encoding="utf-8",
+            )
+            alias = data / "alias.jsonl"
+            try:
+                alias.symlink_to(actual)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            payload = actual.read_bytes()
+            manifest = {
+                "format": "qz1-dataset-manifest-v1",
+                "status": "approved",
+                "datasets": [{
+                    "file": "alias.jsonl",
+                    "source": "Test corpus",
+                    "license": "CC0-1.0",
+                    "version": "revision-1",
+                    "split": "train",
+                    "sha256": __import__("hashlib").sha256(payload).hexdigest(),
+                }],
+            }
+            (data / "dataset_manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "cannot contain symlinks"):
+                resolve_approved_dataset(
+                    workspace, "alias.jsonl", expected_split="train"
+                )
 
     def test_existing_dataset_manifest_is_not_silently_mixed(self):
         with tempfile.TemporaryDirectory() as temporary:
