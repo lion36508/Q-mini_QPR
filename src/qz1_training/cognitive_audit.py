@@ -35,7 +35,7 @@ def resolve_trace_dataset(
         or "\\" in relative_name
         or "\x00" in relative_name
     ):
-        raise ValueError("cognitive trace filename must be a canonical relative path")
+        raise ValueError("cognitive trace filename must be a canonical relative path inside training workspace data directory")
     relative = Path(relative_name)
     if (
         relative.is_absolute()
