@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+import hashlib
+import json
 import os
 import tempfile
 import unittest
@@ -12,6 +14,7 @@ from scripts.import_oasst1_english import (
     build_user_assistant_pairs,
     merge_conversation_examples,
     resolve_huggingface_cache_dir,
+    import_oasst1,
 )
 
 
@@ -46,6 +49,100 @@ def row(message_id, parent_id, role, content, *, rank=None, lang="en",
 
 
 class OASST1EnglishImporterTests(unittest.TestCase):
+    def _write_valid_existing_oasst1_import(self, workspace: Path):
+        data_dir = workspace / "data"
+        data_dir.mkdir(parents=True)
+        train_record = {
+            "messages": [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "Hello there."},
+            ]
+        }
+        validation_record = {
+            "messages": [
+                {"role": "user", "content": "How are you?"},
+                {"role": "assistant", "content": "I'm doing well."},
+            ]
+        }
+        payloads = {}
+        for name, record in (
+            ("oasst1-en-train.jsonl", train_record),
+            ("oasst1-en-validation.jsonl", validation_record),
+        ):
+            payload = json.dumps(
+                record, ensure_ascii=False, separators=(",", ":")
+            ) + "\n"
+            (data_dir / name).write_text(payload, encoding="utf-8")
+            payloads[name] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+        revision = "a" * 40
+        report = {
+            "format": "qz1-oasst1-import-report-v1",
+            "dataset": "OpenAssistant/oasst1",
+            "dataset_revision": revision,
+            "license": "Apache-2.0",
+            "train_jsonl_sha256": payloads["oasst1-en-train.jsonl"],
+            "validation_jsonl_sha256": payloads["oasst1-en-validation.jsonl"],
+            "train": {"exported_conversations": 1},
+            "validation": {"exported_conversations": 1},
+            "manifest_status": "pending_review",
+        }
+        (workspace / "oasst1_import_report.json").write_text(
+            json.dumps(report), encoding="utf-8"
+        )
+        manifest = {
+            "format": "qz1-dataset-manifest-v1",
+            "status": "pending_review",
+            "datasets": [
+                {
+                    "file": name,
+                    "source": "https://huggingface.co/datasets/OpenAssistant/oasst1",
+                    "license": "Apache-2.0",
+                    "version": f"oasst1@{revision}",
+                    "split": split,
+                    "sha256": payloads[name],
+                }
+                for name, split in (
+                    ("oasst1-en-train.jsonl", "train"),
+                    ("oasst1-en-validation.jsonl", "validation"),
+                )
+            ],
+        }
+        (data_dir / "dataset_manifest.json").write_text(
+            json.dumps(manifest), encoding="utf-8"
+        )
+
+    def test_existing_complete_oasst_import_is_reused_after_integrity_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            self._write_valid_existing_oasst1_import(workspace)
+            result = import_oasst1(workspace, reuse_existing=True)
+            self.assertTrue(result["reused_existing"])
+            self.assertEqual(result["manifest_status"], "pending_review")
+
+    def test_existing_oasst_import_with_changed_hash_is_not_reused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            self._write_valid_existing_oasst1_import(workspace)
+            train_path = workspace / "data" / "oasst1-en-train.jsonl"
+            train_path.write_text(
+                train_path.read_text(encoding="utf-8") + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                import_oasst1(workspace, reuse_existing=True)
+
+    def test_existing_incomplete_oasst_import_is_not_overwritten_on_reuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            data_dir = workspace / "data"
+            data_dir.mkdir()
+            train_path = data_dir / "oasst1-en-train.jsonl"
+            train_path.write_text("existing data\n", encoding="utf-8")
+            with self.assertRaisesRegex(FileExistsError, "incomplete OASST1 import"):
+                import_oasst1(workspace, reuse_existing=True)
+            self.assertEqual(train_path.read_text(encoding="utf-8"), "existing data\n")
+
     def test_colab_cache_override_uses_local_disk_directory(self):
         with tempfile.TemporaryDirectory() as training_root, tempfile.TemporaryDirectory() as local_cache:
             with patch.dict(os.environ, {"QZ1_HF_CACHE_DIR": local_cache}):
