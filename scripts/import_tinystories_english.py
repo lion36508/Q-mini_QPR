@@ -3,9 +3,9 @@
 """Download and prepare the pinned TinyStoriesV2 GPT-4 English corpus for QZ1.
 
 This importer is intentionally opt-in. It verifies both upstream file hashes,
-stores source files in the user's dataset folder, builds the QZ1 byte-token
-streams in the separate training workspace, and always creates a
-pending_review manifest. It never approves data or starts model training.
+stores source files in the user's dataset folder, builds the QZ1 raw-byte token streams in the separate training workspace,
+and creates a pending_review manifest by default. An explicit --approval
+APPROVE is available only after manual review; this importer never starts training.
 """
 from __future__ import annotations
 
