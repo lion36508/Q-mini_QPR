@@ -158,6 +158,27 @@ class OASST1EnglishImporterTests(unittest.TestCase):
         self.assertNotIn("fails_task", SAFETY_LABELS)
         self.assertTrue(_row_is_usable(candidate))
 
+    def test_published_parquet_label_sequence_of_structs_is_supported(self):
+        # Hugging Face OASST1 exposes labels as a Sequence(feature={name,value,count}),
+        # which datasets/Arrow materializes as a list of dictionaries.
+        sequence = [
+            {"name": name, "value": 0.0, "count": 3}
+            for name in SAFETY_LABELS
+        ] + [{"name": "quality", "value": 0.9, "count": 3}]
+        candidate = row(
+            "parquet-label-sequence",
+            None,
+            "prompter",
+            "Clean English prompt",
+            labels=sequence,
+        )
+        self.assertTrue(_row_is_usable(candidate))
+        candidate["labels"] = [
+            {**entry, "value": 1.0 if entry["name"] == "pii" else entry["value"]}
+            for entry in sequence
+        ]
+        self.assertFalse(_row_is_usable(candidate))
+
     def test_actual_oasst_nested_label_schema_is_supported(self):
         nested = {
             name: {"value": 0.0, "count": 3}
