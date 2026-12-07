@@ -302,6 +302,27 @@ def _trace_loss(
     return total, metrics
 
 
+def _validate_resume_budget(
+    *,
+    step: int,
+    max_steps: int,
+    status: str,
+) -> None:
+    """Prevent a capped, incomplete cognitive run from being marked completed."""
+    if (
+        isinstance(step, bool) or not isinstance(step, int) or step < 0
+        or isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 0
+    ):
+        raise ValueError("resume step and max_steps must be non-negative integers")
+    if status not in ("training_in_progress", "completed"):
+        raise ValueError("cognitive resume status is not valid")
+    if status == "training_in_progress" and max_steps > 0 and step >= max_steps:
+        raise ValueError(
+            f"cognitive max_steps target {max_steps} was already reached at step {step}; "
+            "increase --max-steps or use 0 to finish the remaining epochs"
+        )
+
+
 def _validation_selection_score(
     metrics: dict[str, object],
     *,
@@ -653,6 +674,11 @@ def main() -> int:
                 torch.cuda.set_rng_state_all([item.cpu() for item in checkpoint["cuda_rng"]])
         if not 0 <= epoch <= args.epochs or not 0 <= trace_index <= len(train_traces):
             raise ValueError("cognitive checkpoint cursor is out of range")
+        _validate_resume_budget(
+            step=step,
+            max_steps=args.max_steps,
+            status=status.get("status"),
+        )
     elif args.resume and status_path.exists():
         raise ValueError("cognitive status exists but latest checkpoint is missing")
 
