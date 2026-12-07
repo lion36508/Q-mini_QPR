@@ -222,6 +222,30 @@ def _promote(model_dir: Path, training_dir: Path, stage: str) -> dict[str, objec
             "training_checkpoint_sha256": sha256_file(candidate_path),
             "promoted_utc": datetime.now(timezone.utc).isoformat(),
         }
+        if stage == "cognitive":
+            selection_score = status.get("best_validation_selection_score")
+            planner_loss = status.get("best_validation_planner_prediction_loss")
+            if selection_score is not None:
+                if (
+                    isinstance(selection_score, bool)
+                    or not isinstance(selection_score, (int, float))
+                    or not math.isfinite(float(selection_score))
+                ):
+                    raise ValueError("cognitive validation selection score is invalid")
+                stage_record["best_validation_selection_score"] = float(selection_score)
+            if planner_loss is not None:
+                if (
+                    isinstance(planner_loss, bool)
+                    or not isinstance(planner_loss, (int, float))
+                    or not math.isfinite(float(planner_loss))
+                    or float(planner_loss) < 0.0
+                ):
+                    raise ValueError("cognitive planner validation loss is invalid")
+                stage_record["best_validation_planner_prediction_loss"] = float(planner_loss)
+                stage_record["planner_training_enabled"] = True
+            else:
+                stage_record["planner_training_enabled"] = False
+
         training_history = list(previous_history) + [stage_record]
 
         promoted_payload = dict(initial_payload)
