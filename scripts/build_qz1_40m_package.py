@@ -299,6 +299,24 @@ def build_package(
         )
 
         copied = _copy_source_snapshot(package)
+        (package / "SOURCE_BUNDLE.md").write_text(
+            "# QZ1 Advanced source bundle\\n\\n"
+            "This directory contains the complete tracked QZ1 model/runtime source "
+            "and the matching training implementation used to build this package.\\n\\n"
+            "- `source_snapshot/src/qz1/`: model architecture, inference and runtime modules.\\n"
+            "- `source_snapshot/src/qz1_training/`: checkpoint, workspace, data and training support modules.\\n"
+            "- `source_snapshot/scripts/`: model builder, advanced integration, chat, data preparation and training entry points.\\n"
+            "- `source_snapshot/docs/`: architecture, model and training documentation.\\n"
+            "- `source_snapshot/pyproject.toml`: Python package metadata and optional dependencies.\\n\\n"
+            "No dataset files, optimizer state, training checkpoints, tests, simulator or "
+            "trained weights are included. The two model checkpoints in this package "
+            "are initialized FP32 weights, not trained weights.\\n\\n"
+            "To work from the source bundle, extract the model ZIP, change into "
+            "`source_snapshot/`, and install the appropriate project extras. "
+            "Training datasets and mutable checkpoints should be placed in a separate "
+            "training workspace, not inside this immutable model package.\\n",
+            encoding="utf-8",
+        )
         # The manifest lists hashes for every payload file except its own
         # self-referential hash and the checksum file. SHA256SUMS is then
         # generated over all payload files plus manifest.json itself.
