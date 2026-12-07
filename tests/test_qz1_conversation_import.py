@@ -68,7 +68,7 @@ class QZ1ConversationImportTests(unittest.TestCase):
             staged_validation = workspace / "data" / "curated-chat-validation.jsonl"
             before = (staged_train.read_bytes(), staged_validation.read_bytes())
 
-            with self.assertRaisesRegex(ValueError, "must be 'approved'"):
+            with self.assertRaisesRegex(ValueError, "must be approved"):
                 resolve_approved_conversation_splits(workspace)
 
             with patch.object(sys, "argv", ["prepare", *common, "--approval", "APPROVE"]):
