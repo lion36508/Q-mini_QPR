@@ -274,6 +274,78 @@ def audit_conversation_splits(
     }
 
 
+
+def resolve_approved_conversation_splits(
+    training_dir: Path,
+) -> tuple[Path, Path, str, str, dict[str, int]]:
+    """Resolve exactly one approved JSONL file for each conversation split.
+
+    The filenames are intentionally dataset-neutral so curated casual-chat
+    corpora can be used alongside the existing OASST1 importer. Provenance,
+    license, pinned revision, workspace containment and file hashes are still
+    checked by the same strict resolver used by the original OASST1 path.
+    """
+    workspace = Path(training_dir).expanduser()
+    if workspace.is_symlink():
+        raise ValueError("training workspace root must not be a symlink")
+    root = workspace.resolve()
+    data_link = root / "data"
+    if data_link.is_symlink() or not data_link.is_dir():
+        raise ValueError("training workspace data directory must be a real directory")
+    manifest_link = data_link / "dataset_manifest.json"
+    if manifest_link.is_symlink() or not manifest_link.is_file():
+        raise FileNotFoundError("conversation dataset manifest is missing or unsafe")
+    manifest = json.loads(manifest_link.read_text(encoding="utf-8"))
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("format") != "qz1-dataset-manifest-v1"
+        or manifest.get("status") != "approved"
+        or not isinstance(manifest.get("datasets"), list)
+    ):
+        raise ValueError("conversation dataset manifest must be approved before training")
+
+    selected: dict[str, dict] = {}
+    for split in ("train", "validation"):
+        matches = [
+            entry for entry in manifest["datasets"]
+            if isinstance(entry, dict)
+            and entry.get("split") == split
+            and isinstance(entry.get("file"), str)
+            and entry["file"].endswith(".jsonl")
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"conversation manifest must contain exactly one .jsonl file for {split}; "
+                f"found {len(matches)}"
+            )
+        selected[split] = matches[0]
+
+    train_entry = selected["train"]
+    validation_entry = selected["validation"]
+    for field in ("source", "license", "version"):
+        left = train_entry.get(field)
+        right = validation_entry.get(field)
+        if (
+            not isinstance(left, str) or not left.strip()
+            or not isinstance(right, str) or not right.strip()
+            or left != right
+        ):
+            raise ValueError(
+                f"conversation train/validation {field} must match and be non-empty"
+            )
+
+    train_path, train_digest = resolve_approved_dataset(
+        root, train_entry["file"], expected_split="train"
+    )
+    validation_path, validation_digest = resolve_approved_dataset(
+        root, validation_entry["file"], expected_split="validation"
+    )
+    if train_digest == validation_digest:
+        raise ValueError("conversation train and validation files must have different SHA-256 hashes")
+    counts = audit_conversation_splits(train_path, validation_path)
+    return train_path, validation_path, train_digest, validation_digest, counts
+
+
 def iter_batches(
     path: Path,
     tokenizer: ByteConversationTokenizer,
