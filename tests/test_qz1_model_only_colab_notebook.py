@@ -37,6 +37,8 @@ class QZ1ModelOnlyDriveNotebookTests(unittest.TestCase):
         clone = source.index('"git", "clone"')
         self.assertLess(mount, create)
         self.assertLess(create, clone)
+        self.assertIn("QZ1-Advanced-Fresh-Model-FullSource", source)
+        self.assertIn("preserved_legacy_root", source)
         self.assertIn("QZ1-Advanced-Fresh-Model", source)
         self.assertIn("QZ1-Advanced-40M-Model", source)
         self.assertIn("model_build_status.json", source)
