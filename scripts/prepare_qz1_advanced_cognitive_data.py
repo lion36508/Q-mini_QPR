@@ -173,6 +173,9 @@ def main() -> int:
             if (
                 len(rows) != 1
                 or rows[0].get("file") != filename
+                or rows[0].get("source") != args.source
+                or rows[0].get("license") != args.license
+                or rows[0].get("version") != args.revision
                 or rows[0].get("sha256") != digest
                 or target.is_symlink()
                 or not target.is_file()
