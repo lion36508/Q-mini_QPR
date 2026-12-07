@@ -32,6 +32,10 @@ from torch.nn import functional as F
 
 from qz1.advanced_brain_40m import load_qz1_advanced_package
 from qz1.conversation_tokenizer import ByteConversationTokenizer, IGNORE_INDEX
+from qz1_training.conversation_data import (
+    collate_conversations,
+    iter_conversation_jsonl,
+)
 from qz1.muon_5sym import Muon5Sym
 from qz1.package_integrity import sha256_file
 from qz1_training.workspace import (
@@ -388,6 +392,40 @@ def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
     evaluation_model.eval()
 
 
+def _reservoir_sample(items, sample_size: int, rng: random.Random):
+    """Choose a deterministic, bounded-memory uniform sample from a full stream."""
+    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size <= 0:
+        raise ValueError("sample_size must be a positive integer")
+    if not isinstance(rng, random.Random):
+        raise TypeError("rng must be an instance of random.Random")
+    reservoir = []
+    for seen, item in enumerate(items, start=1):
+        if len(reservoir) < sample_size:
+            reservoir.append(item)
+            continue
+        slot = rng.randrange(seen)
+        if slot < sample_size:
+            reservoir[slot] = item
+    return reservoir
+
+
+def _sample_validation_conversations(
+    validation_file: Path,
+    tokenizer: ByteConversationTokenizer,
+    *,
+    sample_size: int,
+    rng: random.Random,
+):
+    """Sample across the complete validation JSONL, not just its first rows."""
+    examples = iter_conversation_jsonl(
+        validation_file,
+        tokenizer,
+        assistant_only_loss=True,
+        max_conversation_tokens=32_768,
+    )
+    return _reservoir_sample(examples, sample_size, rng)
+
+
 def _validate(
     model,
     stage: str,
@@ -424,13 +462,17 @@ def _validate(
                 finally:
                     stream.close()
             else:
-                iterator = _make_conversation_batches(
-                    validation_file, tokenizer, batch_size=1,
-                    shuffle_seed=None, max_tokens=32_768,
+                # Reservoir sampling scans the complete held-out split while
+                # retaining only eval_batches examples. This avoids the old
+                # prefix bias from validating only the first N JSONL rows.
+                sampled = _sample_validation_conversations(
+                    validation_file,
+                    tokenizer,
+                    sample_size=eval_batches,
+                    rng=rng,
                 )
-                for index, batch in enumerate(iterator):
-                    if index >= eval_batches:
-                        break
+                for example in sampled:
+                    batch = collate_conversations([example])
                     loss, count = _loss_for_batch(
                         model, batch, device=device, chunk_size=chunk_size,
                         precision_dtype=precision_dtype,
@@ -735,10 +777,9 @@ def main() -> int:
                 ),
             })
         if step % args.eval_every == 0 or step == args.steps:
-            if args.stage == "pretrain":
-                validation_rng = random.Random(args.seed + 9_000_000 + step)
-            else:
-                validation_rng = random.Random(args.seed + step)
+            # Reuse one fixed held-out sample at every checkpoint so best-
+            # checkpoint comparisons are not dominated by sample noise.
+            validation_rng = random.Random(args.seed + 9_000_000)
             _sync_cpu_evaluator(model, cpu_evaluation_model)
             metrics = _validate(
                 cpu_evaluation_model, args.stage, device=torch.device("cpu"),
