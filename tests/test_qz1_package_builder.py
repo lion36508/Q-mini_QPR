@@ -67,6 +67,7 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 "tokenizer.json",
                 "manifest.json",
                 "MODEL_CARD.md",
+                "SOURCE_BUNDLE.md",
                 "SHA256SUMS",
                 "source_snapshot/src/qz1/brain_memory_40m.py",
                 "source_snapshot/src/qz1/package_integrity.py",
@@ -120,6 +121,9 @@ class QZ1PackageBuilderTests(unittest.TestCase):
             self.assertFalse(manifest["source_bundle"]["includes_training_checkpoints"])
             self.assertFalse(manifest["source_bundle"]["includes_environment_or_simulator"])
             self.assertFalse(manifest["source_bundle"]["includes_tests"])
+            source_guide = (folder / "SOURCE_BUNDLE.md").read_text(encoding="utf-8")
+            self.assertIn("source_snapshot/src/qz1_training/", source_guide)
+            self.assertIn("initialized FP32 weights, not trained weights", source_guide)
 
             checkpoint = torch.load(
                 folder / "initial_checkpoint.pt",
