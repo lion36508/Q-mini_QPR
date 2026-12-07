@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK_PATH = ROOT / "colab" / "QZ1-Advanced-Fresh-Model-Drive.ipynb"
-EXPECTED_SOURCE_COMMIT = "e322587aeef9fd312b1db4cc762a10e97c9578c9"
+EXPECTED_SOURCE_COMMIT = "428bc8b3ef633fd84f9b68ac41cfe2a024fe8fba"
 
 
 class QZ1FreshColabNotebookTests(unittest.TestCase):
