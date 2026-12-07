@@ -371,7 +371,10 @@ def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
 
 
 @torch.no_grad()
-def _evaluate(model, traces, *, device, precision_dtype, language_weight, planner_weight):
+def _evaluate(
+    model, traces, *, device, precision_dtype, language_weight,
+    planner_weight: float = 0.0,
+):
     was_training = model.training
     model.eval()
     totals = {}
