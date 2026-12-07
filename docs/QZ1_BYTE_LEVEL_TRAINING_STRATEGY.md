@@ -55,9 +55,13 @@ The importer refuses to silently mix custom chat data with an existing OASST1 ma
 
 ### Stage 2 — verified controller and Exact ALU traces
 
-The advanced cognitive-trace trainer is separate from language-only SFT. It consumes verified THINK/CALL_ALU/EMIT traces, executes/validates ALU operations independently, and trains controller decisions and exact-result feedback. This stage requires its own trace train/validation provenance, verifier checks and evaluation gates. Training ordinary chat text does **not** automatically teach the ALU, planner, or tool-use controller.
+The advanced cognitive-trace trainer is separate from language-only SFT. It consumes verified THINK/CALL_ALU/EMIT traces, executes/validates ALU operations independently, and trains controller decisions and exact-result feedback. The new `scripts/prepare_qz1_advanced_cognitive_data.py` importer validates every source record with both the QZ1 ExactScratchpad and an independent Python integer/Fraction oracle before staging. It records its own `cognitive_dataset_manifest.json`, so it does not overwrite the Stage-1 conversation manifest. It rejects incorrect expected results, unsupported operations, invalid registers, duplicates and train/validation leakage. The manifest remains pending review by default.
 
-Require exact output match, command/opcode/register accuracy, invalid-command rejection, bounded tool-call behavior and held-out arithmetic-template evaluation. The ExactScratchpad's deterministic arithmetic is a runtime component; a language loss alone cannot certify arithmetic accuracy.
+The trace schema contains `input_ids`, optional exact `initial_registers`, and token-aligned `actions`. A `CALL_ALU` record supplies `opcode`, `src1`, `src2`, `dst`, and `expected_result`; rational values use integer numerator/denominator pairs. Floating-point targets are rejected.
+
+After Stage 0 and Stage 1 have been promoted, `scripts/train_qz1_advanced_cognitive_traces.py` can train the controller and exact-number feedback encoder (language/backbone frozen by default). Checkpoints remain in the training workspace. Inspect held-out controller accuracy, then explicitly promote with `scripts/promote_qz1_advanced_checkpoint.py --stage cognitive`. Training ordinary chat text does **not** automatically teach the ALU, planner, or tool-use controller.
+
+Require exact output match, command/opcode/register accuracy, invalid-command rejection, bounded tool-call behavior and held-out arithmetic-template evaluation. The ExactScratchpad's deterministic arithmetic is a runtime component; a language loss alone cannot certify arithmetic accuracy. Verifying labels before training is not a guarantee that the learned controller will always choose the correct action at inference.
 
 ### Stage 3 and consolidation
 
