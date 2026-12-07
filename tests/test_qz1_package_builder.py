@@ -87,33 +87,39 @@ class QZ1PackageBuilderTests(unittest.TestCase):
 
             self.assertFalse((folder / "training_config.json").exists())
             self.assertFalse((folder / "data").exists())
-            self.assertFalse((folder / "source_snapshot" / "src" / "qz1_training").exists())
-            self.assertFalse(
-                (folder / "source_snapshot" / "scripts" / "train_qz1_40m_conversations.py").exists()
-            )
-            self.assertFalse(
-                (folder / "source_snapshot" / "scripts" / "chat_qz1_40m.py").exists()
-            )
-            self.assertFalse((folder / "source_snapshot" / "tests").exists())
-            self.assertFalse((folder / "source_snapshot" / "docs").exists())
-            self.assertFalse((folder / "source_snapshot" / "scripts").exists())
-            self.assertFalse((folder / "source_snapshot" / "README.md").exists())
-            self.assertFalse((folder / "source_snapshot" / "pyproject.toml").exists())
-            self.assertFalse((folder / "source_snapshot" / "src" / "qmini").exists())
-            for training_source in (
-                "training.py",
-                "cognitive_training.py",
-                "data.py",
-                "tokenizer.py",
-                "conversation_data.py",
-                "conversation_training.py",
+            source_root = folder / "source_snapshot"
+            for relative in (
+                "src/qz1/advanced_brain_40m.py",
+                "src/qz1/advanced_generation_40m.py",
+                "src/qz1/brain_memory_40m.py",
+                "src/qz1/training.py",
+                "src/qz1/conversation_training.py",
+                "src/qz1_training/workspace.py",
+                "src/qz1_training/checkpoints.py",
+                "scripts/build_qz1_40m_package.py",
+                "scripts/upgrade_qz1_40m_advanced_package.py",
+                "scripts/run_qz1_advanced_language_pipeline.py",
+                "scripts/train_qz1_advanced_language.py",
+                "scripts/import_tinystories_english.py",
+                "docs/QZ1_ADVANCED_FRESH_COLAB.md",
+                "README.md",
+                "LICENSE",
+                "pyproject.toml",
             ):
-                self.assertFalse(
-                    (folder / "source_snapshot" / "src" / "qz1" / training_source).exists(),
-                    training_source,
-                )
+                with self.subTest(source=relative):
+                    self.assertTrue((source_root / relative).is_file())
+            self.assertFalse((source_root / "tests").exists())
+            self.assertFalse((source_root / "src" / "qmini").exists())
+            self.assertFalse((source_root / "src" / "qz1_simulation").exists())
             self.assertFalse(manifest["training_system"]["included"])
+            self.assertTrue(manifest["training_system"]["source_code_included"])
             self.assertEqual(manifest["training_system"]["framework"], "PyTorch")
+            self.assertTrue(manifest["source_bundle"]["includes_training_code"])
+            self.assertFalse(manifest["source_bundle"]["includes_datasets"])
+            self.assertFalse(manifest["source_bundle"]["includes_optimizer_state"])
+            self.assertFalse(manifest["source_bundle"]["includes_training_checkpoints"])
+            self.assertFalse(manifest["source_bundle"]["includes_environment_or_simulator"])
+            self.assertFalse(manifest["source_bundle"]["includes_tests"])
 
             checkpoint = torch.load(
                 folder / "initial_checkpoint.pt",
