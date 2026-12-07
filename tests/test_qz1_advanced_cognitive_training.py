@@ -104,6 +104,22 @@ class QZ1AdvancedCognitiveTrainingTests(unittest.TestCase):
         loss.backward()
         self.assertIsNone(planner.weight.grad)
 
+    def test_resume_rejects_an_already_exhausted_incomplete_step_budget(self):
+        cognitive._validate_resume_budget(
+            step=40, max_steps=50, status="training_in_progress"
+        )
+        cognitive._validate_resume_budget(
+            step=50, max_steps=50, status="completed"
+        )
+        with self.assertRaisesRegex(ValueError, "increase --max-steps"):
+            cognitive._validate_resume_budget(
+                step=50, max_steps=50, status="training_in_progress"
+            )
+        with self.assertRaisesRegex(ValueError, "non-negative integers"):
+            cognitive._validate_resume_budget(
+                step=True, max_steps=50, status="training_in_progress"
+            )
+
     def test_planner_checkpoint_selection_uses_controller_accuracy_and_prediction_loss(self):
         metrics = {
             "macro_field_accuracy": 0.8,
