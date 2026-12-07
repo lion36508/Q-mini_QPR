@@ -96,3 +96,52 @@ The builder creates/reuses only the fresh Drive paths above and verifies their i
 - Hoffmann et al., [Training Compute-Optimal Large Language Models](https://arxiv.org/abs/2203.15556), 2022.
 - Eldan & Li, [TinyStories](https://arxiv.org/abs/2305.07759), 2023.
 - [TinyStories dataset card](https://huggingface.co/datasets/roneneldan/TinyStories).
+
+
+## Stage 2 — independently verified Exact-ALU/controller training
+
+Stage 2 is separate from language training. It is only allowed after Stage 0 and Stage 1 have been promoted into the fresh Advanced package. The advanced trainer freezes the language/recurrent backbone by default and trains the controller and exact-number feedback encoder; full-backbone training is an explicit opt-in.
+
+Prepare source JSONL files outside the workspace under `datasets/cognitive/`. Each line requires model-tokenized `input_ids`, optional `initial_registers`, and token-aligned `actions`. A `CALL_ALU` action includes `opcode`, `src1`, `src2`, `dst`, and an exact `expected_result`. Example:
+
+```json
+{"input_ids":[257,259,266,262,267,259,263,268,65],"initial_registers":[3,4],"actions":[{"position":2,"action":"THINK"},{"position":4,"action":"CALL_ALU","opcode":"ADD","src1":0,"src2":1,"dst":2,"expected_result":7},{"position":7,"action":"EMIT"}]}
+```
+
+Fractions use exact JSON objects such as `{"numerator":1,"denominator":3}`; floating-point numbers are rejected as exact targets. The importer independently runs each ALU event through both the QZ1 ExactScratchpad and a Python integer/Fraction oracle. It rejects any wrong expected result, unsupported opcode, invalid register, duplicate trace or train/validation leakage. This verifies the labels before training; it does not guarantee the model always decides correctly at inference time.
+
+First stage the traces (pending review):
+
+```bash
+python scripts/prepare_qz1_advanced_cognitive_data.py \
+  --train-jsonl /path/to/cognitive-train.jsonl \
+  --validation-jsonl /path/to/cognitive-validation.jsonl \
+  --training-dir /path/to/QZ1-Advanced-Training \
+  --source "Exact cognitive trace corpus name and URL" \
+  --license "Exact license identifier" \
+  --revision "Immutable trace dataset revision"
+```
+
+Inspect the source, license, sample data and manifest. Then rerun the exact command with `--approval APPROVE`. Stage-2 provenance is stored separately in `data/cognitive_dataset_manifest.json`, so it does not replace the Stage-1 conversation manifest.
+
+After Stage-1 promotion, run the optional GPU trainer:
+
+```bash
+python scripts/train_qz1_advanced_cognitive_traces.py \
+  --model-package /path/to/QZ1-Advanced-40M-Model \
+  --training-dir /path/to/QZ1-Advanced-Training \
+  --train-jsonl qz1-cognitive-train.jsonl \
+  --validation-jsonl qz1-cognitive-validation.jsonl \
+  --device cuda --precision auto --optimizer adamw --epochs 5 --max-steps 0
+```
+
+It writes its resumable checkpoints under `checkpoints/advanced/` and does not change the model package during training. Inspect `advanced_cognitive_status.json` and held-out controller accuracy. Only then promote the best checkpoint:
+
+```bash
+python scripts/promote_qz1_advanced_checkpoint.py \
+  --model-package /path/to/QZ1-Advanced-40M-Model \
+  --training-dir /path/to/QZ1-Advanced-Training \
+  --stage cognitive
+```
+
+Promotion makes a backup and updates only the new Advanced package/workspace binding. Never treat a successful verifier/import as evidence that the neural controller has learned reliable tool selection; test held-out traces and real inference behavior separately.
