@@ -90,6 +90,7 @@ class QZ1AdvancedCognitiveImportTests(unittest.TestCase):
             manifest_path = data / "cognitive_dataset_manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["status"], "pending_review")
+            self.assertEqual(manifest["revision"], "immutable-trace-revision")
             self.assertEqual(manifest["datasets"][0]["verified_alu_calls"], 2)
             staged_train = data / importer.TRAIN_NAME
             staged_validation = data / importer.VALIDATION_NAME
