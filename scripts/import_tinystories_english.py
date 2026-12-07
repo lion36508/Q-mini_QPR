@@ -157,6 +157,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--training-dir", type=Path, required=True)
     parser.add_argument("--dataset-dir", type=Path, required=True)
+    parser.add_argument(
+        "--approval", choices=("pending", "APPROVE"), default="pending",
+        help="APPROVE only after manually checking the dataset license, source and samples",
+    )
     args = parser.parse_args()
 
     training_dir = args.training_dir.expanduser().resolve()
@@ -173,6 +177,13 @@ def main() -> int:
     )
     existing = _existing_preparation(output_dir, train_digest, validation_digest)
     if existing is not None:
+        if args.approval == "APPROVE" and existing.get("status") != "approved":
+            existing["status"] = "approved"
+            existing["approval_note"] = (
+                "Explicitly approved by the caller after manual review of source, "
+                "license, terms, samples, provenance and train/validation split."
+            )
+            _atomic_json(output_dir / "pretraining_manifest.json", existing)
         print(json.dumps({
             "status": existing.get("status"),
             "source": existing.get("source"),
@@ -181,7 +192,11 @@ def main() -> int:
             "train_bytes": existing.get("train_tokens"),
             "validation_bytes": existing.get("validation_tokens"),
             "output_dir": str(output_dir),
-            "action": "verified_existing_preparation_no_overwrite",
+            "action": (
+                "approved_existing_preparation_without_overwriting_data"
+                if args.approval == "APPROVE"
+                else "verified_existing_preparation_no_overwrite"
+            ),
         }, indent=2, sort_keys=True))
         return 0
 
@@ -202,11 +217,12 @@ def main() -> int:
 
     manifest = {
         "format": "qz1-byte-pretraining-manifest-v1",
-        "status": "pending_review",
+        "status": "approved" if args.approval == "APPROVE" else "pending_review",
         "source": f"https://huggingface.co/datasets/{DATASET_ID}",
         "license": DATASET_LICENSE,
         "revision": DATASET_REVISION,
         "encoding": "UTF-8 raw byte IDs 0..255; one model token per UTF-8 byte; no BPE",
+        "token_unit": "utf8_byte",
         "vocab_size": 272,
         "train_file": "train.bin",
         "train_tokens": train_bytes,
@@ -219,14 +235,16 @@ def main() -> int:
             __import__("datetime").timezone.utc
         ).isoformat(),
         "approval_note": (
-            "Pending manual review. TinyStoriesV2 GPT-4-only contains synthetic "
+            "Explicitly approved by caller after review."
+            if args.approval == "APPROVE"
+            else "Pending manual review. TinyStoriesV2 GPT-4-only contains synthetic "
             "short stories and declares CDLA-Sharing-1.0. Review license, source, "
             "samples, data-use terms and split hashes before explicit approval."
         ),
     }
     _atomic_json(output_dir / "pretraining_manifest.json", manifest)
     print(json.dumps({
-        "status": "pending_review",
+        "status": manifest["status"],
         "dataset": DATASET_ID,
         "revision": DATASET_REVISION,
         "license": DATASET_LICENSE,
@@ -237,9 +255,11 @@ def main() -> int:
         "train_stream_sha256": train_stream_hash,
         "validation_stream_sha256": validation_stream_hash,
         "output_dir": str(output_dir),
-        "action": "prepared_but_not_approved",
+        "action": "prepared",
     }, indent=2, sort_keys=True))
-    print("Inspect source files and samples, review the license, then explicitly approve the manifest.")
+    if manifest["status"] != "approved":
+        print("Inspect source files and samples, review the license, then rerun with --approval APPROVE.")
+
     return 0
 
 
