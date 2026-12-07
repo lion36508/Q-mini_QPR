@@ -49,7 +49,7 @@ def _tracked_source_files(root: Path) -> list[Path]:
         )
         relative_paths = [
             item.decode("utf-8")
-            for item in result.stdout.split(b"\\0")
+            for item in result.stdout.split(b"\0")
             if item
         ]
     except (OSError, subprocess.CalledProcessError):
@@ -294,7 +294,7 @@ def build_package(
             "src/qz1, src/qz1_training, QZ1 build/training/import scripts, project "
             "metadata and engineering documentation. No datasets, optimizer state, "
             "reports or training checkpoints are bundled. Those mutable training "
-            "artifacts live in the separate PyTorch training workspace.\\n",
+            "artifacts live in the separate PyTorch training workspace.\n",
             encoding="utf-8",
         )
 
