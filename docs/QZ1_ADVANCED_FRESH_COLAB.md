@@ -1,74 +1,98 @@
 # QZ1 Advanced Fresh Model — Google Colab + Drive
 
-## Purpose
+## Purpose and isolation
 
 This workflow creates a **new** QZ1 Advanced Brain v2 package in a separate Google Drive root:
 
 - Model: `MyDrive/QZ1-Advanced-Fresh-Model/model/QZ1-Advanced-40M-Model`
 - Training workspace: `MyDrive/QZ1-Advanced-Fresh-Model/training/QZ1-Advanced-Training`
+- Raw source datasets: `MyDrive/QZ1-Advanced-Fresh-Model/datasets/`
 
-It does not modify the existing `QZ1-40M`, Q-Mini light, or 5B folders.
+It does not modify the existing `QZ1-40M`, Q-Mini light, or 5B folders. The model package is immutable during training; optimizer state, checkpoints, dataset manifests and reports live in the separate training workspace.
 
-## What the build cell does
+## Model size and status
 
-1. Mounts Google Drive.
-2. Checks out the exact source commit `c03d3886188377dd35f44c32ad92f4761d103d8b`.
-3. Installs the local package without replacing Colab's installed CUDA-enabled PyTorch.
-4. Runs focused Advanced Brain / generation / pipeline tests.
-5. Builds the base Brain+Memory package on CPU if absent.
-6. Initializes a separate training workspace if absent.
-7. Integrates the Advanced Brain v2 wrapper, verifies package hashes and workspace binding, and runs a CPU generation smoke test.
+The base Brain+Memory model has 39,989,240 parameters. The Advanced wrapper adds trainable memory/planning and sensor-adapter parameters; read the final measured parameter count from `advanced_config.json` and the package manifest (the current build is about 44.2M parameters). Do not call it an exactly-40M total model.
 
-The advanced model contains causal byte-patch features, sparse-bank delta memory, multi-pole memory, Hopfield episodic retrieval, ACC-style conflict monitoring, and bounded latent planning. The image/audio encoders are initialized adapters; they are **not pretrained perception systems**.
+The package begins with initialized weights and status `initialized_not_trained`. The CPU generation smoke test checks code paths only; it does not demonstrate useful language ability. Image/audio adapters are initialized, not pretrained perception systems.
 
-## Model size and training status
+## Actual QZ1 token units
 
-The base Brain+Memory package has 39,989,240 parameters. The Advanced wrapper adds trainable components, so the final count is read from `advanced_config.json` rather than incorrectly described as a 40M-total model.
+The language tokenizer has 272 IDs: ordinary UTF-8 bytes 0–255 plus 16 structural/control IDs. **One UTF-8 byte is one model token**. This is not BPE, so a 3.5–4 bytes/BPE-token conversion does not apply.
 
-The package is created with initialized weights and status `initialized_not_trained`. No pretrained or trained weights are supplied. The CPU smoke test validates code and generation paths only; it does not demonstrate useful language ability.
+Stage-0 data reports the unique size of its approved `train.bin` byte stream separately from the training byte-token exposures. The trainer samples random windows with replacement, so:
 
-## Data and training
-
-- OASST1 import cell downloads the publisher's dataset at a pinned revision and applies the repository's English / reviewed / non-synthetic / safety filtering. It creates a `pending_review` manifest by default.
-- For raw-text Stage 0, put licensed UTF-8 `.txt` files in separate train and validation Drive folders, then call `scripts/prepare_qz1_english_pretraining.py` with exact source, license and revision strings. Its default manifest is pending review.
-- Manually inspect provenance, licenses, sample content, hashes and train/validation separation. Only then use the explicit approval flag.
-- The last Colab cell starts/resumes Stage 0 and Stage 1 only after both manifests are approved. It requires CUDA, records checkpoints/reports in the separate Drive workspace and promotes checkpoints only after held-out validation.
-
-The default targets (100,000 pretraining steps and 5,000 conversation steps) are substantial. Edit them only after measuring the first runs. Colab may disconnect; repeat the same cell to resume authenticated checkpoints. Keep a copy of original data and ensure that its license permits this use.
-
-## Colab limits
-
-Select **Runtime → Change runtime type → GPU** before training. Colab does not guarantee a specific GPU model or uninterrupted session availability. TPU is not enabled in this project workflow.
-
-
-## Exact data preparation commands
-
-Stage 0 input folders:
-
-- `MyDrive/QZ1-Advanced-Fresh-Model/datasets/pretraining/train/`
-- `MyDrive/QZ1-Advanced-Fresh-Model/datasets/pretraining/validation/`
-
-First create a pending manifest:
-
-```bash
-python scripts/prepare_qz1_english_pretraining.py \
-  --train-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/datasets/pretraining/train \
-  --validation-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/datasets/pretraining/validation \
-  --output-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/training/QZ1-Advanced-Training/data/english_pretraining \
-  --source "Exact dataset name and URL" \
-  --license "Exact license identifier" \
-  --revision "Exact immutable dataset revision"
+```text
+training_byte_tokens_seen = optimizer_steps × batch_size × sequence_length
 ```
 
-Only after verifying the exact source/license, source files, hashes and disjoint splits, rerun with `--approval APPROVE`.
+This exposure count may revisit the same bytes. It is not the number of unique bytes in the corpus. For the pilot defaults (100,000 steps, batch 4, sequence length 512), the total is 204,800,000 byte-token exposures. The trainer now logs `training_byte_tokens_seen`, `pretraining_train_corpus_bytes`, `pretraining_token_unit=utf8_byte`, and `byte_tokens_seen_per_parameter`.
 
-The OASST1 import cell resolves the dataset revision to an immutable commit and deliberately leaves it pending. Review `oasst1_import_report.json` and sample JSONL records, then approve that exact revision:
+The often-quoted ~20 tokens per parameter is only an empirical compute-optimal planning heuristic from Chinchilla's Transformer experiments, not a universal minimum or QZ1 performance guarantee. See [QZ1 byte-level training strategy](QZ1_BYTE_LEVEL_TRAINING_STRATEGY.md) for the limitations and calculations. Do not infer an intelligence percentage, spelling percentage or chat score from token counts.
+
+## Data choices
+
+Choose one approved pair for each stage. Every training dataset must have a separate train and validation split with source, license, immutable revision and file hashes.
+
+### Stage 0 — raw English text
+
+You can supply your own legally usable UTF-8 `.txt` files under separate train and validation folders and use `scripts/prepare_qz1_english_pretraining.py`, or run the optional pinned TinyStories importer:
 
 ```bash
-python scripts/import_oasst1_english.py \
+python scripts/import_tinystories_english.py \
   --training-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/training/QZ1-Advanced-Training \
-  --revision "EXACT_COMMIT_FROM_oasst1_import_report.json" \
-  --approve --overwrite
+  --dataset-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/datasets/tinystories
 ```
 
-Do not approve a corpus whose license, provenance, privacy or content you have not checked.
+TinyStories is a narrow synthetic short-story corpus, not a human casual-chat dataset. Its published paper's token count uses its own tokenizer; do not copy that number into QZ1's raw-byte metric. The importer verifies the pinned source revision and SHA-256 values and emits raw UTF-8 byte streams. Its default status is `pending_review`. Inspect source/license/terms, file hashes and sample content before rerunning with `--approval APPROVE`. The approval flag is a reviewer assertion, not a license or safety check.
+
+### Stage 1 — conversation fine-tuning
+
+The optional OASST1 importer downloads a pinned English human-conversation subset, filters it according to its existing rules and leaves the manifest pending review. Alternatively, use your own reviewed casual-chat train/validation JSONL files. Each line is one conversation:
+
+```json
+{"messages":[
+  {"role":"user","content":"Hi, how are you?"},
+  {"role":"assistant","content":"I'm doing well, thanks. How are you?"}
+]}
+```
+
+Place the files in Drive, for example:
+- `MyDrive/QZ1-Advanced-Fresh-Model/datasets/conversations/train.jsonl`
+- `MyDrive/QZ1-Advanced-Fresh-Model/datasets/conversations/validation.jsonl`
+
+Then prepare them with the exact provenance details:
+
+```bash
+python scripts/prepare_qz1_conversation_data.py \
+  --train-jsonl /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/datasets/conversations/train.jsonl \
+  --validation-jsonl /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/datasets/conversations/validation.jsonl \
+  --training-dir /content/drive/MyDrive/QZ1-Advanced-Fresh-Model/training/QZ1-Advanced-Training \
+  --source "Exact corpus name and source URL" \
+  --license "Exact license identifier" \
+  --revision "Immutable dataset revision"
+```
+
+Review the input/output samples, privacy/PII, rights, safety and data provenance; rerun the same command with `--approval APPROVE`. The second run rechecks exact hashes and approves the staged manifest without rewriting the JSONL files. The custom importer validates message schema, assistant supervision, duplicates and train/validation overlap, but does not automatically detect or remove PII or unsafe material.
+
+**Use either OASST1 or the custom conversation importer in a training workspace, not both.** The current resolver intentionally requires exactly one JSONL file for each split; it refuses to silently mix datasets.
+
+## Training stages and controls
+
+- **Stage 0:** causal next-byte language-model pretraining on approved raw English byte streams.
+- **Stage 1:** assistant-only next-token supervised fine-tuning on approved multi-turn conversation JSONL. User messages are context; assistant content is supervised.
+- **Cognitive trace stage:** separate `scripts/train_qz1_advanced_cognitive_traces.py`, only after conversation training has been promoted. It verifies THINK/CALL_ALU/EMIT traces and trains controller/Exact ALU feedback heads. Ordinary language SFT by itself does not train or certify the Exact ALU, planner or tool controller.
+
+The Stage-0 and Stage-1 pipeline records held-out validation metrics and resumable checkpoints in Drive and promotes completed best checkpoints after checks. The notebook default is a 100,000-step Stage-0 pilot and 5,000-step Stage-1 run; measure throughput, GPU memory and validation behavior before choosing a larger budget. Stage-0 uses random windows with replacement, so increasing steps increases exposure, not unique corpus size.
+
+The last Colab cell is disabled by default (`RUN_GPU_TRAINING = False`). After both dataset manifests have been reviewed and approved, select a CUDA GPU runtime and explicitly enable it. CPU-only PyTorch can build/check the package but is not a practical full neural training target. The script explicitly requests CUDA; a CPU runtime will not silently start a long run. The current notebook does not enable TPU.
+
+## Existing files and resume behavior
+
+The builder creates/reuses only the fresh Drive paths above and verifies their integrity. Never delete a workspace to "fix" a training issue. If a run stops before completion, rerun the same training cell: the status/checkpoint hash, model hash, tokenizer fingerprint, dataset fingerprint, optimizer and precision are checked before resume. A completed/promoted stage is not silently retrained in place. Keep the source datasets and a backup of the Drive training workspace.
+
+## References
+
+- Hoffmann et al., [Training Compute-Optimal Large Language Models](https://arxiv.org/abs/2203.15556), 2022.
+- Eldan & Li, [TinyStories](https://arxiv.org/abs/2305.07759), 2023.
+- [TinyStories dataset card](https://huggingface.co/datasets/roneneldan/TinyStories).
