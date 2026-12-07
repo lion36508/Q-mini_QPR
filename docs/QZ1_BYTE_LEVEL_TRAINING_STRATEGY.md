@@ -49,7 +49,7 @@ A dataset-neutral importer now accepts your own train/validation JSONL pair. Eac
 ]}
 ```
 
-The importer validates the real QZ1 message tokenizer schema, strict UTF-8/JSONL, non-empty assistant supervision, unique conversations and train/validation leakage. It records exact source, license, immutable revision, SHA-256 and split. It does **not** automatically detect or remove private data, PII, unsafe content or copyright problems; review and sanitize the corpus before approval. By default the manifest is `pending_review`; `--approval APPROVE` is an explicit reviewer assertion, not an automatic quality check.
+The importer validates the real QZ1 message tokenizer schema, strict UTF-8/JSONL, non-empty assistant supervision, unique conversations and train/validation leakage. It records exact source, license, immutable revision, SHA-256 and split. The trainer selects a fixed-seed reservoir sample across the complete validation JSONL at each checkpoint, rather than always evaluating the first rows. The same held-out sample is reused for checkpoint comparisons; the configured evaluation sample size is a bounded checkpoint-selection proxy, not a substitute for a final full-split benchmark.  It does **not** automatically detect or remove private data, PII, unsafe content or copyright problems; review and sanitize the corpus before approval. By default the manifest is `pending_review`; `--approval APPROVE` is an explicit reviewer assertion, not an automatic quality check.
 
 The importer refuses to silently mix custom chat data with an existing OASST1 manifest. Choose one dataset pair for a workspace, or prepare a separately audited combined corpus and manifest.
 
