@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from qz1.conversation_tokenizer import ByteConversationTokenizer  # noqa: E402
-from train_qz1_40m_conversations import audit_conversation_splits  # noqa: E402
+from qz1_training.conversation_audit import audit_conversation_splits  # noqa: E402
 
 
 def _sha256(path: Path) -> str:
