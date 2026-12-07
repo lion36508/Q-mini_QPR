@@ -141,6 +141,9 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
                 "source": "test corpus",
                 "license": "CC0-1.0",
                 "revision": "test-sha",
+                "encoding": "UTF-8 raw byte IDs 0..255; one byte per token",
+                "token_unit": "utf8_byte",
+                "vocab_size": 272,
                 "train_file": "train.bin",
                 "train_tokens": train.stat().st_size,
                 "train_sha256": train_sha,
@@ -153,6 +156,11 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             self.assertEqual(result[0], train)
             self.assertEqual(result[1], validation)
             self.assertEqual(len(result[2]), 64)
+            manifest["token_unit"] = "bpe"
+            (root / "pretraining_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "raw UTF-8 byte"):
+                trainer._pretraining_data(Path(temporary))
+            manifest["token_unit"] = "utf8_byte"
             manifest["status"] = "pending_review"
             (root / "pretraining_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with self.assertRaises(ValueError):
