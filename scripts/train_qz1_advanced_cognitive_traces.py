@@ -207,7 +207,14 @@ def _forward_trace(
     return outputs
 
 
-def _trace_loss(outputs, trace: VerifiedCognitiveTrace, *, device: torch.device, language_weight: float):
+def _trace_loss(
+    outputs,
+    trace: VerifiedCognitiveTrace,
+    *,
+    device: torch.device,
+    language_weight: float,
+    planner_weight: float = 0.0,
+):
     controls = [item.control for item in outputs]
     action_logits = torch.cat([item.action_logits for item in controls], dim=1)
     opcode_logits = torch.cat([item.opcode_logits for item in controls], dim=1)
@@ -260,11 +267,35 @@ def _trace_loss(outputs, trace: VerifiedCognitiveTrace, *, device: torch.device,
     else:
         language_loss = language_logits.sum() * 0.0
     action_total = losses["action"] + losses["opcode"] + losses["src1"] + losses["src2"] + losses["dst"]
-    total = action_total + language_weight * language_loss
+    if planner_weight > 0:
+        if len(outputs) < 2:
+            raise ValueError("planner prediction requires a prefix and a later trace segment")
+        future_target = outputs[-1].hidden_states[:, -1, :].detach().float()
+        planner_predictions = [
+            item.plan.plan_state.float() for item in outputs[:-1]
+        ]
+        planner_loss = torch.stack([
+            F.smooth_l1_loss(prediction, future_target.expand_as(prediction))
+            for prediction in planner_predictions
+        ]).mean()
+        planner_cosine = torch.stack([
+            F.cosine_similarity(prediction, future_target, dim=-1).mean()
+            for prediction in planner_predictions
+        ]).mean()
+    else:
+        planner_loss = outputs[-1].hidden_states.sum() * 0.0
+        planner_cosine = planner_loss.detach()
+    total = (
+        action_total
+        + language_weight * language_loss
+        + planner_weight * planner_loss
+    )
     metrics["action_loss"] = float(losses["action"].detach().cpu())
     metrics["opcode_loss"] = float(losses["opcode"].detach().cpu())
     metrics["register_loss"] = float((losses["src1"] + losses["src2"] + losses["dst"]).detach().cpu())
     metrics["language_loss"] = float(language_loss.detach().cpu())
+    metrics["planner_prediction_loss"] = float(planner_loss.detach().cpu())
+    metrics["planner_prediction_cosine"] = float(planner_cosine.detach().cpu())
     metrics["supervised_actions"] = metrics["action_count"]
     metrics["verified_alu_calls"] = len(trace.alu_events)
     metrics["trace_fingerprint"] = trace.fingerprint
@@ -283,7 +314,7 @@ def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
 
 
 @torch.no_grad()
-def _evaluate(model, traces, *, device, precision_dtype, language_weight):
+def _evaluate(model, traces, *, device, precision_dtype, language_weight, planner_weight):
     was_training = model.training
     model.eval()
     totals = {}
@@ -294,12 +325,15 @@ def _evaluate(model, traces, *, device, precision_dtype, language_weight):
                 model, trace, device=device, precision_dtype=precision_dtype
             )
             loss, metrics = _trace_loss(
-                outputs, trace, device=device, language_weight=language_weight
+                outputs, trace, device=device, language_weight=language_weight,
+                planner_weight=planner_weight,
             )
             loss_sum += float(loss.detach().cpu())
             for name in ("action", "opcode", "src1", "src2", "dst"):
                 for key in (f"{name}_count", f"{name}_correct"):
                     totals[key] = totals.get(key, 0) + metrics[key]
+            for key in ("planner_prediction_loss", "planner_prediction_cosine"):
+                totals[key] = totals.get(key, 0.0) + metrics[key]
     finally:
         model.train(was_training)
     fields = {}
@@ -317,6 +351,12 @@ def _evaluate(model, traces, *, device, precision_dtype, language_weight):
         raise ValueError("cognitive validation traces contain no controller labels")
     fields["macro_field_accuracy"] = correct_total / count_total
     fields["mean_trace_loss"] = loss_sum / len(traces)
+    fields["mean_planner_prediction_loss"] = (
+        totals.get("planner_prediction_loss", 0.0) / len(traces)
+    )
+    fields["mean_planner_prediction_cosine"] = (
+        totals.get("planner_prediction_cosine", 0.0) / len(traces)
+    )
     fields["validation_traces"] = len(traces)
     return fields
 
@@ -348,6 +388,9 @@ def main() -> int:
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--language-loss-weight", type=float, default=0.0)
+    parser.add_argument("--train-planner", action="store_true",
+                        help="train the bounded means-ends planner using future-state prediction on verified traces")
+    parser.add_argument("--planner-loss-weight", type=float, default=0.1)
     parser.add_argument("--max-trace-tokens", type=int, default=32768)
     parser.add_argument("--seed", type=int, default=8841)
     parser.add_argument("--resume", action="store_true")
@@ -360,12 +403,16 @@ def main() -> int:
             raise ValueError(f"{name} must be a positive integer")
     if isinstance(args.max_steps, bool) or not isinstance(args.max_steps, int) or args.max_steps < 0:
         raise ValueError("max_steps must be a non-negative integer")
-    for name in ("learning_rate", "weight_decay", "language_loss_weight"):
+    for name in ("learning_rate", "weight_decay", "language_loss_weight", "planner_loss_weight"):
         value = getattr(args, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
             raise ValueError(f"{name} must be finite numeric")
-    if args.learning_rate <= 0 or args.weight_decay < 0 or args.language_loss_weight < 0:
+    if args.learning_rate <= 0 or args.weight_decay < 0 or args.language_loss_weight < 0 or args.planner_loss_weight < 0:
         raise ValueError("invalid optimizer/loss settings")
+    if args.train_planner and args.planner_loss_weight <= 0:
+        raise ValueError("--train-planner requires a positive --planner-loss-weight")
+    if not args.train_planner and args.planner_loss_weight != 0.1:
+        raise ValueError("set --train-planner to use a non-default planner loss weight")
     if args.train_backbone and args.language_loss_weight <= 0:
         raise ValueError("--train-backbone requires a positive language-loss weight")
 
@@ -445,6 +492,8 @@ def main() -> int:
         "weight_decay": args.weight_decay,
         "language_loss_weight": args.language_loss_weight,
         "train_backbone": args.train_backbone,
+        "train_planner": args.train_planner,
+        "planner_loss_weight": args.planner_loss_weight,
         "precision": precision_name,
         "max_trace_tokens": args.max_trace_tokens,
     }
@@ -460,6 +509,10 @@ def main() -> int:
         parameter.requires_grad_(True)
     for parameter in model.base.number_encoder.parameters():
         parameter.requires_grad_(True)
+    if args.train_planner:
+        for parameter in model.planner.parameters():
+            parameter.requires_grad_(True)
+        model.planner_gate.requires_grad_(True)
     trainable_parameters = [p for p in model.parameters() if p.requires_grad]
     if not trainable_parameters:
         raise ValueError("no cognitive parameters selected for training")
@@ -509,6 +562,8 @@ def main() -> int:
             "tokenizer_fingerprint": tokenizer.fingerprint,
             "optimizer": args.optimizer,
             "train_backbone": args.train_backbone,
+            "train_planner": args.train_planner,
+            "planner_loss_weight": args.planner_loss_weight,
         }
         for key, value in expected.items():
             if checkpoint.get(key) != value:
@@ -549,6 +604,7 @@ def main() -> int:
             loss, metrics = _trace_loss(
                 outputs, trace, device=device,
                 language_weight=args.language_loss_weight,
+                planner_weight=args.planner_loss_weight if args.train_planner else 0.0,
             )
             if not bool(torch.isfinite(loss)):
                 raise FloatingPointError("advanced cognitive loss is non-finite")
@@ -590,6 +646,8 @@ def main() -> int:
                     "tokenizer_fingerprint": tokenizer.fingerprint,
                     "optimizer": args.optimizer,
                     "train_backbone": args.train_backbone,
+                    "train_planner": args.train_planner,
+                    "planner_loss_weight": args.planner_loss_weight,
                     "step": step,
                     "epoch": epoch,
                     "trace_index": trace_index,
@@ -609,6 +667,7 @@ def main() -> int:
                     cpu_evaluation_model, validation_traces,
                     device=torch.device("cpu"), precision_dtype=None,
                     language_weight=args.language_loss_weight,
+                    planner_weight=args.planner_loss_weight if args.train_planner else 0.0,
                 )
                 accuracy = float(validation["macro_field_accuracy"])
                 improved = accuracy > best_accuracy
@@ -665,6 +724,8 @@ def main() -> int:
             "tokenizer_fingerprint": tokenizer.fingerprint,
             "optimizer": args.optimizer,
             "train_backbone": args.train_backbone,
+            "train_planner": args.train_planner,
+            "planner_loss_weight": args.planner_loss_weight,
             "step": step,
             "epoch": epoch,
             "trace_index": 0,
