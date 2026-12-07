@@ -177,12 +177,20 @@ def main() -> int:
     )
     existing = _existing_preparation(output_dir, train_digest, validation_digest)
     if existing is not None:
+        changed = False
         if args.approval == "APPROVE" and existing.get("status") != "approved":
             existing["status"] = "approved"
             existing["approval_note"] = (
                 "Explicitly approved by the caller after manual review of source, "
                 "license, terms, samples, provenance and train/validation split."
             )
+            changed = True
+        if existing.get("token_unit") is None:
+            if "raw byte" not in str(existing.get("encoding", "")).lower():
+                raise ValueError("existing TinyStories manifest does not declare raw UTF-8 bytes")
+            existing["token_unit"] = "utf8_byte"
+            changed = True
+        if changed:
             _atomic_json(output_dir / "pretraining_manifest.json", existing)
         print(json.dumps({
             "status": existing.get("status"),
