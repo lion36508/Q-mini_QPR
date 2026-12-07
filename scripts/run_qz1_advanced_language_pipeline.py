@@ -133,7 +133,7 @@ def _approved_pretraining_data(training_dir: Path) -> dict[str, object]:
 
 def _approved_conversation_data(training_dir: Path) -> dict[str, object]:
     """Validate one manifest-approved, dataset-neutral JSONL pair."""
-    from train_qz1_40m_conversations import resolve_approved_conversation_splits
+    from qz1_training.conversation_audit import resolve_approved_conversation_splits
 
     train_path, validation_path, train_digest, validation_digest, counts = (
         resolve_approved_conversation_splits(training_dir)
