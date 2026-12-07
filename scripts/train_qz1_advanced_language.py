@@ -287,6 +287,8 @@ class ByteTokenStream:
 
 def _pretraining_data(training_dir: Path):
     data_root = training_dir / "data" / "english_pretraining"
+    if data_root.is_symlink() or not data_root.is_dir():
+        raise ValueError("English pretraining data directory must be a real existing directory")
     manifest_path = data_root / "pretraining_manifest.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise FileNotFoundError(f"pretraining manifest is missing: {manifest_path}")
@@ -298,25 +300,42 @@ def _pretraining_data(training_dir: Path):
     for field in ("source", "license", "revision", "train_sha256", "validation_sha256"):
         if not isinstance(manifest.get(field), str) or not manifest[field].strip():
             raise ValueError(f"pretraining manifest requires {field}")
+    if (
+        manifest.get("token_unit") != "utf8_byte"
+        or manifest.get("vocab_size") != 272
+        or "raw byte" not in str(manifest.get("encoding", "")).lower()
+    ):
+        raise ValueError(
+            "QZ1 Stage-0 requires raw UTF-8 byte tokens (token_unit=utf8_byte, vocab_size=272)"
+        )
+    if manifest["train_sha256"] == manifest["validation_sha256"]:
+        raise ValueError("pretraining train and validation streams must be different")
     paths = {}
-    for field, digest_field, token_field in (
-        ("train_file", "train_sha256", "train_tokens"),
-        ("validation_file", "validation_sha256", "validation_tokens"),
+    for field, expected_name, digest_field, token_field in (
+        ("train_file", "train.bin", "train_sha256", "train_tokens"),
+        ("validation_file", "validation.bin", "validation_sha256", "validation_tokens"),
     ):
         relative = manifest.get(field)
-        if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
-            raise ValueError(f"invalid pretraining token filename: {relative!r}")
-        path = (data_root / relative).resolve()
+        if relative != expected_name:
+            raise ValueError(f"pretraining {field} must be exactly {expected_name!r}")
+        candidate = data_root / expected_name
+        if candidate.is_symlink():
+            raise ValueError(f"pretraining token file cannot be a symlink: {expected_name}")
+        path = candidate.resolve()
         try:
             path.relative_to(data_root.resolve())
         except ValueError as exc:
             raise ValueError("pretraining token file escapes its data directory") from exc
+        token_count = manifest.get(token_field)
         if (
             not path.is_file()
             or sha256_file(path) != manifest[digest_field]
-            or path.stat().st_size != manifest.get(token_field)
+            or isinstance(token_count, bool)
+            or not isinstance(token_count, int)
+            or token_count != path.stat().st_size
+            or token_count < 513
         ):
-            raise ValueError(f"pretraining token file failed SHA-256 or token count: {relative}")
+            raise ValueError(f"pretraining token file failed SHA-256 or byte count: {expected_name}")
         paths[field] = path
     fingerprint = _canonical_json_digest({
         "manifest_sha256": sha256_file(manifest_path),
@@ -325,9 +344,10 @@ def _pretraining_data(training_dir: Path):
         "source": manifest["source"],
         "license": manifest["license"],
         "revision": manifest["revision"],
+        "token_unit": manifest["token_unit"],
+        "vocab_size": manifest["vocab_size"],
     })
     return paths["train_file"], paths["validation_file"], fingerprint, manifest
-
 
 def _conversation_data(training_dir: Path, tokenizer: ByteConversationTokenizer):
     from qz1_training.conversation_audit import resolve_approved_conversation_splits
