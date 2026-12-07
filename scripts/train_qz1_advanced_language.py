@@ -330,17 +330,15 @@ def _pretraining_data(training_dir: Path):
 
 
 def _conversation_data(training_dir: Path, tokenizer: ByteConversationTokenizer):
-    from train_qz1_40m_conversations import (
-        audit_conversation_splits,
-        resolve_approved_dataset,
-    )
-    train_path, train_digest = resolve_approved_dataset(
-        training_dir, "oasst1-en-train.jsonl", expected_split="train"
-    )
-    validation_path, validation_digest = resolve_approved_dataset(
-        training_dir, "oasst1-en-validation.jsonl", expected_split="validation"
-    )
-    split_counts = audit_conversation_splits(train_path, validation_path)
+    from train_qz1_40m_conversations import resolve_approved_conversation_splits
+
+    (
+        train_path,
+        validation_path,
+        train_digest,
+        validation_digest,
+        split_counts,
+    ) = resolve_approved_conversation_splits(training_dir)
     fingerprint = _canonical_json_digest({
         "train_sha256": train_digest,
         "validation_sha256": validation_digest,
@@ -705,6 +703,17 @@ def main() -> int:
             "device": str(device),
             "precision": precision_name,
         }
+        if args.stage == "pretrain":
+            # QZ1 Stage 0 is raw UTF-8 byte modeling: one byte is one token.
+            # This is exposure count (sampling with replacement), not unique data.
+            record.update({
+                "training_byte_tokens_seen": step * args.batch_size * args.sequence_length,
+                "pretraining_train_corpus_bytes": train_stream.length,
+                "byte_tokens_seen_per_parameter": (
+                    step * args.batch_size * args.sequence_length
+                    / float(model.parameter_count(trainable_only=False))
+                ),
+            })
         if step % args.eval_every == 0 or step == args.steps:
             if args.stage == "pretrain":
                 validation_rng = random.Random(args.seed + 9_000_000 + step)
@@ -793,8 +802,19 @@ def main() -> int:
                 if best_checkpoint_path.is_file() else None,
                 "model_manifest_sha256": binding["model_package_manifest_sha256"],
                 "dataset_fingerprint": dataset_fingerprint,
+                # Keep the legacy field, but name the unit explicitly below.
                 "training_tokens_seen": step * args.batch_size * args.sequence_length
                 if args.stage == "pretrain" else None,
+                "training_byte_tokens_seen": step * args.batch_size * args.sequence_length
+                if args.stage == "pretrain" else None,
+                "pretraining_train_corpus_bytes": train_stream.length
+                if args.stage == "pretrain" else None,
+                "pretraining_token_unit": "utf8_byte"
+                if args.stage == "pretrain" else None,
+                "byte_tokens_seen_per_parameter": (
+                    step * args.batch_size * args.sequence_length
+                    / float(model.parameter_count(trainable_only=False))
+                ) if args.stage == "pretrain" else None,
             })
         if report_dir:
             # Keep a compact append-only metrics file; checkpoints are authoritative.
