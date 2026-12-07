@@ -71,7 +71,7 @@ def resolve_approved_dataset(
     for component in relative_path.parts:
         current = current / component
         if current.is_symlink():
-            raise ValueError("conversation dataset paths cannot contain symlinks")
+            raise ValueError("conversation dataset path must remain inside the training workspace data directory and cannot be a symlink")
     source = candidate.resolve()
     try:
         source.relative_to(data_root)
