@@ -94,7 +94,7 @@ class QZ1PackageBuilderTests(unittest.TestCase):
                 "src/qz1/advanced_generation_40m.py",
                 "src/qz1/brain_memory_40m.py",
                 "src/qz1/training.py",
-                "src/qz1/conversation_training.py",
+                "src/qz1_training/conversation_training.py",
                 "src/qz1_training/workspace.py",
                 "src/qz1_training/checkpoints.py",
                 "scripts/build_qz1_40m_package.py",
