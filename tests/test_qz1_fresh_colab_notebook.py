@@ -71,6 +71,9 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
         self.assertIn("PROMOTE_COGNITIVE_AFTER_REVIEW = False", cognitive_train)
         self.assertIn("train_qz1_advanced_cognitive_traces.py", cognitive_train)
         self.assertIn('"--device", "cuda"', cognitive_train)
+        self.assertIn('"--train-planner"', cognitive_train)
+        self.assertIn('"--planner-loss-weight", "0.1"', cognitive_train)
+        self.assertIn('status.get("status") != "completed"', cognitive_train)
         self.assertIn("promote_qz1_advanced_checkpoint.py", cognitive_train)
         self.assertIn('"--stage", "cognitive"', cognitive_train)
 
