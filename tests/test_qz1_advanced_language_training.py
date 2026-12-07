@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import random
 from pathlib import Path
 import sys
 import tempfile
@@ -52,6 +53,50 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             hopfield_capacity=8,
             latent_steps=3,
         )
+
+    def test_validation_reservoir_is_reproducible_and_samples_beyond_the_prefix(self):
+        import json
+        from qz1.conversation_tokenizer import ByteConversationTokenizer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "validation.jsonl"
+            with path.open("w", encoding="utf-8") as handle:
+                for index in range(300):
+                    handle.write(json.dumps({
+                        "messages": [
+                            {"role": "user", "content": f"question-{index}"},
+                            {"role": "assistant", "content": f"answer-{index}"},
+                        ]
+                    }) + "\\n")
+
+            tokenizer = ByteConversationTokenizer()
+            first = trainer._sample_validation_conversations(
+                path, tokenizer, sample_size=32, rng=random.Random(1729)
+            )
+            second = trainer._sample_validation_conversations(
+                path, tokenizer, sample_size=32, rng=random.Random(1729)
+            )
+            decoded = [tokenizer.decode(item["input_ids"]) for item in first]
+            decoded_again = [tokenizer.decode(item["input_ids"]) for item in second]
+            self.assertEqual(decoded, decoded_again)
+            self.assertEqual(len(decoded), 32)
+            indices = {
+                int(text.split("answer-", 1)[1])
+                for text in decoded
+                if "answer-" in text
+            }
+            self.assertEqual(len(indices), 32)
+            self.assertTrue(any(index >= 150 for index in indices))
+
+    def test_validation_reservoir_handles_small_splits_and_rejects_bad_limits(self):
+        self.assertEqual(
+            trainer._reservoir_sample([1, 2, 3], 10, random.Random(7)),
+            [1, 2, 3],
+        )
+        with self.assertRaises(ValueError):
+            trainer._reservoir_sample([1, 2], 0, random.Random(7))
+        with self.assertRaises(TypeError):
+            trainer._reservoir_sample([1, 2], 1, random.Random(7).__class__())
 
     def test_chunked_language_loss_counts_cross_chunk_targets_and_backpropagates(self):
         model = self.small_model()
