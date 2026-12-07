@@ -108,7 +108,7 @@ Prepare source JSONL files outside the workspace under `datasets/cognitive/`. Ea
 {"input_ids":[257,259,266,262,267,259,263,268,65],"initial_registers":[3,4],"actions":[{"position":2,"action":"THINK"},{"position":4,"action":"CALL_ALU","opcode":"ADD","src1":0,"src2":1,"dst":2,"expected_result":7},{"position":7,"action":"EMIT"}]}
 ```
 
-Fractions use exact JSON objects such as `{"numerator":1,"denominator":3}`; floating-point numbers are rejected as exact targets. The importer independently runs each ALU event through both the QZ1 ExactScratchpad and a Python integer/Fraction oracle. It rejects any wrong expected result, unsupported opcode, invalid register, duplicate trace or train/validation leakage. This verifies the labels before training; it does not guarantee the model always decides correctly at inference time.
+Fractions use exact JSON objects such as `{"numerator":1,"denominator":3}`; floating-point numbers are rejected as exact targets. The importer independently runs each ALU event through both the QZ1 ExactScratchpad and a Python integer/Fraction oracle. Each `CALL_ALU` must be followed by at least one later token so the exact result can be teacher-forced and a future latent target exists. It rejects any wrong expected result, unsupported opcode, invalid register, duplicate trace or train/validation leakage. This verifies the labels before training; it does not guarantee the model always decides correctly at inference time.
 
 First stage the traces (pending review):
 
