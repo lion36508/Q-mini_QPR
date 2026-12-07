@@ -46,6 +46,14 @@ def _verify_trace_file(path: Path, *, label: str) -> tuple[int, int, set[str]]:
         )
     if not all(trace.alu_events for trace in traces):
         raise ValueError(f"every {label} trace must contain at least one verified CALL_ALU")
+    if not all(
+        any(event.position < len(trace.input_ids) - 1 for event in trace.alu_events)
+        for trace in traces
+    ):
+        raise ValueError(
+            f"every {label} trace must contain at least one verified CALL_ALU "
+            "followed by a future token for the planner prediction target"
+        )
     fingerprints = [trace.fingerprint for trace in traces]
     if len(set(fingerprints)) != len(fingerprints):
         raise ValueError(f"{label} cognitive split contains duplicate traces")
