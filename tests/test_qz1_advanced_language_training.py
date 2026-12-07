@@ -67,7 +67,7 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
                             {"role": "user", "content": f"question-{index}"},
                             {"role": "assistant", "content": f"answer-{index}"},
                         ]
-                    }) + "\\n")
+                    }) + "\n")
 
             tokenizer = ByteConversationTokenizer()
             first = trainer._sample_validation_conversations(
@@ -96,7 +96,7 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             trainer._reservoir_sample([1, 2], 0, random.Random(7))
         with self.assertRaises(TypeError):
-            trainer._reservoir_sample([1, 2], 1, random.Random(7).__class__())
+            trainer._reservoir_sample([1, 2], 1, None)
 
     def test_chunked_language_loss_counts_cross_chunk_targets_and_backpropagates(self):
         model = self.small_model()
