@@ -234,7 +234,7 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             )
             (train_dir / "a.txt").write_text("Different changed source. " * 80, encoding="utf-8")
             with patch.object(sys, "argv", ["prepare", *common]):
-                with self.assertRaisesRegex(ValueError, "different source files"):
+                with self.assertRaisesRegex(ValueError, "source files differ"):
                     prepare.main()
             self.assertEqual(
                 {name: (output_dir / name).read_bytes() for name in before},
