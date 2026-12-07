@@ -649,6 +649,12 @@ def import_oasst1(
     validation_path = data_dir / "oasst1-en-validation.jsonl"
     if any(path.is_symlink() for path in (manifest_path, report_path, train_path, validation_path)):
         raise ValueError("OASST1 importer manifest, report and data files cannot be symlinks")
+    outputs_exist = train_path.exists() or validation_path.exists()
+    if outputs_exist and reuse_existing and not manifest_path.is_file():
+        raise FileExistsError(
+            "Cannot safely reuse an incomplete OASST1 import; "
+            "dataset_manifest.json is missing. Existing files were left untouched."
+        )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if (
         not isinstance(manifest, dict)
@@ -656,7 +662,6 @@ def import_oasst1(
         or not isinstance(manifest.get("datasets"), list)
     ):
         raise ValueError("unsupported training workspace dataset manifest")
-    outputs_exist = train_path.exists() or validation_path.exists()
     if outputs_exist:
         if reuse_existing and not overwrite:
             return _reuse_existing_oasst1_import(
