@@ -233,6 +233,7 @@ def main() -> int:
             "format": "qz1-cognitive-dataset-manifest-v1",
             "status": status,
             **common,
+            "revision": args.revision,
             "vocab_size": 272,
             "register_count": 32,
             "verification": "ExactScratchpad plus independent Python int/Fraction oracle",
