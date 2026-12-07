@@ -249,6 +249,47 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
                 before,
             )
 
+    def test_generic_pretraining_importer_rolls_back_partial_stream_writes(self):
+        from unittest.mock import patch
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import prepare_qz1_english_pretraining as prepare
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            train_dir = base / "train"
+            validation_dir = base / "validation"
+            output_dir = base / "out"
+            train_dir.mkdir()
+            validation_dir.mkdir()
+            (train_dir / "a.txt").write_text("English training data. " * 80, encoding="utf-8")
+            (validation_dir / "b.txt").write_text("Independent validation data. " * 80, encoding="utf-8")
+            common = [
+                "--train-dir", str(train_dir),
+                "--validation-dir", str(validation_dir),
+                "--output-dir", str(output_dir),
+                "--source", "Rollback test corpus",
+                "--license", "CC0-1.0",
+                "--revision", "rollback-test-revision",
+            ]
+            original = prepare._write_token_stream
+            calls = {"count": 0}
+            def fail_second(files, target, *, source_root):
+                calls["count"] += 1
+                if calls["count"] == 2:
+                    raise OSError("simulated validation stream write failure")
+                return original(files, target, source_root=source_root)
+            with patch.object(sys, "argv", ["prepare", *common]):
+                with patch.object(prepare, "_write_token_stream", side_effect=fail_second):
+                    with self.assertRaisesRegex(OSError, "simulated"):
+                        prepare.main()
+            self.assertFalse((output_dir / "train.bin").exists())
+            self.assertFalse((output_dir / "validation.bin").exists())
+            self.assertFalse((output_dir / "pretraining_manifest.json").exists())
+            self.assertEqual(list(output_dir.iterdir()), [])
+
     def test_best_checkpoint_requires_status_hash_and_completed_stage(self):
         import json
         from pathlib import Path
