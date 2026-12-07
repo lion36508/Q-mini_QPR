@@ -81,6 +81,14 @@ def _approved_pretraining_data(training_dir: Path) -> dict[str, object]:
             "English pretraining manifest is not approved. Review the source, license "
             "and samples, then prepare it with --approval APPROVE."
         )
+    if (
+        manifest.get("token_unit") != "utf8_byte"
+        or manifest.get("vocab_size") != 272
+        or "raw byte" not in str(manifest.get("encoding", "")).lower()
+    ):
+        raise ValueError(
+            "QZ1 Stage-0 requires raw UTF-8 byte tokens (token_unit=utf8_byte, vocab_size=272)"
+        )
     source_hashes: dict[str, set[str]] = {}
     for prefix in ("train", "validation"):
         rows = manifest.get(f"{prefix}_sources")
