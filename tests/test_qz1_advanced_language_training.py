@@ -326,6 +326,34 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 promoter._stage_best_checkpoint(training, "pretrain")
 
+    def test_best_checkpoint_may_precede_final_training_step(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import promote_qz1_advanced_checkpoint as promoter
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(
+            promoter._validate_best_checkpoint_step(
+                {"step": 40}, {"step": 100}
+            ),
+            40,
+        )
+        self.assertEqual(
+            promoter._validate_best_checkpoint_step(
+                {"step": 100}, {"step": 100}
+            ),
+            100,
+        )
+        with self.assertRaisesRegex(ValueError, "later than"):
+            promoter._validate_best_checkpoint_step(
+                {"step": 101}, {"step": 100}
+            )
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            promoter._validate_best_checkpoint_step(
+                {"step": True}, {"step": 100}
+            )
+
     def test_cpu_precision_is_always_fp32(self):
         precision, dtype = trainer._select_precision(torch.device("cpu"), "auto")
         self.assertEqual(precision, "float32")
