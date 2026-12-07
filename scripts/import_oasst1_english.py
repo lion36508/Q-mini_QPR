@@ -474,6 +474,152 @@ def resolve_huggingface_cache_dir(training_root: Path) -> Path:
         raise NotADirectoryError(resolved)
     return resolved
 
+def _validate_existing_jsonl(path: Path) -> int:
+    """Validate the basic conversation shape and return the number of records."""
+    count = 0
+    with path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                raise ValueError(f"{path.name}:{line_number}: blank JSONL line")
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"{path.name}:{line_number}: invalid JSON: {exc}"
+                ) from exc
+            messages = record.get("messages") if isinstance(record, dict) else None
+            if not isinstance(messages, list) or len(messages) < 2:
+                raise ValueError(
+                    f"{path.name}:{line_number}: expected at least two messages"
+                )
+            roles = []
+            for message in messages:
+                if not isinstance(message, dict):
+                    raise ValueError(
+                        f"{path.name}:{line_number}: message must be an object"
+                    )
+                role, content = message.get("role"), message.get("content")
+                if role not in ("user", "assistant"):
+                    raise ValueError(
+                        f"{path.name}:{line_number}: invalid conversation role"
+                    )
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError(
+                        f"{path.name}:{line_number}: message content is empty or invalid"
+                    )
+                roles.append(role)
+            if (
+                roles[0] != "user"
+                or roles[-1] != "assistant"
+                or any(left == right for left, right in zip(roles, roles[1:]))
+            ):
+                raise ValueError(
+                    f"{path.name}:{line_number}: roles must alternate user/assistant"
+                )
+            count += 1
+    if count == 0:
+        raise ValueError(f"{path.name}: JSONL contains no conversations")
+    return count
+
+
+def _reuse_existing_oasst1_import(
+    *,
+    manifest: dict[str, Any],
+    report_path: Path,
+    train_path: Path,
+    validation_path: Path,
+) -> dict[str, Any]:
+    """Reuse only a complete import whose report, manifest and file hashes agree."""
+    missing = [
+        path.name for path in (report_path, train_path, validation_path)
+        if not path.is_file()
+    ]
+    if missing:
+        raise FileExistsError(
+            "Cannot safely reuse an incomplete OASST1 import; missing: "
+            + ", ".join(missing)
+            + ". Existing files were left untouched. Back them up and inspect "
+              "the workspace before choosing --overwrite."
+        )
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(report, dict)
+        or report.get("format") != "qz1-oasst1-import-report-v1"
+        or report.get("dataset") != DATASET_ID
+        or report.get("license") != LICENSE
+        or not isinstance(report.get("dataset_revision"), str)
+        or not report["dataset_revision"]
+    ):
+        raise ValueError(
+            "Existing OASST1 report is missing or incompatible; files were not changed"
+        )
+    if report.get("manifest_status") not in ("pending_review", "approved"):
+        raise ValueError(
+            "Existing OASST1 report has an invalid manifest status; files were not changed"
+        )
+    if manifest.get("status") != report["manifest_status"]:
+        raise ValueError(
+            "Existing OASST1 report and dataset manifest statuses differ; "
+            "files were not changed"
+        )
+
+    train_details = report.get("train")
+    validation_details = report.get("validation")
+    if not isinstance(train_details, dict) or not isinstance(validation_details, dict):
+        raise ValueError("Existing OASST1 report is missing split statistics")
+    revision = report["dataset_revision"]
+    expected_files = (
+        (train_path, "train", report.get("train_jsonl_sha256"),
+         train_details.get("exported_conversations")),
+        (validation_path, "validation", report.get("validation_jsonl_sha256"),
+         validation_details.get("exported_conversations")),
+    )
+    entries = manifest.get("datasets")
+    if not isinstance(entries, list):
+        raise ValueError("Existing dataset manifest has no dataset entries")
+    for path, split, report_hash, report_count in expected_files:
+        actual_hash = _sha256(path)
+        if not isinstance(report_hash, str) or actual_hash != report_hash:
+            raise ValueError(
+                f"Existing {path.name} does not match the OASST1 report SHA-256; "
+                "files were not changed"
+            )
+        matches = [
+            entry for entry in entries
+            if isinstance(entry, dict) and entry.get("file") == path.name
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Dataset manifest must contain exactly one entry for {path.name}"
+            )
+        entry = matches[0]
+        if (
+            entry.get("source") != DATASET_URL
+            or entry.get("license") != LICENSE
+            or entry.get("version") != f"oasst1@{revision}"
+            or entry.get("split") != split
+            or entry.get("sha256") != actual_hash
+        ):
+            raise ValueError(
+                f"Dataset manifest entry for {path.name} does not match the report "
+                "and file hash; files were not changed"
+            )
+        actual_count = _validate_existing_jsonl(path)
+        if (
+            isinstance(report_count, bool)
+            or not isinstance(report_count, int)
+            or actual_count != report_count
+        ):
+            raise ValueError(
+                f"Conversation count for {path.name} does not match the report; "
+                "files were not changed"
+            )
+
+    reused_report = dict(report)
+    reused_report["reused_existing"] = True
+    return reused_report
+
+
 def import_oasst1(
     training_dir: Path,
     *,
@@ -482,13 +628,16 @@ def import_oasst1(
     max_messages: int = 64,
     approve: bool = False,
     overwrite: bool = False,
+    reuse_existing: bool = False,
 ) -> dict[str, Any]:
     """Download OASST1 at a pinned commit and prepare English train/validation JSONL."""
     training_root = training_dir.expanduser().resolve()
     if not training_root.is_dir():
         raise FileNotFoundError(training_root)
-    if not isinstance(approve, bool) or not isinstance(overwrite, bool):
-        raise TypeError("approve and overwrite must be booleans")
+    if not isinstance(approve, bool) or not isinstance(overwrite, bool) or not isinstance(reuse_existing, bool):
+        raise TypeError("approve, overwrite and reuse_existing must be booleans")
+    if overwrite and reuse_existing:
+        raise ValueError("--overwrite and --reuse-existing cannot be used together")
     if not isinstance(revision, str) or not revision.strip():
         raise ValueError("revision must be a non-empty branch or commit")
     data_dir = training_root / "data"
@@ -500,9 +649,11 @@ def import_oasst1(
     validation_path = data_dir / "oasst1-en-validation.jsonl"
     if any(path.is_symlink() for path in (manifest_path, report_path, train_path, validation_path)):
         raise ValueError("OASST1 importer manifest, report and data files cannot be symlinks")
-    if not overwrite and (train_path.exists() or validation_path.exists()):
+    outputs_exist = train_path.exists() or validation_path.exists()
+    if outputs_exist and reuse_existing and not manifest_path.is_file():
         raise FileExistsError(
-            "OASST1 output JSONL already exists; pass --overwrite to replace both files"
+            "Cannot safely reuse an incomplete OASST1 import; "
+            "dataset_manifest.json is missing. Existing files were left untouched."
         )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if (
@@ -511,6 +662,20 @@ def import_oasst1(
         or not isinstance(manifest.get("datasets"), list)
     ):
         raise ValueError("unsupported training workspace dataset manifest")
+    if outputs_exist:
+        if reuse_existing and not overwrite:
+            return _reuse_existing_oasst1_import(
+                manifest=manifest,
+                report_path=report_path,
+                train_path=train_path,
+                validation_path=validation_path,
+            )
+        if not overwrite:
+            raise FileExistsError(
+                "OASST1 output JSONL already exists. Re-run with --reuse-existing "
+                "to verify and reuse a complete matching import, or back up and "
+                "inspect the existing files before explicitly using --overwrite."
+            )
     # Optional heavy dependencies are imported only for an explicit data import.
     try:
         from datasets import load_dataset
@@ -657,6 +822,11 @@ def _parse_args():
     parser.add_argument("--max-messages", type=int, default=64)
     parser.add_argument("--approve", action="store_true", help="approve this filtered dataset manifest for Stage-1 training")
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument(
+        "--reuse-existing",
+        action="store_true",
+        help="reuse existing OASST1 files only when report, manifest, hashes and JSONL validate",
+    )
     return parser.parse_args()
 
 
@@ -669,6 +839,7 @@ def main() -> int:
         max_messages=args.max_messages,
         approve=args.approve,
         overwrite=args.overwrite,
+        reuse_existing=args.reuse_existing,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
     return 0
