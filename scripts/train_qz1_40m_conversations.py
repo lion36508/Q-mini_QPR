@@ -330,8 +330,13 @@ def resolve_approved_conversation_splits(
             or not isinstance(right, str) or not right.strip()
             or left != right
         ):
+            requirement = (
+                "pinned dataset revision"
+                if field == "version"
+                else field
+            )
             raise ValueError(
-                f"conversation train/validation {field} must match and be non-empty"
+                f"conversation train/validation {requirement} must match and be non-empty"
             )
 
     train_path, train_digest = resolve_approved_dataset(
