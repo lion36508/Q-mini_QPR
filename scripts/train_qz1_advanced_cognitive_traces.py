@@ -43,10 +43,8 @@ from qz1_training.workspace import (
     verify_workspace_binding,
     workspace_file_path,
 )
-from train_qz1_40m_cognitive_traces import (
-    _read_traces,
-    resolve_trace_dataset,
-)
+from train_qz1_40m_cognitive_traces import _read_traces
+from qz1_training.cognitive_audit import resolve_trace_dataset
 
 
 def _atomic_json(path: Path, payload: dict[str, object]) -> None:
@@ -209,7 +207,14 @@ def _forward_trace(
     return outputs
 
 
-def _trace_loss(outputs, trace: VerifiedCognitiveTrace, *, device: torch.device, language_weight: float):
+def _trace_loss(
+    outputs,
+    trace: VerifiedCognitiveTrace,
+    *,
+    device: torch.device,
+    language_weight: float,
+    planner_weight: float = 0.0,
+):
     controls = [item.control for item in outputs]
     action_logits = torch.cat([item.action_logits for item in controls], dim=1)
     opcode_logits = torch.cat([item.opcode_logits for item in controls], dim=1)
@@ -262,15 +267,96 @@ def _trace_loss(outputs, trace: VerifiedCognitiveTrace, *, device: torch.device,
     else:
         language_loss = language_logits.sum() * 0.0
     action_total = losses["action"] + losses["opcode"] + losses["src1"] + losses["src2"] + losses["dst"]
-    total = action_total + language_weight * language_loss
+    if planner_weight > 0:
+        if len(outputs) < 2:
+            raise ValueError("planner prediction requires a prefix and a later trace segment")
+        future_target = outputs[-1].hidden_states[:, -1, :].detach().float()
+        planner_predictions = [
+            item.plan.plan_state.float() for item in outputs[:-1]
+        ]
+        planner_loss = torch.stack([
+            F.smooth_l1_loss(prediction, future_target.expand_as(prediction))
+            for prediction in planner_predictions
+        ]).mean()
+        planner_cosine = torch.stack([
+            F.cosine_similarity(prediction, future_target, dim=-1).mean()
+            for prediction in planner_predictions
+        ]).mean()
+    else:
+        planner_loss = outputs[-1].hidden_states.sum() * 0.0
+        planner_cosine = planner_loss.detach()
+    total = (
+        action_total
+        + language_weight * language_loss
+        + planner_weight * planner_loss
+    )
     metrics["action_loss"] = float(losses["action"].detach().cpu())
     metrics["opcode_loss"] = float(losses["opcode"].detach().cpu())
     metrics["register_loss"] = float((losses["src1"] + losses["src2"] + losses["dst"]).detach().cpu())
     metrics["language_loss"] = float(language_loss.detach().cpu())
+    metrics["planner_prediction_loss"] = float(planner_loss.detach().cpu())
+    metrics["planner_prediction_cosine"] = float(planner_cosine.detach().cpu())
     metrics["supervised_actions"] = metrics["action_count"]
     metrics["verified_alu_calls"] = len(trace.alu_events)
     metrics["trace_fingerprint"] = trace.fingerprint
     return total, metrics
+
+
+def _validate_resume_budget(
+    *,
+    step: int,
+    max_steps: int,
+    status: str,
+) -> None:
+    """Prevent a capped, incomplete cognitive run from being marked completed."""
+    if (
+        isinstance(step, bool) or not isinstance(step, int) or step < 0
+        or isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 0
+    ):
+        raise ValueError("resume step and max_steps must be non-negative integers")
+    if status not in ("training_in_progress", "completed"):
+        raise ValueError("cognitive resume status is not valid")
+    if status == "training_in_progress" and max_steps > 0 and step >= max_steps:
+        raise ValueError(
+            f"cognitive max_steps target {max_steps} was already reached at step {step}; "
+            "increase --max-steps or use 0 to finish the remaining epochs"
+        )
+
+
+def _validation_selection_score(
+    metrics: dict[str, object],
+    *,
+    planner_enabled: bool,
+    planner_weight: float,
+) -> float:
+    """Select cognitive checkpoints using controller accuracy and optional planner loss."""
+    accuracy = metrics.get("macro_field_accuracy")
+    if (
+        isinstance(accuracy, bool)
+        or not isinstance(accuracy, (int, float))
+        or not math.isfinite(float(accuracy))
+        or not 0.0 <= float(accuracy) <= 1.0
+    ):
+        raise ValueError("validation macro_field_accuracy must be finite in [0,1]")
+    score = float(accuracy)
+    if planner_enabled:
+        planner_loss = metrics.get("mean_planner_prediction_loss")
+        if (
+            isinstance(planner_loss, bool)
+            or not isinstance(planner_loss, (int, float))
+            or not math.isfinite(float(planner_loss))
+            or float(planner_loss) < 0.0
+        ):
+            raise ValueError("planner validation loss must be finite and non-negative")
+        if (
+            isinstance(planner_weight, bool)
+            or not isinstance(planner_weight, (int, float))
+            or not math.isfinite(float(planner_weight))
+            or float(planner_weight) <= 0.0
+        ):
+            raise ValueError("planner selection weight must be finite and positive")
+        score -= float(planner_weight) * float(planner_loss)
+    return score
 
 
 def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
@@ -285,7 +371,10 @@ def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
 
 
 @torch.no_grad()
-def _evaluate(model, traces, *, device, precision_dtype, language_weight):
+def _evaluate(
+    model, traces, *, device, precision_dtype, language_weight,
+    planner_weight: float = 0.0,
+):
     was_training = model.training
     model.eval()
     totals = {}
@@ -296,12 +385,15 @@ def _evaluate(model, traces, *, device, precision_dtype, language_weight):
                 model, trace, device=device, precision_dtype=precision_dtype
             )
             loss, metrics = _trace_loss(
-                outputs, trace, device=device, language_weight=language_weight
+                outputs, trace, device=device, language_weight=language_weight,
+                planner_weight=planner_weight,
             )
             loss_sum += float(loss.detach().cpu())
             for name in ("action", "opcode", "src1", "src2", "dst"):
                 for key in (f"{name}_count", f"{name}_correct"):
                     totals[key] = totals.get(key, 0) + metrics[key]
+            for key in ("planner_prediction_loss", "planner_prediction_cosine"):
+                totals[key] = totals.get(key, 0.0) + metrics[key]
     finally:
         model.train(was_training)
     fields = {}
@@ -319,6 +411,12 @@ def _evaluate(model, traces, *, device, precision_dtype, language_weight):
         raise ValueError("cognitive validation traces contain no controller labels")
     fields["macro_field_accuracy"] = correct_total / count_total
     fields["mean_trace_loss"] = loss_sum / len(traces)
+    fields["mean_planner_prediction_loss"] = (
+        totals.get("planner_prediction_loss", 0.0) / len(traces)
+    )
+    fields["mean_planner_prediction_cosine"] = (
+        totals.get("planner_prediction_cosine", 0.0) / len(traces)
+    )
     fields["validation_traces"] = len(traces)
     return fields
 
@@ -350,6 +448,9 @@ def main() -> int:
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--language-loss-weight", type=float, default=0.0)
+    parser.add_argument("--train-planner", action="store_true",
+                        help="train the bounded means-ends planner using future-state prediction on verified traces")
+    parser.add_argument("--planner-loss-weight", type=float, default=0.0)
     parser.add_argument("--max-trace-tokens", type=int, default=32768)
     parser.add_argument("--seed", type=int, default=8841)
     parser.add_argument("--resume", action="store_true")
@@ -362,12 +463,16 @@ def main() -> int:
             raise ValueError(f"{name} must be a positive integer")
     if isinstance(args.max_steps, bool) or not isinstance(args.max_steps, int) or args.max_steps < 0:
         raise ValueError("max_steps must be a non-negative integer")
-    for name in ("learning_rate", "weight_decay", "language_loss_weight"):
+    for name in ("learning_rate", "weight_decay", "language_loss_weight", "planner_loss_weight"):
         value = getattr(args, name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
             raise ValueError(f"{name} must be finite numeric")
-    if args.learning_rate <= 0 or args.weight_decay < 0 or args.language_loss_weight < 0:
+    if args.learning_rate <= 0 or args.weight_decay < 0 or args.language_loss_weight < 0 or args.planner_loss_weight < 0:
         raise ValueError("invalid optimizer/loss settings")
+    if args.train_planner and args.planner_loss_weight <= 0:
+        raise ValueError("--train-planner requires a positive --planner-loss-weight")
+    if not args.train_planner and args.planner_loss_weight > 0:
+        raise ValueError("--planner-loss-weight requires --train-planner")
     if args.train_backbone and args.language_loss_weight <= 0:
         raise ValueError("--train-backbone requires a positive language-loss weight")
 
@@ -447,6 +552,8 @@ def main() -> int:
         "weight_decay": args.weight_decay,
         "language_loss_weight": args.language_loss_weight,
         "train_backbone": args.train_backbone,
+        "train_planner": args.train_planner,
+        "planner_loss_weight": args.planner_loss_weight,
         "precision": precision_name,
         "max_trace_tokens": args.max_trace_tokens,
     }
@@ -462,6 +569,10 @@ def main() -> int:
         parameter.requires_grad_(True)
     for parameter in model.base.number_encoder.parameters():
         parameter.requires_grad_(True)
+    if args.train_planner:
+        for parameter in model.planner.parameters():
+            parameter.requires_grad_(True)
+        model.planner_gate.requires_grad_(True)
     trainable_parameters = [p for p in model.parameters() if p.requires_grad]
     if not trainable_parameters:
         raise ValueError("no cognitive parameters selected for training")
@@ -482,6 +593,8 @@ def main() -> int:
     trace_index = 0
     step = 0
     best_accuracy = -1.0
+    best_selection_score = None
+    best_planner_loss = None
 
     if latest_path.is_symlink() or best_path.is_symlink() or report_path.is_symlink():
         raise ValueError("cognitive checkpoint and report targets cannot be symlinks")
@@ -511,6 +624,8 @@ def main() -> int:
             "tokenizer_fingerprint": tokenizer.fingerprint,
             "optimizer": args.optimizer,
             "train_backbone": args.train_backbone,
+            "train_planner": args.train_planner,
+            "planner_loss_weight": args.planner_loss_weight,
         }
         for key, value in expected.items():
             if checkpoint.get(key) != value:
@@ -530,12 +645,43 @@ def main() -> int:
         if isinstance(saved_best, bool) or not isinstance(saved_best, (int, float)) or not math.isfinite(float(saved_best)) or not -1.0 <= float(saved_best) <= 1.0:
             raise ValueError("cognitive checkpoint best validation accuracy is invalid")
         best_accuracy = float(saved_best)
+        saved_selection_score = checkpoint.get(
+            "best_validation_selection_score",
+            best_accuracy if best_accuracy >= 0.0 else None,
+        )
+        if saved_selection_score is not None and (
+            isinstance(saved_selection_score, bool)
+            or not isinstance(saved_selection_score, (int, float))
+            or not math.isfinite(float(saved_selection_score))
+        ):
+            raise ValueError("cognitive checkpoint best selection score is invalid")
+        best_selection_score = (
+            float(saved_selection_score)
+            if saved_selection_score is not None else None
+        )
+        saved_planner_loss = checkpoint.get("best_validation_planner_prediction_loss")
+        if saved_planner_loss is not None and (
+            isinstance(saved_planner_loss, bool)
+            or not isinstance(saved_planner_loss, (int, float))
+            or not math.isfinite(float(saved_planner_loss))
+            or float(saved_planner_loss) < 0.0
+        ):
+            raise ValueError("cognitive checkpoint best planner loss is invalid")
+        best_planner_loss = (
+            float(saved_planner_loss)
+            if saved_planner_loss is not None else None
+        )
         torch.set_rng_state(checkpoint["torch_rng"].cpu())
         if device.type == "cuda" and checkpoint.get("cuda_rng"):
             if len(checkpoint["cuda_rng"]) == torch.cuda.device_count():
                 torch.cuda.set_rng_state_all([item.cpu() for item in checkpoint["cuda_rng"]])
         if not 0 <= epoch <= args.epochs or not 0 <= trace_index <= len(train_traces):
             raise ValueError("cognitive checkpoint cursor is out of range")
+        _validate_resume_budget(
+            step=step,
+            max_steps=args.max_steps,
+            status=status.get("status"),
+        )
     elif args.resume and status_path.exists():
         raise ValueError("cognitive status exists but latest checkpoint is missing")
 
@@ -551,6 +697,7 @@ def main() -> int:
             loss, metrics = _trace_loss(
                 outputs, trace, device=device,
                 language_weight=args.language_loss_weight,
+                planner_weight=args.planner_loss_weight if args.train_planner else 0.0,
             )
             if not bool(torch.isfinite(loss)):
                 raise FloatingPointError("advanced cognitive loss is non-finite")
@@ -582,7 +729,12 @@ def main() -> int:
             print(json.dumps(record, sort_keys=True, allow_nan=False), flush=True)
             history.append(record)
 
-            def save_checkpoint(kind: str, validation_accuracy: float):
+            def save_checkpoint(
+                kind: str,
+                validation_accuracy: float,
+                selection_score: float | None,
+                planner_loss: float | None,
+            ):
                 payload = {
                     "format": "qz1-advanced-cognitive-checkpoint-v1",
                     "architecture": model.ARCHITECTURE,
@@ -592,10 +744,14 @@ def main() -> int:
                     "tokenizer_fingerprint": tokenizer.fingerprint,
                     "optimizer": args.optimizer,
                     "train_backbone": args.train_backbone,
+                    "train_planner": args.train_planner,
+                    "planner_loss_weight": args.planner_loss_weight,
                     "step": step,
                     "epoch": epoch,
                     "trace_index": trace_index,
                     "best_validation_accuracy": validation_accuracy,
+                    "best_validation_selection_score": selection_score,
+                    "best_validation_planner_prediction_loss": planner_loss,
                     "model_state": model.state_dict(),
                     "optimizer_state": optimizer.state_dict(),
                     "scaler_state": scaler.state_dict(),
@@ -611,16 +767,38 @@ def main() -> int:
                     cpu_evaluation_model, validation_traces,
                     device=torch.device("cpu"), precision_dtype=None,
                     language_weight=args.language_loss_weight,
+                    planner_weight=args.planner_loss_weight if args.train_planner else 0.0,
                 )
                 accuracy = float(validation["macro_field_accuracy"])
-                improved = accuracy > best_accuracy
+                planner_validation_loss = float(
+                    validation["mean_planner_prediction_loss"]
+                )
+                selection_score = _validation_selection_score(
+                    validation,
+                    planner_enabled=args.train_planner,
+                    planner_weight=args.planner_loss_weight,
+                ) if args.train_planner else accuracy
+                improved = (
+                    best_selection_score is None
+                    or selection_score > best_selection_score
+                )
                 if improved:
                     best_accuracy = accuracy
-                    best_digest = save_checkpoint("best", best_accuracy)
+                    best_selection_score = selection_score
+                    best_planner_loss = (
+                        planner_validation_loss if args.train_planner else None
+                    )
+                    best_digest = save_checkpoint(
+                        "best",
+                        best_accuracy,
+                        best_selection_score,
+                        best_planner_loss,
+                    )
                 validation_record = {
                     "epoch": epoch + 1,
                     "step": step,
                     "macro_field_accuracy": accuracy,
+                    "checkpoint_selection_score": selection_score,
                     **validation,
                     "new_best": improved,
                 }
@@ -631,7 +809,10 @@ def main() -> int:
             if step % args.save_every == 0 or trace_index == len(train_traces) or (
                 args.max_steps and step >= args.max_steps
             ):
-                digest = save_checkpoint("latest", best_accuracy)
+                digest = save_checkpoint(
+                    "latest", best_accuracy,
+                    best_selection_score, best_planner_loss,
+                )
                 _atomic_json(status_path, {
                     "format": "qz1-advanced-cognitive-status-v1",
                     "stage": "cognitive",
@@ -644,6 +825,8 @@ def main() -> int:
                     "best_checkpoint": "checkpoints/advanced/cognitive-best.pt" if best_accuracy >= 0 else None,
                     "best_checkpoint_sha256": sha256_file(best_path) if best_path.is_file() else None,
                     "best_validation_accuracy": best_accuracy if best_accuracy >= 0 else None,
+                    "best_validation_selection_score": best_selection_score,
+                    "best_validation_planner_prediction_loss": best_planner_loss,
                     "model_manifest_sha256": binding["model_package_manifest_sha256"],
                     "dataset_fingerprint": dataset_fp,
                     "device": str(device),
@@ -667,10 +850,14 @@ def main() -> int:
             "tokenizer_fingerprint": tokenizer.fingerprint,
             "optimizer": args.optimizer,
             "train_backbone": args.train_backbone,
+            "train_planner": args.train_planner,
+            "planner_loss_weight": args.planner_loss_weight,
             "step": step,
             "epoch": epoch,
             "trace_index": 0,
             "best_validation_accuracy": best_accuracy,
+            "best_validation_selection_score": best_selection_score,
+            "best_validation_planner_prediction_loss": best_planner_loss,
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scaler_state": scaler.state_dict(),
@@ -689,6 +876,8 @@ def main() -> int:
             "best_checkpoint": "checkpoints/advanced/cognitive-best.pt" if best_accuracy >= 0 else None,
             "best_checkpoint_sha256": sha256_file(best_path) if best_path.is_file() else None,
             "best_validation_accuracy": best_accuracy if best_accuracy >= 0 else None,
+            "best_validation_selection_score": best_selection_score,
+            "best_validation_planner_prediction_loss": best_planner_loss,
             "model_manifest_sha256": binding["model_package_manifest_sha256"],
             "dataset_fingerprint": dataset_fp,
             "device": str(device),
@@ -700,6 +889,8 @@ def main() -> int:
         "stage": "cognitive",
         "steps": step,
         "best_validation_accuracy": best_accuracy,
+        "best_validation_selection_score": best_selection_score,
+        "best_validation_planner_prediction_loss": best_planner_loss,
         "latest_checkpoint": str(latest_path),
         "best_checkpoint": str(best_path) if best_path.is_file() else None,
         "model_package_unchanged": True,

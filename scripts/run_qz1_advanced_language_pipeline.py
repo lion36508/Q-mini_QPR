@@ -81,6 +81,14 @@ def _approved_pretraining_data(training_dir: Path) -> dict[str, object]:
             "English pretraining manifest is not approved. Review the source, license "
             "and samples, then prepare it with --approval APPROVE."
         )
+    if (
+        manifest.get("token_unit") != "utf8_byte"
+        or manifest.get("vocab_size") != 272
+        or "raw byte" not in str(manifest.get("encoding", "")).lower()
+    ):
+        raise ValueError(
+            "QZ1 Stage-0 requires raw UTF-8 byte tokens (token_unit=utf8_byte, vocab_size=272)"
+        )
     source_hashes: dict[str, set[str]] = {}
     for prefix in ("train", "validation"):
         rows = manifest.get(f"{prefix}_sources")
@@ -132,52 +140,19 @@ def _approved_pretraining_data(training_dir: Path) -> dict[str, object]:
 
 
 def _approved_conversation_data(training_dir: Path) -> dict[str, object]:
-    data_dir = training_dir / "data"
-    if data_dir.is_symlink() or not data_dir.is_dir():
-        raise ValueError("conversation data directory must be a real existing directory")
-    manifest = _read_json(data_dir / "dataset_manifest.json", "conversation dataset manifest")
-    if (
-        manifest.get("format") != "qz1-dataset-manifest-v1"
-        or manifest.get("status") != "approved"
-        or not isinstance(manifest.get("datasets"), list)
-    ):
-        raise ValueError(
-            "English conversation dataset manifest is not approved. Import OASST1, "
-            "review oasst1_import_report.json, then explicitly rerun the importer with --approve."
-        )
-    selected = {}
-    selected_entries = {}
-    for filename, split in (
-        ("oasst1-en-train.jsonl", "train"),
-        ("oasst1-en-validation.jsonl", "validation"),
-    ):
-        matches = [
-            entry for entry in manifest["datasets"]
-            if isinstance(entry, dict) and entry.get("file") == filename
-        ]
-        if len(matches) != 1:
-            raise ValueError(f"manifest must contain exactly one entry for {filename}")
-        entry = matches[0]
-        if entry.get("split") != split:
-            raise ValueError(f"{filename} must be declared as split={split!r}")
-        for field in ("source", "license", "version", "sha256"):
-            if not isinstance(entry.get(field), str) or not entry[field].strip():
-                raise ValueError(f"{filename} is missing manifest {field}")
-        path = _safe_workspace_file(data_dir, filename, "OASST1 conversation")
-        if sha256_file(path) != entry["sha256"].lower():
-            raise ValueError(f"{filename} SHA-256 does not match the approved manifest")
-        selected[split] = str(path)
-        selected_entries[split] = entry
-    if (
-        selected_entries["train"]["source"] != selected_entries["validation"]["source"]
-        or selected_entries["train"]["license"] != selected_entries["validation"]["license"]
-        or selected_entries["train"]["version"] != selected_entries["validation"]["version"]
-    ):
-        raise ValueError("conversation train/validation provenance and pinned dataset revision must match")
-    if sha256_file(Path(selected["train"])) == sha256_file(Path(selected["validation"])):
-        raise ValueError("conversation train and validation files are identical")
-    return selected
+    """Validate one manifest-approved, dataset-neutral JSONL pair."""
+    from qz1_training.conversation_audit import resolve_approved_conversation_splits
 
+    train_path, validation_path, train_digest, validation_digest, counts = (
+        resolve_approved_conversation_splits(training_dir)
+    )
+    return {
+        "train": str(train_path),
+        "validation": str(validation_path),
+        "train_sha256": train_digest,
+        "validation_sha256": validation_digest,
+        "counts": counts,
+    }
 
 def _load_model_manifest(model_dir: Path) -> dict[str, Any]:
     integrity = verify_package_integrity(model_dir)

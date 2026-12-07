@@ -3,8 +3,8 @@
 """Device-flexible neural training for the integrated QZ1 Advanced Brain (CUDA preferred, CPU fallback).
 
 Stage 'pretrain' consumes a reviewed raw UTF-8 byte stream prepared by
-prepare_qz1_english_pretraining.py. Stage 'conversation' consumes approved
-English OASST1 JSONL through the existing provenance and split-audit pipeline.
+prepare_qz1_english_pretraining.py. Stage 'conversation' consumes a reviewed, manifest-approved English
+conversation JSONL pair (OASST1 or curated custom chat).
 All data loading, validation, checkpoint hashing and filesystem work run on
 CPU; neural forward/backward and optimizer updates use the selected device.
 """
@@ -32,6 +32,10 @@ from torch.nn import functional as F
 
 from qz1.advanced_brain_40m import load_qz1_advanced_package
 from qz1.conversation_tokenizer import ByteConversationTokenizer, IGNORE_INDEX
+from qz1_training.conversation_data import (
+    collate_conversations,
+    iter_conversation_jsonl,
+)
 from qz1.muon_5sym import Muon5Sym
 from qz1.package_integrity import sha256_file
 from qz1_training.workspace import (
@@ -40,11 +44,7 @@ from qz1_training.workspace import (
     workspace_file_path,
 )
 
-from train_qz1_40m_conversations import (
-    audit_conversation_splits,
-    iter_batches,
-    resolve_approved_dataset,
-)
+from train_qz1_40m_conversations import iter_batches
 
 
 def _canonical_json_digest(payload: object) -> str:
@@ -287,6 +287,8 @@ class ByteTokenStream:
 
 def _pretraining_data(training_dir: Path):
     data_root = training_dir / "data" / "english_pretraining"
+    if data_root.is_symlink() or not data_root.is_dir():
+        raise ValueError("English pretraining data directory must be a real existing directory")
     manifest_path = data_root / "pretraining_manifest.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise FileNotFoundError(f"pretraining manifest is missing: {manifest_path}")
@@ -298,25 +300,42 @@ def _pretraining_data(training_dir: Path):
     for field in ("source", "license", "revision", "train_sha256", "validation_sha256"):
         if not isinstance(manifest.get(field), str) or not manifest[field].strip():
             raise ValueError(f"pretraining manifest requires {field}")
+    if (
+        manifest.get("token_unit") != "utf8_byte"
+        or manifest.get("vocab_size") != 272
+        or "raw byte" not in str(manifest.get("encoding", "")).lower()
+    ):
+        raise ValueError(
+            "QZ1 Stage-0 requires raw UTF-8 byte tokens (token_unit=utf8_byte, vocab_size=272)"
+        )
+    if manifest["train_sha256"] == manifest["validation_sha256"]:
+        raise ValueError("pretraining train and validation streams must be different")
     paths = {}
-    for field, digest_field, token_field in (
-        ("train_file", "train_sha256", "train_tokens"),
-        ("validation_file", "validation_sha256", "validation_tokens"),
+    for field, expected_name, digest_field, token_field in (
+        ("train_file", "train.bin", "train_sha256", "train_tokens"),
+        ("validation_file", "validation.bin", "validation_sha256", "validation_tokens"),
     ):
         relative = manifest.get(field)
-        if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
-            raise ValueError(f"invalid pretraining token filename: {relative!r}")
-        path = (data_root / relative).resolve()
+        if relative != expected_name:
+            raise ValueError(f"pretraining {field} must be exactly {expected_name!r}")
+        candidate = data_root / expected_name
+        if candidate.is_symlink():
+            raise ValueError(f"pretraining token file cannot be a symlink: {expected_name}")
+        path = candidate.resolve()
         try:
             path.relative_to(data_root.resolve())
         except ValueError as exc:
             raise ValueError("pretraining token file escapes its data directory") from exc
+        token_count = manifest.get(token_field)
         if (
             not path.is_file()
             or sha256_file(path) != manifest[digest_field]
-            or path.stat().st_size != manifest.get(token_field)
+            or isinstance(token_count, bool)
+            or not isinstance(token_count, int)
+            or token_count != path.stat().st_size
+            or token_count < 513
         ):
-            raise ValueError(f"pretraining token file failed SHA-256 or token count: {relative}")
+            raise ValueError(f"pretraining token file failed SHA-256 or byte count: {expected_name}")
         paths[field] = path
     fingerprint = _canonical_json_digest({
         "manifest_sha256": sha256_file(manifest_path),
@@ -325,22 +344,21 @@ def _pretraining_data(training_dir: Path):
         "source": manifest["source"],
         "license": manifest["license"],
         "revision": manifest["revision"],
+        "token_unit": manifest["token_unit"],
+        "vocab_size": manifest["vocab_size"],
     })
     return paths["train_file"], paths["validation_file"], fingerprint, manifest
 
-
 def _conversation_data(training_dir: Path, tokenizer: ByteConversationTokenizer):
-    from train_qz1_40m_conversations import (
-        audit_conversation_splits,
-        resolve_approved_dataset,
-    )
-    train_path, train_digest = resolve_approved_dataset(
-        training_dir, "oasst1-en-train.jsonl", expected_split="train"
-    )
-    validation_path, validation_digest = resolve_approved_dataset(
-        training_dir, "oasst1-en-validation.jsonl", expected_split="validation"
-    )
-    split_counts = audit_conversation_splits(train_path, validation_path)
+    from qz1_training.conversation_audit import resolve_approved_conversation_splits
+
+    (
+        train_path,
+        validation_path,
+        train_digest,
+        validation_digest,
+        split_counts,
+    ) = resolve_approved_conversation_splits(training_dir)
     fingerprint = _canonical_json_digest({
         "train_sha256": train_digest,
         "validation_sha256": validation_digest,
@@ -368,6 +386,40 @@ def _sync_cpu_evaluator(training_model, evaluation_model) -> None:
     }
     evaluation_model.load_state_dict(state, strict=True)
     evaluation_model.eval()
+
+
+def _reservoir_sample(items, sample_size: int, rng: random.Random):
+    """Choose a deterministic, bounded-memory uniform sample from a full stream."""
+    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size <= 0:
+        raise ValueError("sample_size must be a positive integer")
+    if not isinstance(rng, random.Random):
+        raise TypeError("rng must be an instance of random.Random")
+    reservoir = []
+    for seen, item in enumerate(items, start=1):
+        if len(reservoir) < sample_size:
+            reservoir.append(item)
+            continue
+        slot = rng.randrange(seen)
+        if slot < sample_size:
+            reservoir[slot] = item
+    return reservoir
+
+
+def _sample_validation_conversations(
+    validation_file: Path,
+    tokenizer: ByteConversationTokenizer,
+    *,
+    sample_size: int,
+    rng: random.Random,
+):
+    """Sample across the complete validation JSONL, not just its first rows."""
+    examples = iter_conversation_jsonl(
+        validation_file,
+        tokenizer,
+        assistant_only_loss=True,
+        max_conversation_tokens=32_768,
+    )
+    return _reservoir_sample(examples, sample_size, rng)
 
 
 def _validate(
@@ -406,13 +458,17 @@ def _validate(
                 finally:
                     stream.close()
             else:
-                iterator = _make_conversation_batches(
-                    validation_file, tokenizer, batch_size=1,
-                    shuffle_seed=None, max_tokens=32_768,
+                # Reservoir sampling scans the complete held-out split while
+                # retaining only eval_batches examples. This avoids the old
+                # prefix bias from validating only the first N JSONL rows.
+                sampled = _sample_validation_conversations(
+                    validation_file,
+                    tokenizer,
+                    sample_size=eval_batches,
+                    rng=rng,
                 )
-                for index, batch in enumerate(iterator):
-                    if index >= eval_batches:
-                        break
+                for example in sampled:
+                    batch = collate_conversations([example])
                     loss, count = _loss_for_batch(
                         model, batch, device=device, chunk_size=chunk_size,
                         precision_dtype=precision_dtype,
@@ -505,13 +561,11 @@ def main() -> int:
     tokenizer = ByteConversationTokenizer.load(model_dir / "tokenizer.json")
     if args.stage == "pretrain":
         train_file, validation_file, dataset_fingerprint, dataset_info = _pretraining_data(training_dir)
-        train_stream = ByteTokenStream(train_file)
-        validation_stream = None
+        train_stream = None
         train_iterator = None
     else:
         train_file, validation_file, dataset_fingerprint, dataset_info = _conversation_data(training_dir, tokenizer)
         train_stream = None
-        validation_stream = None
         train_iterator = None
 
     initialized_from_stage = None
@@ -705,11 +759,21 @@ def main() -> int:
             "device": str(device),
             "precision": precision_name,
         }
+        if args.stage == "pretrain":
+            # QZ1 Stage 0 is raw UTF-8 byte modeling: one byte is one token.
+            # This is exposure count (sampling with replacement), not unique data.
+            record.update({
+                "training_byte_tokens_seen": step * args.batch_size * args.sequence_length,
+                "pretraining_train_corpus_bytes": train_stream.length,
+                "byte_tokens_seen_per_parameter": (
+                    step * args.batch_size * args.sequence_length
+                    / float(model.parameter_count(trainable_only=False))
+                ),
+            })
         if step % args.eval_every == 0 or step == args.steps:
-            if args.stage == "pretrain":
-                validation_rng = random.Random(args.seed + 9_000_000 + step)
-            else:
-                validation_rng = random.Random(args.seed + step)
+            # Reuse one fixed held-out sample at every checkpoint so best-
+            # checkpoint comparisons are not dominated by sample noise.
+            validation_rng = random.Random(args.seed + 9_000_000)
             _sync_cpu_evaluator(model, cpu_evaluation_model)
             metrics = _validate(
                 cpu_evaluation_model, args.stage, device=torch.device("cpu"),
@@ -793,8 +857,19 @@ def main() -> int:
                 if best_checkpoint_path.is_file() else None,
                 "model_manifest_sha256": binding["model_package_manifest_sha256"],
                 "dataset_fingerprint": dataset_fingerprint,
+                # Keep the legacy field, but name the unit explicitly below.
                 "training_tokens_seen": step * args.batch_size * args.sequence_length
                 if args.stage == "pretrain" else None,
+                "training_byte_tokens_seen": step * args.batch_size * args.sequence_length
+                if args.stage == "pretrain" else None,
+                "pretraining_train_corpus_bytes": train_stream.length
+                if args.stage == "pretrain" else None,
+                "pretraining_token_unit": "utf8_byte"
+                if args.stage == "pretrain" else None,
+                "byte_tokens_seen_per_parameter": (
+                    step * args.batch_size * args.sequence_length
+                    / float(model.parameter_count(trainable_only=False))
+                ) if args.stage == "pretrain" else None,
             })
         if report_dir:
             # Keep a compact append-only metrics file; checkpoints are authoritative.

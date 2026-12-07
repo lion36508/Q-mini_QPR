@@ -50,6 +50,9 @@ class QZ1AdvancedLanguagePipelineTests(unittest.TestCase):
                 "source": "Example English text corpus",
                 "license": "CC0-1.0",
                 "revision": "immutable-dataset-commit",
+                "encoding": "UTF-8 raw byte IDs 0..255; one byte per token",
+                "token_unit": "utf8_byte",
+                "vocab_size": 272,
                 "train_file": "train.bin",
                 "train_tokens": len(train),
                 "train_sha256": self.sha(train),
@@ -70,6 +73,11 @@ class QZ1AdvancedLanguagePipelineTests(unittest.TestCase):
             self.assertEqual(Path(report["train_file"]).read_bytes(), train)
 
             manifest = json.loads((data / "pretraining_manifest.json").read_text())
+            manifest["token_unit"] = "bpe"
+            self.write_json(data / "pretraining_manifest.json", manifest)
+            with self.assertRaisesRegex(ValueError, "raw UTF-8 byte"):
+                pipeline._approved_pretraining_data(root)
+            manifest["token_unit"] = "utf8_byte"
             manifest["validation_sources"][0]["sha256"] = manifest["train_sources"][0]["sha256"]
             self.write_json(data / "pretraining_manifest.json", manifest)
             with self.assertRaisesRegex(ValueError, "overlap"):
@@ -89,6 +97,9 @@ class QZ1AdvancedLanguagePipelineTests(unittest.TestCase):
                 "source": "source",
                 "license": "CC0-1.0",
                 "revision": "revision",
+                "encoding": "UTF-8 raw byte IDs 0..255; one byte per token",
+                "token_unit": "utf8_byte",
+                "vocab_size": 272,
                 "train_file": "train.bin",
                 "train_tokens": len(train),
                 "train_sha256": self.sha(train),
@@ -112,7 +123,8 @@ class QZ1AdvancedLanguagePipelineTests(unittest.TestCase):
             root = Path(temporary)
             data = root / "data"
             data.mkdir()
-            train, validation = b'{"messages":[]}' + b"\n", b'{"messages":[1]}' + b"\n"
+            train = b'{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]}\n'
+            validation = b'{"messages":[{"role":"user","content":"goodbye"},{"role":"assistant","content":"see you"}]}\n'
             (data / "oasst1-en-train.jsonl").write_bytes(train)
             (data / "oasst1-en-validation.jsonl").write_bytes(validation)
             common = {

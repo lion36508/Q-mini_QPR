@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import random
 from pathlib import Path
 import sys
 import tempfile
@@ -52,6 +53,50 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             hopfield_capacity=8,
             latent_steps=3,
         )
+
+    def test_validation_reservoir_is_reproducible_and_samples_beyond_the_prefix(self):
+        import json
+        from qz1.conversation_tokenizer import ByteConversationTokenizer
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "validation.jsonl"
+            with path.open("w", encoding="utf-8") as handle:
+                for index in range(300):
+                    handle.write(json.dumps({
+                        "messages": [
+                            {"role": "user", "content": f"question-{index}"},
+                            {"role": "assistant", "content": f"answer-{index}"},
+                        ]
+                    }) + "\n")
+
+            tokenizer = ByteConversationTokenizer()
+            first = trainer._sample_validation_conversations(
+                path, tokenizer, sample_size=32, rng=random.Random(1729)
+            )
+            second = trainer._sample_validation_conversations(
+                path, tokenizer, sample_size=32, rng=random.Random(1729)
+            )
+            decoded = [tokenizer.decode(item["input_ids"]) for item in first]
+            decoded_again = [tokenizer.decode(item["input_ids"]) for item in second]
+            self.assertEqual(decoded, decoded_again)
+            self.assertEqual(len(decoded), 32)
+            indices = {
+                int(text.split("answer-", 1)[1])
+                for text in decoded
+                if "answer-" in text
+            }
+            self.assertEqual(len(indices), 32)
+            self.assertTrue(any(index >= 150 for index in indices))
+
+    def test_validation_reservoir_handles_small_splits_and_rejects_bad_limits(self):
+        self.assertEqual(
+            trainer._reservoir_sample([1, 2, 3], 10, random.Random(7)),
+            [1, 2, 3],
+        )
+        with self.assertRaises(ValueError):
+            trainer._reservoir_sample([1, 2], 0, random.Random(7))
+        with self.assertRaises(TypeError):
+            trainer._reservoir_sample([1, 2], 1, None)
 
     def test_chunked_language_loss_counts_cross_chunk_targets_and_backpropagates(self):
         model = self.small_model()
@@ -141,6 +186,9 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
                 "source": "test corpus",
                 "license": "CC0-1.0",
                 "revision": "test-sha",
+                "encoding": "UTF-8 raw byte IDs 0..255; one byte per token",
+                "token_unit": "utf8_byte",
+                "vocab_size": 272,
                 "train_file": "train.bin",
                 "train_tokens": train.stat().st_size,
                 "train_sha256": train_sha,
@@ -153,6 +201,11 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             self.assertEqual(result[0], train)
             self.assertEqual(result[1], validation)
             self.assertEqual(len(result[2]), 64)
+            manifest["token_unit"] = "bpe"
+            (root / "pretraining_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "raw UTF-8 byte"):
+                trainer._pretraining_data(Path(temporary))
+            manifest["token_unit"] = "utf8_byte"
             manifest["status"] = "pending_review"
             (root / "pretraining_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with self.assertRaises(ValueError):
@@ -187,6 +240,100 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             self.assertEqual(len(train_sha), 64)
             self.assertEqual(len(val_sha), 64)
             self.assertNotEqual(train_rows[0]["sha256"], val_rows[0]["sha256"])
+
+    def test_generic_pretraining_importer_reuses_and_approves_without_overwrite(self):
+        import json
+        from unittest.mock import patch
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import prepare_qz1_english_pretraining as prepare
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            train_dir = base / "train"
+            validation_dir = base / "validation"
+            output_dir = base / "out"
+            train_dir.mkdir()
+            validation_dir.mkdir()
+            (train_dir / "a.txt").write_text("English training corpus. " * 80, encoding="utf-8")
+            (validation_dir / "b.txt").write_text("Held-out validation corpus. " * 80, encoding="utf-8")
+            common = [
+                "--train-dir", str(train_dir),
+                "--validation-dir", str(validation_dir),
+                "--output-dir", str(output_dir),
+                "--source", "Test source",
+                "--license", "CC0-1.0",
+                "--revision", "immutable-test-revision",
+            ]
+            with patch.object(sys, "argv", ["prepare", *common]):
+                self.assertEqual(prepare.main(), 0)
+            manifest_path = output_dir / "pretraining_manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["status"], "pending_review")
+            self.assertEqual(manifest["token_unit"], "utf8_byte")
+            before = {
+                name: (output_dir / name).read_bytes()
+                for name in ("train.bin", "validation.bin")
+            }
+            with patch.object(sys, "argv", ["prepare", *common, "--approval", "APPROVE"]):
+                self.assertEqual(prepare.main(), 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["status"], "approved")
+            self.assertEqual(
+                {name: (output_dir / name).read_bytes() for name in before},
+                before,
+            )
+            (train_dir / "a.txt").write_text("Different changed source. " * 80, encoding="utf-8")
+            with patch.object(sys, "argv", ["prepare", *common]):
+                with self.assertRaisesRegex(ValueError, "source files differ"):
+                    prepare.main()
+            self.assertEqual(
+                {name: (output_dir / name).read_bytes() for name in before},
+                before,
+            )
+
+    def test_generic_pretraining_importer_rolls_back_partial_stream_writes(self):
+        from unittest.mock import patch
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import prepare_qz1_english_pretraining as prepare
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            train_dir = base / "train"
+            validation_dir = base / "validation"
+            output_dir = base / "out"
+            train_dir.mkdir()
+            validation_dir.mkdir()
+            (train_dir / "a.txt").write_text("English training data. " * 80, encoding="utf-8")
+            (validation_dir / "b.txt").write_text("Independent validation data. " * 80, encoding="utf-8")
+            common = [
+                "--train-dir", str(train_dir),
+                "--validation-dir", str(validation_dir),
+                "--output-dir", str(output_dir),
+                "--source", "Rollback test corpus",
+                "--license", "CC0-1.0",
+                "--revision", "rollback-test-revision",
+            ]
+            original = prepare._write_token_stream
+            calls = {"count": 0}
+            def fail_second(files, target, *, source_root):
+                calls["count"] += 1
+                if calls["count"] == 2:
+                    raise OSError("simulated validation stream write failure")
+                return original(files, target, source_root=source_root)
+            with patch.object(sys, "argv", ["prepare", *common]):
+                with patch.object(prepare, "_write_token_stream", side_effect=fail_second):
+                    with self.assertRaisesRegex(OSError, "simulated"):
+                        prepare.main()
+            self.assertFalse((output_dir / "train.bin").exists())
+            self.assertFalse((output_dir / "validation.bin").exists())
+            self.assertFalse((output_dir / "pretraining_manifest.json").exists())
+            self.assertEqual(list(output_dir.iterdir()), [])
 
     def test_best_checkpoint_requires_status_hash_and_completed_stage(self):
         import json
@@ -223,6 +370,34 @@ class QZ1AdvancedLanguageTrainingTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 promoter._stage_best_checkpoint(training, "pretrain")
+
+    def test_best_checkpoint_may_precede_final_training_step(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import promote_qz1_advanced_checkpoint as promoter
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(
+            promoter._validate_best_checkpoint_step(
+                {"step": 40}, {"step": 100}
+            ),
+            40,
+        )
+        self.assertEqual(
+            promoter._validate_best_checkpoint_step(
+                {"step": 100}, {"step": 100}
+            ),
+            100,
+        )
+        with self.assertRaisesRegex(ValueError, "later than"):
+            promoter._validate_best_checkpoint_step(
+                {"step": 101}, {"step": 100}
+            )
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            promoter._validate_best_checkpoint_step(
+                {"step": True}, {"step": 100}
+            )
 
     def test_cpu_precision_is_always_fp32(self):
         precision, dtype = trainer._select_precision(torch.device("cpu"), "auto")

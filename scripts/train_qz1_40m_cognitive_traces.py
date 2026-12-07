@@ -20,60 +20,11 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 import torch
 
 from qz1_training.alu_traces import read_verified_cognitive_jsonl
+from qz1_training.cognitive_audit import resolve_trace_dataset
 from qz1_training.checkpoints import export_model_weights, sha256_file
 from qz1_training.cognitive import QZ1CognitiveTraceTrainer
 from qz1_training.inference import load_trained_qz1_model
 from qz1_training.workspace import verify_workspace_binding
-
-
-def resolve_trace_dataset(
-    training_dir: Path,
-    relative_name: str,
-    *,
-    expected_split: str,
-) -> tuple[Path, str]:
-    """Resolve an approved manifest-listed trace file inside workspace/data."""
-    data_root = (training_dir / "data").resolve()
-    requested_source = data_root / relative_name
-    current = requested_source
-    while current != data_root and data_root in current.parents:
-        if current.is_symlink():
-            raise ValueError("cognitive trace dataset paths cannot contain symlinks")
-        current = current.parent
-    source = requested_source.resolve()
-    try:
-        source.relative_to(data_root)
-    except ValueError as exc:
-        raise ValueError("cognitive trace JSONL must remain inside training workspace data/") from exc
-    if source.is_symlink() or not source.is_file():
-        raise FileNotFoundError(source)
-    manifest_path = data_root / "dataset_manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if (
-        not isinstance(manifest, dict)
-        or manifest.get("format") != "qz1-dataset-manifest-v1"
-        or manifest.get("status") != "approved"
-        or not isinstance(manifest.get("datasets"), list)
-    ):
-        raise ValueError("training workspace dataset manifest must be approved")
-    entries = [
-        entry for entry in manifest["datasets"]
-        if isinstance(entry, dict) and entry.get("file") == relative_name
-    ]
-    if len(entries) != 1:
-        raise ValueError("manifest must contain exactly one entry for each cognitive trace file")
-    entry = entries[0]
-    for field in ("source", "license", "version", "split", "sha256"):
-        if not isinstance(entry.get(field), str) or not entry[field].strip():
-            raise ValueError(f"cognitive trace manifest requires non-empty {field}")
-    if entry["split"] != expected_split:
-        raise ValueError(
-            f"cognitive trace file {relative_name!r} must have split={expected_split!r}"
-        )
-    digest = sha256_file(source)
-    if entry["sha256"].lower() != digest:
-        raise ValueError(f"cognitive trace SHA-256 mismatch for {relative_name}")
-    return source, digest
 
 
 def _read_traces(path: Path, *, vocab_size: int, register_count: int, max_tokens: int):
