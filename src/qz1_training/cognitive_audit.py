@@ -43,7 +43,7 @@ def resolve_trace_dataset(
         or any(part in ("", ".", "..") for part in relative.parts)
         or relative.parts[0] == "data"
     ):
-        raise ValueError("cognitive trace filename must be a canonical relative path")
+        raise ValueError("cognitive trace filename must be a canonical relative path inside training workspace data directory")
 
     workspace = Path(training_dir).expanduser()
     if workspace.is_symlink() or not workspace.is_dir():
