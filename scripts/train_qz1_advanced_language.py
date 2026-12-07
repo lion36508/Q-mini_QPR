@@ -330,7 +330,7 @@ def _pretraining_data(training_dir: Path):
 
 
 def _conversation_data(training_dir: Path, tokenizer: ByteConversationTokenizer):
-    from train_qz1_40m_conversations import resolve_approved_conversation_splits
+    from qz1_training.conversation_audit import resolve_approved_conversation_splits
 
     (
         train_path,
