@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "src"))
 try:
     import prepare_qz1_conversation_data as importer
-    from train_qz1_40m_conversations import resolve_approved_conversation_splits
+    from qz1_training.conversation_audit import resolve_approved_conversation_splits
 finally:
     sys.path.pop(0)
     sys.path.pop(0)
