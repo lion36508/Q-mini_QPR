@@ -110,6 +110,21 @@ def _stage_best_checkpoint(training_dir: Path, stage: str) -> tuple[Path, dict[s
     return candidate, status
 
 
+def _validate_best_checkpoint_step(
+    candidate: dict[str, object],
+    status: dict[str, object],
+) -> int:
+    """Allow best-validation weights from an earlier step, never a future step."""
+    best_step = candidate.get("step")
+    completed_step = status.get("step")
+    for name, value in (("best checkpoint step", best_step), ("completed stage step", completed_step)):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer")
+    if best_step > completed_step:
+        raise ValueError("best checkpoint step cannot be later than the completed training step")
+    return best_step
+
+
 def _promote(model_dir: Path, training_dir: Path, stage: str) -> dict[str, object]:
     if model_dir.is_symlink() or not model_dir.is_dir():
         raise ValueError("model package must be an existing real directory")
@@ -135,12 +150,12 @@ def _promote(model_dir: Path, training_dir: Path, stage: str) -> dict[str, objec
         "model_parameter_count": model.parameter_count(trainable_only=False),
         "tokenizer_fingerprint": tokenizer.fingerprint,
         "dataset_fingerprint": status.get("dataset_fingerprint"),
-        "step": status.get("step"),
     }
     if stage in ("pretrain", "conversation"):
         expected["stage"] = stage
     if not isinstance(candidate, dict):
         raise ValueError("best checkpoint payload is malformed")
+    _validate_best_checkpoint_step(candidate, status)
     for key, value in expected.items():
         if candidate.get(key) != value:
             raise ValueError(f"best checkpoint identity mismatch for {key}")
