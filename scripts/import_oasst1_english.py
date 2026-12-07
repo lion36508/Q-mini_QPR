@@ -525,7 +525,6 @@ def _validate_existing_jsonl(path: Path) -> int:
 def _reuse_existing_oasst1_import(
     *,
     manifest: dict[str, Any],
-    manifest_path: Path,
     report_path: Path,
     train_path: Path,
     validation_path: Path,
@@ -564,12 +563,16 @@ def _reuse_existing_oasst1_import(
             "files were not changed"
         )
 
+    train_details = report.get("train")
+    validation_details = report.get("validation")
+    if not isinstance(train_details, dict) or not isinstance(validation_details, dict):
+        raise ValueError("Existing OASST1 report is missing split statistics")
     revision = report["dataset_revision"]
     expected_files = (
         (train_path, "train", report.get("train_jsonl_sha256"),
-         report.get("train", {}).get("exported_conversations")),
+         train_details.get("exported_conversations")),
         (validation_path, "validation", report.get("validation_jsonl_sha256"),
-         report.get("validation", {}).get("exported_conversations")),
+         validation_details.get("exported_conversations")),
     )
     entries = manifest.get("datasets")
     if not isinstance(entries, list):
@@ -658,7 +661,6 @@ def import_oasst1(
         if reuse_existing and not overwrite:
             return _reuse_existing_oasst1_import(
                 manifest=manifest,
-                manifest_path=manifest_path,
                 report_path=report_path,
                 train_path=train_path,
                 validation_path=validation_path,
