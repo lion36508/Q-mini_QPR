@@ -112,7 +112,8 @@ class QZ1AdvancedLanguagePipelineTests(unittest.TestCase):
             root = Path(temporary)
             data = root / "data"
             data.mkdir()
-            train, validation = b'{"messages":[]}' + b"\n", b'{"messages":[1]}' + b"\n"
+            train = b'{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]}\n'
+            validation = b'{"messages":[{"role":"user","content":"goodbye"},{"role":"assistant","content":"see you"}]}\n'
             (data / "oasst1-en-train.jsonl").write_bytes(train)
             (data / "oasst1-en-validation.jsonl").write_bytes(validation)
             common = {
