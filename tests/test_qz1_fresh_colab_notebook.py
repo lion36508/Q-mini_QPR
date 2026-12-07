@@ -33,6 +33,9 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
     def test_build_uses_pinned_source_and_a_new_drive_root(self):
         build = self.code_cells[0]
         self.assertIn(EXPECTED_SOURCE_COMMIT, build)
+        self.assertIn('SOURCE_BRANCH = "feat/qz1-fresh-advanced-colab-drive"', build)
+        self.assertIn('"git", "fetch", "--unshallow"', build)
+        self.assertIn('"git", "checkout", "--detach", SOURCE_COMMIT', build)
         self.assertIn("QZ1-Advanced-Fresh-Model", build)
         self.assertNotIn("/MyDrive/QZ1-40M/", build)
         self.assertIn("verify_package_integrity", build)
