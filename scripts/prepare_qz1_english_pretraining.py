@@ -42,6 +42,82 @@ def _collect(root: Path) -> list[Path]:
     return files
 
 
+
+def _source_records(files: list[Path], source_root: Path) -> list[dict[str, object]]:
+    """Fingerprint source files without writing or mutating the output folder."""
+    records = []
+    for path in files:
+        digest = hashlib.sha256()
+        size = 0
+        decoder = codecs.getincrementaldecoder("utf-8")("strict")
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                decoder.decode(chunk, final=False)
+                digest.update(chunk)
+                size += len(chunk)
+            decoder.decode(b"", final=True)
+        records.append({
+            "relative_name": path.relative_to(source_root).as_posix(),
+            "sha256": digest.hexdigest(),
+            "utf8_bytes": size,
+        })
+    return records
+
+
+def _existing_preparation(
+    output_dir: Path,
+    *,
+    source: str,
+    license_name: str,
+    revision: str,
+    train_records: list[dict[str, object]],
+    validation_records: list[dict[str, object]],
+) -> dict[str, object] | None:
+    """Verify and reuse an earlier preparation; never silently overwrite it."""
+    manifest_path = output_dir / "pretraining_manifest.json"
+    if not manifest_path.exists():
+        if any(output_dir.iterdir()):
+            raise FileExistsError(
+                f"{output_dir} is non-empty but has no recognized manifest; "
+                "inspect it manually and do not overwrite it."
+            )
+        return None
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("pretraining manifest is missing or unsafe")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("format") != "qz1-byte-pretraining-manifest-v1":
+        raise ValueError("existing pretraining manifest has an unsupported format")
+    if (
+        manifest.get("source") != source
+        or manifest.get("license") != license_name
+        or manifest.get("revision") != revision
+    ):
+        raise ValueError("existing pretraining manifest belongs to different source provenance")
+    for split, records in (("train", train_records), ("validation", validation_records)):
+        stored = manifest.get(f"{split}_sources")
+        if stored != records:
+            raise ValueError(f"existing pretraining {split} source files differ; refusing overwrite")
+        filename = manifest.get(f"{split}_file")
+        if not isinstance(filename, str) or Path(filename).name != filename:
+            raise ValueError(f"existing pretraining {split} token filename is unsafe")
+        token_path = output_dir / filename
+        expected_hash = manifest.get(f"{split}_sha256")
+        expected_size = manifest.get(f"{split}_tokens")
+        if (
+            token_path.is_symlink()
+            or not token_path.is_file()
+            or not isinstance(expected_hash, str)
+            or _sha256(token_path) != expected_hash
+            or token_path.stat().st_size != expected_size
+        ):
+            raise ValueError(f"existing pretraining {split} stream failed integrity verification")
+    if manifest.get("token_unit") not in (None, "utf8_byte"):
+        raise ValueError("existing pretraining token unit is not raw UTF-8 byte")
+    if "raw byte" not in str(manifest.get("encoding", "")).lower():
+        raise ValueError("existing pretraining manifest does not declare raw byte encoding")
+    return manifest
+
+
 def _write_token_stream(
     files: list[Path], target: Path, *, source_root: Path
 ) -> tuple[int, str, list[dict[str, object]]]:
@@ -118,7 +194,10 @@ def main() -> int:
 
     train_root = args.train_dir.expanduser().resolve()
     validation_root = args.validation_dir.expanduser().resolve()
-    output_root = args.output_dir.expanduser().resolve()
+    output_link = args.output_dir.expanduser()
+    if output_link.is_symlink():
+        raise ValueError("output directory must not be a symlink")
+    output_root = output_link.resolve()
     if train_root == validation_root or train_root in validation_root.parents or validation_root in train_root.parents:
         raise ValueError("training and validation source directories must be separate")
     if (
@@ -134,8 +213,51 @@ def main() -> int:
 
     train_files = _collect(train_root)
     validation_files = _collect(validation_root)
+    train_source_records = _source_records(train_files, train_root)
+    validation_source_records = _source_records(validation_files, validation_root)
+    if len({item["sha256"] for item in train_source_records}) != len(train_source_records):
+        raise ValueError("duplicate source files found inside the training split")
+    if len({item["sha256"] for item in validation_source_records}) != len(validation_source_records):
+        raise ValueError("duplicate source files found inside the validation split")
+    if {item["sha256"] for item in train_source_records} & {item["sha256"] for item in validation_source_records}:
+        raise ValueError("identical source text files appear in both train and validation splits")
+
+    output_root.mkdir(parents=True, exist_ok=True)
+    if output_root.is_symlink() or not output_root.is_dir():
+        raise ValueError("output directory must be a real directory")
+    existing = _existing_preparation(
+        output_root,
+        source=args.source,
+        license_name=args.license,
+        revision=args.revision,
+        train_records=train_source_records,
+        validation_records=validation_source_records,
+    )
+    if existing is not None:
+        if args.approval == "APPROVE" and existing.get("status") != "approved":
+            existing["status"] = "approved"
+            existing["token_unit"] = "utf8_byte"
+            existing["approval_note"] = "Explicitly approved by caller after source/license/data review."
+            _atomic_json(output_root / "pretraining_manifest.json", existing)
+        elif existing.get("token_unit") is None:
+            existing["token_unit"] = "utf8_byte"
+            _atomic_json(output_root / "pretraining_manifest.json", existing)
+        print(json.dumps({
+            "status": existing.get("status"),
+            "output_dir": str(output_root),
+            "train_bytes": existing.get("train_tokens"),
+            "validation_bytes": existing.get("validation_tokens"),
+            "action": "approved_existing_preparation_without_overwriting_data"
+            if args.approval == "APPROVE"
+            else "verified_existing_preparation_no_overwrite",
+        }, indent=2, sort_keys=True))
+        return 0
+
     train_output = output_root / "train.bin"
     validation_output = output_root / "validation.bin"
+    for target in (train_output, validation_output, output_root / "pretraining_manifest.json"):
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"refusing to overwrite existing output: {target}")
     train_tokens, train_digest, train_records = _write_token_stream(
         train_files, train_output, source_root=train_root
     )
