@@ -390,7 +390,7 @@ def main() -> int:
     parser.add_argument("--language-loss-weight", type=float, default=0.0)
     parser.add_argument("--train-planner", action="store_true",
                         help="train the bounded means-ends planner using future-state prediction on verified traces")
-    parser.add_argument("--planner-loss-weight", type=float, default=0.1)
+    parser.add_argument("--planner-loss-weight", type=float, default=0.0)
     parser.add_argument("--max-trace-tokens", type=int, default=32768)
     parser.add_argument("--seed", type=int, default=8841)
     parser.add_argument("--resume", action="store_true")
@@ -411,8 +411,8 @@ def main() -> int:
         raise ValueError("invalid optimizer/loss settings")
     if args.train_planner and args.planner_loss_weight <= 0:
         raise ValueError("--train-planner requires a positive --planner-loss-weight")
-    if not args.train_planner and args.planner_loss_weight != 0.1:
-        raise ValueError("set --train-planner to use a non-default planner loss weight")
+    if not args.train_planner and args.planner_loss_weight > 0:
+        raise ValueError("--planner-loss-weight requires --train-planner")
     if args.train_backbone and args.language_loss_weight <= 0:
         raise ValueError("--train-backbone requires a positive language-loss weight")
 
