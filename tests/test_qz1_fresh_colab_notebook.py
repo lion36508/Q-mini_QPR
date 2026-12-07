@@ -2,7 +2,6 @@
 """Static checks for the fresh QZ1 Advanced Google Colab notebook."""
 from __future__ import annotations
 
-import ast
 import json
 from pathlib import Path
 import unittest
@@ -10,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK_PATH = ROOT / "colab" / "QZ1-Advanced-Fresh-Model-Drive.ipynb"
-EXPECTED_SOURCE_COMMIT = "c03d3886188377dd35f44c32ad92f4761d103d8b"
+EXPECTED_SOURCE_COMMIT = "5b2d797590465bb11d084cfcee18089533f01756"
 
 
 class QZ1FreshColabNotebookTests(unittest.TestCase):
@@ -26,7 +25,7 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
     def test_notebook_schema_and_code_cells_are_valid_python(self):
         self.assertEqual(self.notebook.get("nbformat"), 4)
         self.assertEqual(self.notebook.get("metadata", {}).get("kernelspec", {}).get("name"), "python3")
-        self.assertGreaterEqual(len(self.code_cells), 3)
+        self.assertGreaterEqual(len(self.code_cells), 5)
         for index, source in enumerate(self.code_cells):
             with self.subTest(cell=index):
                 compile(source, f"<qz1-fresh-colab-cell-{index}>", "exec")
@@ -48,13 +47,30 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
         self.assertIn('"--revision", "main"', importer)
         self.assertNotIn('"--approve"', importer)
 
-    def test_gpu_training_is_disabled_and_explicitly_requires_cuda(self):
-        training = self.code_cells[2]
+    def test_tinystories_import_is_raw_byte_level_and_review_gated(self):
+        importer = self.code_cells[2]
+        self.assertIn("import_tinystories_english.py", importer)
+        self.assertIn("APPROVE_TINYSTORIES_AFTER_MANUAL_REVIEW = False", importer)
+        self.assertIn('"--approval", "APPROVE"', importer)
+        self.assertIn("train_tokens", importer)
+
+    def test_custom_chat_import_is_optional_and_review_gated(self):
+        importer = self.code_cells[3]
+        self.assertIn("prepare_qz1_conversation_data.py", importer)
+        self.assertIn("PREPARE_OR_VERIFY_CUSTOM_CHAT = False", importer)
+        self.assertIn("APPROVE_CUSTOM_CHAT_AFTER_MANUAL_REVIEW = False", importer)
+        self.assertIn('"--approval", "APPROVE"', importer)
+
+    def test_gpu_training_is_disabled_and_reports_byte_exposures(self):
+        training = self.code_cells[4]
         self.assertIn("RUN_GPU_TRAINING = False", training)
         self.assertIn("torch.cuda.is_available()", training)
         self.assertIn('"--device", "cuda"', training)
-        self.assertIn("pretrain.get(\"status\") != \"approved\"", training)
-        self.assertIn("conversations.get(\"status\") != \"approved\"", training)
+        self.assertIn('pretrain.get("status") != "approved"', training)
+        self.assertIn('conversations.get("status") != "approved"', training)
+        self.assertIn("planned_exposures", training)
+        self.assertIn("pretrain.get(\"token_unit\") != \"utf8_byte\"", training)
+        self.assertIn("advanced_parameter_count", training)
 
 
 if __name__ == "__main__":
