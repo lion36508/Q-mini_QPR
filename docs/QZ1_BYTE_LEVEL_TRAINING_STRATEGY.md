@@ -33,7 +33,7 @@ With the current Stage-0 pilot defaults (batch 4, sequence length 512, 100,000 o
 
 ### Stage 0 — English raw-byte causal pretraining
 
-Train the causal next-byte objective on licensed, clean, deduplicated English text. QZ1 learns UTF-8 byte sequences directly; it is not learning a BPE vocabulary. Use a separate validation split from the same declared source/version, with hashes in the approved manifest.
+Train the causal next-byte objective on licensed, clean, deduplicated English text. QZ1 learns UTF-8 byte sequences directly; it is not learning a BPE vocabulary. The generic `.txt` preparation tool checks exact source-file hash overlap and duplicate files, but it does not perform paragraph-level or semantic deduplication; the supplied corpus must already be cleaned and deduplicated. Use a separate validation split from the same declared source/version, with hashes in the approved manifest.
 
 TinyStories is an optional narrow starting corpus for simple short-story language. Its published dataset is a synthetic short-story corpus; it is not a human casual-conversation dataset. Its paper reports its own tokenizer's token counts, which must not be copied into QZ1's byte-count field. The pinned TinyStories importer verifies the source files and creates raw UTF-8 byte streams, and leaves them `pending_review` by default. Review the exact source revision, CDLA-Sharing-1.0 terms, sample text, split hashes and intended use before explicitly approving.
 
