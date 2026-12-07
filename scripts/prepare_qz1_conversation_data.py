@@ -136,12 +136,55 @@ def main() -> int:
             raise ValueError("input JSONL files must be outside the training workspace data folder")
 
     manifest_path = data_dir / "dataset_manifest.json"
-    if manifest_path.exists() or manifest_path.is_symlink():
-        raise FileExistsError(
-            "dataset_manifest.json already exists. This workspace already has a dataset; "
-            "do not mix OASST1 and custom data implicitly. Use a fresh training workspace "
-            "or deliberately prepare a combined dataset with its own audited manifest."
-        )
+    if manifest_path.is_symlink():
+        raise ValueError("dataset manifest must not be a symlink")
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        tokenizer = ByteConversationTokenizer()
+        train_count = _validate_jsonl(train, tokenizer)
+        validation_count = _validate_jsonl(validation, tokenizer)
+        split_counts = audit_conversation_splits(train, validation)
+        expected = {
+            "train": ("curated-chat-train.jsonl", _sha256(train)),
+            "validation": ("curated-chat-validation.jsonl", _sha256(validation)),
+        }
+        entries = manifest.get("datasets") if isinstance(manifest, dict) else None
+        if (
+            manifest.get("format") != "qz1-dataset-manifest-v1"
+            or not isinstance(entries, list)
+            or len(entries) != 2
+        ):
+            raise ValueError("existing dataset manifest is not this curated-chat preparation")
+        for split, (filename, digest) in expected.items():
+            rows = [
+                row for row in entries
+                if isinstance(row, dict) and row.get("split") == split
+            ]
+            target = data_dir / filename
+            if (
+                len(rows) != 1
+                or rows[0].get("file") != filename
+                or rows[0].get("source") != args.source
+                or rows[0].get("license") != args.license
+                or rows[0].get("version") != args.revision
+                or rows[0].get("sha256") != digest
+                or target.is_symlink()
+                or not target.is_file()
+                or _sha256(target) != digest
+            ):
+                raise ValueError("existing curated-chat data/manifest does not match these exact inputs")
+        if args.approval == "APPROVE" and manifest.get("status") != "approved":
+            manifest["status"] = "approved"
+            manifest["approval_note"] = "Explicitly approved by caller after manual review."
+            _atomic_json(manifest_path, manifest)
+        print(json.dumps({
+            "status": manifest.get("status"),
+            "train_conversations": train_count,
+            "validation_conversations": validation_count,
+            "manifest": str(manifest_path),
+            "action": "approved_existing_data_without_overwriting" if args.approval == "APPROVE" else "verified_existing_data_no_overwrite",
+        }, indent=2, sort_keys=True))
+        return 0
     train_name = "curated-chat-train.jsonl"
     validation_name = "curated-chat-validation.jsonl"
     train_target = data_dir / train_name
