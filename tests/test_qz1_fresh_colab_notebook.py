@@ -61,6 +61,19 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
         self.assertIn("APPROVE_CUSTOM_CHAT_AFTER_MANUAL_REVIEW = False", importer)
         self.assertIn('"--approval", "APPROVE"', importer)
 
+    def test_stage2_exact_alu_import_and_training_are_separately_gated(self):
+        cognitive_import = self.code_cells[5]
+        cognitive_train = self.code_cells[6]
+        self.assertIn("prepare_qz1_advanced_cognitive_data.py", cognitive_import)
+        self.assertIn("PREPARE_OR_VERIFY_COGNITIVE = False", cognitive_import)
+        self.assertIn("APPROVE_COGNITIVE_AFTER_MANUAL_REVIEW = False", cognitive_import)
+        self.assertIn("RUN_COGNITIVE_TRAINING = False", cognitive_train)
+        self.assertIn("PROMOTE_COGNITIVE_AFTER_REVIEW = False", cognitive_train)
+        self.assertIn("train_qz1_advanced_cognitive_traces.py", cognitive_train)
+        self.assertIn('"--device", "cuda"', cognitive_train)
+        self.assertIn("promote_qz1_advanced_checkpoint.py", cognitive_train)
+        self.assertIn('"--stage", "cognitive"', cognitive_train)
+
     def test_gpu_training_is_disabled_and_reports_byte_exposures(self):
         training = self.code_cells[4]
         self.assertIn("RUN_GPU_TRAINING = False", training)
