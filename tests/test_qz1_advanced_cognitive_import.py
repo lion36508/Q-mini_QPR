@@ -137,6 +137,42 @@ class QZ1AdvancedCognitiveImportTests(unittest.TestCase):
             self.assertFalse((data / importer.TRAIN_NAME).exists())
             self.assertFalse((data / importer.MANIFEST_NAME).exists())
 
+    def test_call_alu_must_have_a_following_token(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / "training"
+            (workspace / "data").mkdir(parents=True)
+            train = root / "train.jsonl"
+            validation = root / "validation.jsonl"
+            terminal_call = {
+                "input_ids": [257, 259, 266, 262, 267],
+                "initial_registers": [3, 4],
+                "actions": [
+                    {"position": 2, "action": "THINK"},
+                    {
+                        "position": 4,
+                        "action": "CALL_ALU",
+                        "opcode": "ADD",
+                        "src1": 0,
+                        "src2": 1,
+                        "dst": 2,
+                        "expected_result": 7,
+                    },
+                ],
+            }
+            self.write_jsonl(train, [
+                terminal_call,
+                self.trace(10, 4, opcode="SUB", marker=66),
+            ])
+            self.write_jsonl(validation, [self.trace(5, 6, opcode="MUL", marker=67)])
+            argv = self._argv(train, validation, workspace)
+            with patch.object(sys, "argv", argv):
+                with self.assertRaisesRegex(ValueError, "CALL_ALU must be followed by at least one token"):
+                    importer.main()
+            data = workspace / "data"
+            self.assertFalse((data / importer.TRAIN_NAME).exists())
+            self.assertFalse((data / importer.MANIFEST_NAME).exists())
+
     def test_train_validation_trace_leakage_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
