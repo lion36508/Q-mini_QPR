@@ -104,6 +104,26 @@ class QZ1AdvancedCognitiveTrainingTests(unittest.TestCase):
         loss.backward()
         self.assertIsNone(planner.weight.grad)
 
+    def test_planner_checkpoint_selection_uses_controller_accuracy_and_prediction_loss(self):
+        metrics = {
+            "macro_field_accuracy": 0.8,
+            "mean_planner_prediction_loss": 1.0,
+        }
+        joint_score = cognitive._validation_selection_score(
+            metrics, planner_enabled=True, planner_weight=0.1
+        )
+        controller_only_score = cognitive._validation_selection_score(
+            metrics, planner_enabled=False, planner_weight=0.0
+        )
+        self.assertAlmostEqual(joint_score, 0.7)
+        self.assertAlmostEqual(controller_only_score, 0.8)
+        with self.assertRaisesRegex(ValueError, "planner validation loss"):
+            cognitive._validation_selection_score(
+                {**metrics, "mean_planner_prediction_loss": float("nan")},
+                planner_enabled=True,
+                planner_weight=0.1,
+            )
+
     def test_planner_objective_requires_a_future_segment(self):
         planner = torch.nn.Linear(4, 4, bias=False)
         outputs = self.make_outputs(planner)[:1]
