@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK_PATH = ROOT / "colab" / "QZ1-Advanced-Fresh-Model-Drive.ipynb"
-EXPECTED_SOURCE_COMMIT = "49987b2c0a3aa3f435ce2ec0afd4f80a596e9b46"
+EXPECTED_SOURCE_COMMIT = "8edf70d5b531b05712ad91631ff10f8af5804c30"
 
 
 class QZ1FreshColabNotebookTests(unittest.TestCase):
@@ -49,6 +49,10 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
         self.assertIn("import_oasst1_english.py", importer)
         self.assertIn('"--revision", "main"', importer)
         self.assertNotIn('"--approve"', importer)
+        self.assertIn('QZ1_HF_CACHE_DIR', importer)
+        self.assertIn('capture_output=True, text=True', importer)
+        self.assertIn('result.stderr', importer)
+        self.assertIn('datasets>=3.0,<5', importer)
 
     def test_tinystories_import_is_raw_byte_level_and_review_gated(self):
         importer = self.code_cells[2]

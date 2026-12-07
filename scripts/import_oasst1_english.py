@@ -40,7 +40,24 @@ DETOXIFY_THRESHOLDS = {
 
 
 def _label_map(labels: object) -> dict[str, object]:
-    """Read both OASST1 nested value/count structs and older name/value arrays."""
+    """Normalize OASST label structs from Arrow/Parquet and legacy exports.
+
+    Hugging Face's published OASST1 Parquet schema exposes labels as a
+    sequence of structs with name, value and count fields. Depending on the
+    loader/version this arrives as list[dict]. Older JSON exports can instead
+    use a name/value pair or a mapping from label names to nested value/count
+    records.
+    """
+    if isinstance(labels, (list, tuple)):
+        result: dict[str, object] = {}
+        for entry in labels:
+            if not isinstance(entry, Mapping):
+                continue
+            name = entry.get("name")
+            if isinstance(name, str) and "value" in entry:
+                result[name] = entry["value"]
+        return result
+
     if not isinstance(labels, Mapping):
         return {}
     names, values = labels.get("name"), labels.get("value")
