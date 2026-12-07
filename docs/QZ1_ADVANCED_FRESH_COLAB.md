@@ -132,10 +132,13 @@ python scripts/train_qz1_advanced_cognitive_traces.py \
   --training-dir /path/to/QZ1-Advanced-Training \
   --train-jsonl qz1-cognitive-train.jsonl \
   --validation-jsonl qz1-cognitive-validation.jsonl \
-  --device cuda --precision auto --optimizer adamw --epochs 5 --max-steps 0
+  --device cuda --precision auto --optimizer adamw --epochs 5 --max-steps 0 \
+  --train-planner --planner-loss-weight 0.1
 ```
 
-It writes its resumable checkpoints under `checkpoints/advanced/` and does not change the model package during training. Inspect `advanced_cognitive_status.json` and held-out controller accuracy. Only then promote the best checkpoint:
+The example explicitly enables an optional self-supervised planner objective: each earlier trace segment's `plan_state` predicts the detached final hidden state of a later segment from the same verified trace. It reports `planner_prediction_loss` (SmoothL1) and cosine similarity separately from controller accuracy. This is latent future-state prediction, not a direct goal-completion or task-planning benchmark. The objective defaults off in the trainer unless `--train-planner` is supplied. Checkpoint resume fingerprints both the planner flag and loss weight.
+
+It writes its resumable checkpoints under `checkpoints/advanced/` and does not change the model package during training. Inspect `advanced_cognitive_status.json`, held-out controller accuracy, and planner prediction metrics. Only then promote the best checkpoint:
 
 ```bash
 python scripts/promote_qz1_advanced_checkpoint.py \
