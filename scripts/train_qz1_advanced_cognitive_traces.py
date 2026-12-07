@@ -43,10 +43,8 @@ from qz1_training.workspace import (
     verify_workspace_binding,
     workspace_file_path,
 )
-from train_qz1_40m_cognitive_traces import (
-    _read_traces,
-    resolve_trace_dataset,
-)
+from train_qz1_40m_cognitive_traces import _read_traces
+from qz1_training.cognitive_audit import resolve_trace_dataset
 
 
 def _atomic_json(path: Path, payload: dict[str, object]) -> None:
