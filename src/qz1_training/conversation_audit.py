@@ -66,7 +66,13 @@ def resolve_approved_dataset(
     if not data_root.is_dir():
         raise FileNotFoundError(data_root)
 
-    source = (data_root / relative_path).resolve()
+    candidate = data_root / relative_path
+    current = data_root
+    for component in relative_path.parts:
+        current = current / component
+        if current.is_symlink():
+            raise ValueError("conversation dataset paths cannot contain symlinks")
+    source = candidate.resolve()
     try:
         source.relative_to(data_root)
     except ValueError as exc:
