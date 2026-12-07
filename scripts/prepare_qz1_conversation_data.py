@@ -150,7 +150,8 @@ def main() -> int:
         }
         entries = manifest.get("datasets") if isinstance(manifest, dict) else None
         if (
-            manifest.get("format") != "qz1-dataset-manifest-v1"
+            not isinstance(manifest, dict)
+            or manifest.get("format") != "qz1-dataset-manifest-v1"
             or not isinstance(entries, list)
             or len(entries) != 2
         ):
