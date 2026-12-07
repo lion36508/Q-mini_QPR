@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK_PATH = ROOT / "colab" / "QZ1-Advanced-Fresh-Model-Drive.ipynb"
-EXPECTED_SOURCE_COMMIT = "8edf70d5b531b05712ad91631ff10f8af5804c30"
+EXPECTED_SOURCE_COMMIT = "ba156e49af378063ca1f336eb1a176a827bb7690"
 
 
 class QZ1FreshColabNotebookTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
     def test_build_uses_pinned_source_and_a_new_drive_root(self):
         build = self.code_cells[0]
         self.assertIn(EXPECTED_SOURCE_COMMIT, build)
-        self.assertIn('SOURCE_BRANCH = "feat/qz1-fresh-advanced-colab-drive"', build)
+        self.assertIn('SOURCE_BRANCH = "fix/oasst1-safe-existing-import-reuse"', build)
         self.assertIn('"git", "fetch", "--unshallow"', build)
         self.assertIn('"git", "checkout", "--detach", SOURCE_COMMIT', build)
         self.assertIn("QZ1-Advanced-Fresh-Model", build)
@@ -48,6 +48,7 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
         importer = self.code_cells[1]
         self.assertIn("import_oasst1_english.py", importer)
         self.assertIn('"--revision", "main"', importer)
+        self.assertIn('"--reuse-existing"', importer)
         self.assertNotIn('"--approve"', importer)
         self.assertIn('QZ1_HF_CACHE_DIR', importer)
         self.assertIn('capture_output=True, text=True', importer)
