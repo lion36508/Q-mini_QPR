@@ -3,8 +3,8 @@
 """Device-flexible neural training for the integrated QZ1 Advanced Brain (CUDA preferred, CPU fallback).
 
 Stage 'pretrain' consumes a reviewed raw UTF-8 byte stream prepared by
-prepare_qz1_english_pretraining.py. Stage 'conversation' consumes approved
-English OASST1 JSONL through the existing provenance and split-audit pipeline.
+prepare_qz1_english_pretraining.py. Stage 'conversation' consumes a reviewed, manifest-approved English
+conversation JSONL pair (OASST1 or curated custom chat).
 All data loading, validation, checkpoint hashing and filesystem work run on
 CPU; neural forward/backward and optimizer updates use the selected device.
 """
@@ -44,11 +44,7 @@ from qz1_training.workspace import (
     workspace_file_path,
 )
 
-from train_qz1_40m_conversations import (
-    audit_conversation_splits,
-    iter_batches,
-    resolve_approved_dataset,
-)
+from train_qz1_40m_conversations import iter_batches
 
 
 def _canonical_json_digest(payload: object) -> str:
@@ -565,13 +561,11 @@ def main() -> int:
     tokenizer = ByteConversationTokenizer.load(model_dir / "tokenizer.json")
     if args.stage == "pretrain":
         train_file, validation_file, dataset_fingerprint, dataset_info = _pretraining_data(training_dir)
-        train_stream = ByteTokenStream(train_file)
-        validation_stream = None
+        train_stream = None
         train_iterator = None
     else:
         train_file, validation_file, dataset_fingerprint, dataset_info = _conversation_data(training_dir, tokenizer)
         train_stream = None
-        validation_stream = None
         train_iterator = None
 
     initialized_from_stage = None
