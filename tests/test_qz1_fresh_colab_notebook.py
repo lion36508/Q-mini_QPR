@@ -55,12 +55,18 @@ class QZ1FreshColabNotebookTests(unittest.TestCase):
         self.assertIn('result.stderr', importer)
         self.assertIn('datasets>=3.0,<5', importer)
 
-    def test_tinystories_import_is_raw_byte_level_and_review_gated(self):
+    def test_tinystories_import_is_raw_byte_level_review_gated_and_diagnostic(self):
         importer = self.code_cells[2]
         self.assertIn("import_tinystories_english.py", importer)
         self.assertIn("APPROVE_TINYSTORIES_AFTER_MANUAL_REVIEW = False", importer)
         self.assertIn('"--approval", "APPROVE"', importer)
         self.assertIn("train_tokens", importer)
+        self.assertIn("advanced_initial_checkpoint.pt", importer)
+        self.assertIn('capture_output=True, text=True', importer)
+        self.assertIn("result.stdout", importer)
+        self.assertIn("result.stderr", importer)
+        self.assertIn("result.returncode != 0", importer)
+        self.assertIn("Existing model, workspace and dataset files were not reset.", importer)
 
     def test_custom_chat_import_is_optional_and_review_gated(self):
         importer = self.code_cells[3]
