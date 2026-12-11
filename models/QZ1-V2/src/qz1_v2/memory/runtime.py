@@ -365,6 +365,7 @@ class ZAME6MemoryRuntime(torch.nn.Module):
         *,
         input_token_ids: Optional[Tensor] = None,
         beta=None,
+        reset_mask: Optional[Tensor] = None,
         return_core_aux: bool = False,
     ):
         if not isinstance(query, Tensor) or query.ndim != 3:
@@ -373,6 +374,15 @@ class ZAME6MemoryRuntime(torch.nn.Module):
         if state is None:
             state = self.init_state(batch, query.device, query.dtype)
         self._validate_state(state, batch, query.device, query.dtype)
+        if reset_mask is not None:
+            if not isinstance(reset_mask, Tensor) or reset_mask.dtype != torch.bool:
+                raise TypeError("reset_mask must be a boolean [batch] tensor")
+            if tuple(reset_mask.shape) != (batch,):
+                raise ValueError("reset_mask must have shape [batch]")
+            if reset_mask.device != query.device:
+                raise ValueError("reset_mask and query must share a device")
+            if bool(reset_mask.any()):
+                state = self.reset_stream(state, reset_mask, clear_cache=True)
         if self.ngram_cache is not None:
             if not isinstance(input_token_ids, Tensor) or tuple(input_token_ids.shape) != (batch,):
                 raise ValueError("input_token_ids with shape [batch] is required when N-gram cache is enabled")
@@ -397,12 +407,13 @@ class ZAME6MemoryRuntime(torch.nn.Module):
 
         if return_core_aux:
             core_output, core_state, core_diag = self.core.forward_step(
-                query, key, value, state.core, beta=beta, return_aux=True
+                query, key, value, state.core, beta=beta, reset_mask=reset_mask,
+                return_aux=True
             )
             diagnostics["core"] = core_diag
         else:
             core_output, core_state = self.core.forward_step(
-                query, key, value, state.core, beta=beta
+                query, key, value, state.core, beta=beta, reset_mask=reset_mask
             )
 
         if self.hopfield_cache is not None:

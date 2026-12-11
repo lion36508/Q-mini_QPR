@@ -267,6 +267,7 @@ class ZAME6(nn.Module):
         state: Optional[ZAME6State] = None,
         *,
         beta=None,
+        reset_mask: Optional[Tensor] = None,
         rotation=None,
         return_aux: bool = False,
         target_value: Optional[Tensor] = None,
@@ -300,6 +301,25 @@ class ZAME6(nn.Module):
         if state is None:
             state = self.init_state(batch, query.device, query.dtype)
         self._validate_state(state, batch, query.device, query.dtype)
+        if reset_mask is not None:
+            if not isinstance(reset_mask, Tensor) or reset_mask.dtype != torch.bool:
+                raise TypeError("reset_mask must be a boolean [batch] tensor")
+            if tuple(reset_mask.shape) != (batch,):
+                raise ValueError("reset_mask must have shape [batch]")
+            if reset_mask.device != query.device:
+                raise ValueError("reset_mask and inputs must share a device")
+            state = ZAME6State(
+                memory=torch.where(
+                    reset_mask.view(batch, 1, 1, 1, 1),
+                    torch.zeros_like(state.memory),
+                    state.memory,
+                ),
+                write_counts=torch.where(
+                    reset_mask.view(batch, 1, 1),
+                    torch.zeros_like(state.write_counts),
+                    state.write_counts,
+                ),
+            )
         beta_tensor = self._beta_tensor(beta, batch, query.device, query.dtype)
 
         route_features = torch.cat((query_unit, key_unit), dim=-1)
@@ -401,6 +421,7 @@ class ZAME6(nn.Module):
         *,
         beta=None,
         rotation=None,
+        reset_mask: Optional[Tensor] = None,
         return_aux: bool = False,
         return_last_only: bool = False,
     ):
@@ -408,6 +429,13 @@ class ZAME6(nn.Module):
         if not isinstance(query, Tensor) or query.ndim != 4 or query.shape[2:] != (c.num_heads, c.key_dim):
             raise ValueError(f"query must have shape [batch, time, {c.num_heads}, {c.key_dim}]")
         batch, time = query.shape[:2]
+        if reset_mask is not None:
+            if not isinstance(reset_mask, Tensor) or reset_mask.dtype != torch.bool:
+                raise TypeError("reset_mask must be a boolean tensor")
+            if tuple(reset_mask.shape) != (batch, time):
+                raise ValueError("reset_mask must have shape [batch, time]")
+            if reset_mask.device != query.device:
+                raise ValueError("reset_mask and inputs must share a device")
         if not isinstance(key, Tensor) or tuple(key.shape) != tuple(query.shape):
             raise ValueError("key must match query shape")
         if not isinstance(value, Tensor) or tuple(value.shape) != (batch, time, c.num_heads, c.value_dim):
@@ -432,7 +460,10 @@ class ZAME6(nn.Module):
                 step_beta = beta[:, index]
             result = self.forward_step(
                 query[:, index], key[:, index], value[:, index], current_state,
-                beta=step_beta, rotation=rotation, return_aux=return_aux,
+                beta=step_beta,
+                reset_mask=None if reset_mask is None else reset_mask[:, index],
+                rotation=rotation,
+                return_aux=return_aux,
             )
             if return_aux:
                 output_t, current_state, aux = result

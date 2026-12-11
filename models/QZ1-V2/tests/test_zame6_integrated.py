@@ -139,6 +139,63 @@ class IntegratedZAME6Tests(unittest.TestCase):
         self.assertTrue(grads)
         self.assertTrue(all(g is not None and torch.isfinite(g).all() for g in grads))
 
+    def test_reset_mask_clears_old_state_before_current_token_write(self):
+        model = self.make(enable_dual_clock=False)
+        state = model.init_state(2, "cpu")
+        filled = ZAME6State(
+            memory=torch.ones_like(state.memory),
+            write_counts=torch.ones_like(state.write_counts),
+        )
+        q = torch.tensor([[[1.0,0,0,0,0,0],[0,1.0,0,0,0,0]]] * 2)
+        k = q.clone()
+        value = torch.tensor([[[2.0,3.0,0,0,0,0,0,0],[4.0,5.0,0,0,0,0,0,0]]] * 2)
+        reset = torch.tensor([True, False])
+        _, next_state, aux = model.forward_step(
+            q, k, value, filled, beta=1.0, reset_mask=reset, return_aux=True
+        )
+        chosen = aux["selected_bank_ids"]
+        for h in range(2):
+            bank = int(chosen[0,h,0])
+            torch.testing.assert_close(
+                next_state.memory[0,h,bank] @ k[0,h],
+                value[0,h],
+                atol=2e-5, rtol=2e-5,
+            )
+            unselected = set(range(5)) - set(chosen[0,h].tolist())
+            for slot in unselected:
+                self.assertTrue(torch.equal(
+                    next_state.memory[0,h,slot],
+                    torch.zeros_like(next_state.memory[0,h,slot]),
+                ))
+        self.assertTrue(torch.all(next_state.write_counts[0].sum(-1) == 2))
+        self.assertTrue(torch.all(next_state.write_counts[1].sum(-1) == 7))
+
+    def test_forward_sequence_reset_mask_has_chunk_equivalence(self):
+        torch.manual_seed(3120)
+        model = self.make(enable_dual_clock=False)
+        q,k,v = self.normalized(batch=2,time=6)
+        reset = torch.tensor([[False,False,True,False,False,True],
+                              [False,True,False,False,False,False]])
+        full, full_state = model.forward_sequence(q,k,v,reset_mask=reset)
+        state = None
+        outputs=[]
+        for start,end in ((0,2),(2,4),(4,6)):
+            chunk,state = model.forward_sequence(
+                q[:,start:end],k[:,start:end],v[:,start:end],state,
+                reset_mask=reset[:,start:end],
+            )
+            outputs.append(chunk)
+        torch.testing.assert_close(torch.cat(outputs,dim=1),full,atol=2e-6,rtol=2e-6)
+        torch.testing.assert_close(state.memory,full_state.memory,atol=2e-6,rtol=2e-6)
+
+    def test_invalid_reset_mask_fails_closed(self):
+        model = self.make(enable_dual_clock=False)
+        q,k,v = self.normalized(batch=2)
+        with self.assertRaisesRegex(TypeError,"boolean"):
+            model.forward_step(q[:,0],k[:,0],v[:,0],reset_mask=torch.ones(2))
+        with self.assertRaisesRegex(ValueError,"shape"):
+            model.forward_step(q[:,0],k[:,0],v[:,0],reset_mask=torch.ones(2,dtype=torch.bool).view(1,2))
+
     def test_invalid_shapes_values_and_beta_fail_closed(self):
         model = self.make()
         q, k, v = self.normalized()

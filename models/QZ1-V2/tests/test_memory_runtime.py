@@ -125,6 +125,31 @@ class ZAME6MemoryRuntimeTests(unittest.TestCase):
             learned.microbrain.fast_weights[1],
         ))
 
+    def test_reset_mask_is_applied_before_current_cache_and_memory_writes(self):
+        runtime = self.make(enable_microbrain=True)
+        q,k,v = self.step_tensors(batch=2)
+        state = None
+        for tokens in (torch.tensor([5,7]), torch.tensor([6,8])):
+            _, state, _ = runtime.forward_step(q,k,v,state,input_token_ids=tokens)
+        reset = torch.tensor([True, False])
+        _, next_state, aux = runtime.forward_step(
+            q,k,v,state,input_token_ids=torch.tensor([5,9]),reset_mask=reset
+        )
+        self.assertFalse(bool(aux["hopfield_read"]["retrieval_valid"][0]))
+        self.assertEqual(int(next_state.ngram.history_length[0]),1)
+        self.assertTrue(torch.equal(
+            next_state.core.write_counts[0].sum(-1),
+            torch.full_like(next_state.core.write_counts[0].sum(-1),2),
+        ))
+        self.assertTrue(torch.equal(
+            next_state.microbrain.fast_weights[0],
+            torch.zeros_like(next_state.microbrain.fast_weights[0]),
+        ))
+        self.assertFalse(torch.equal(
+            next_state.hopfield.valid[0],
+            torch.zeros_like(next_state.hopfield.valid[0]),
+        ))
+
     def test_requires_token_ids_only_when_ngram_cache_enabled(self):
         runtime = self.make(enable_ngram=True, enable_hopfield=False)
         q,k,v = self.step_tensors()
