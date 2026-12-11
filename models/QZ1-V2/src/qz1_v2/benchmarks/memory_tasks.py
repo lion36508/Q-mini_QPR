@@ -181,6 +181,8 @@ def generate_dynamic_overwrite(
         raise ValueError("require min_overwrites <= max_overwrites")
     if unrelated_facts + 1 > key_vocab:
         raise ValueError("key_vocab must exceed unrelated_facts by at least one")
+    if min_overwrites >= 2 and value_vocab < 2:
+        raise ValueError("value_vocab must be at least 2 to guarantee changed fact overwrites")
     rng = random.Random(seed)
     out: list[MQARExample] = []
     for _ in range(count):
@@ -201,8 +203,16 @@ def generate_dynamic_overwrite(
 
         writes = rng.randint(min_overwrites, max_overwrites)
         latest = -1
+        written_values: list[int] = []
         for _index in range(writes):
-            latest = rng.randrange(value_vocab)
+            if latest < 0:
+                latest = rng.randrange(value_vocab)
+            else:
+                # Sample from every value except the immediately previous one.
+                latest = rng.randrange(value_vocab - 1)
+                if latest >= written_values[-1]:
+                    latest += 1
+            written_values.append(latest)
             oracle[hot_key] = latest
             stream.extend((
                 WRITE_MARKER,

@@ -74,6 +74,15 @@ class MemoryTaskGeneratorTests(unittest.TestCase):
             )
             self.assertEqual(metadata["unrelated_facts"], 3)
             self.assertGreaterEqual(metadata["writes"], 4)
+            # Every hot-key write changes the stored fact, not just reasserts it.
+            hot_values = []
+            for position in range(sample.query_positions[0]):
+                if sample.tokens[position] == WRITE_MARKER and (
+                    sample.tokens[position + 1] == KEY_TOKEN_BASE + sample.query_keys[0]
+                ):
+                    hot_values.append(sample.tokens[position + 2] - VALUE_TOKEN_BASE)
+            self.assertEqual(len(hot_values), metadata["writes"])
+            self.assertEqual(len(set(hot_values)), len(hot_values))
             # Independently reconstruct each key's latest WRITE from its prefix.
             for position, key, target in zip(
                 sample.query_positions, sample.query_keys, sample.target_value_ids
@@ -129,6 +138,8 @@ class MemoryTaskGeneratorTests(unittest.TestCase):
                                        unrelated_facts=2)
         with self.assertRaises(ValueError):
             generate_dynamic_overwrite(count=1, seed=2, min_overwrites=1)
+        with self.assertRaisesRegex(ValueError, "value_vocab must be at least 2"):
+            generate_dynamic_overwrite(count=1, seed=4, value_vocab=1)
         with self.assertRaises(ValueError):
             parity_oracle([0, 2])
 

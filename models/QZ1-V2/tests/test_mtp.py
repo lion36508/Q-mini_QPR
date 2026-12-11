@@ -42,7 +42,21 @@ class MultiTokenPredictionTests(unittest.TestCase):
         result = head.loss(hidden,tokens)
         self.assertEqual([int(x) for x in result.valid_target_counts], [1,0,0,0])
         self.assertEqual(float(result.per_horizon_loss[1]), 0.0)
-        self.assertTrue(torch.isfinite(result.loss))
+        # Empty horizons do not dilute the only horizon with valid targets.
+        torch.testing.assert_close(result.loss, result.per_horizon_loss[0])
+        self.assertTrue(result.loss.requires_grad)
+        result.loss.backward()
+        self.assertTrue(torch.isfinite(hidden.grad).all())
+
+    def test_all_horizons_empty_produce_differentiable_zero(self):
+        head = self.make(horizons=4)
+        hidden = torch.randn(1, 1, 12, requires_grad=True)
+        tokens = torch.tensor([[1]],dtype=torch.long)
+        result = head.loss(hidden,tokens)
+        self.assertEqual([int(x) for x in result.valid_target_counts], [0,0,0,0])
+        self.assertEqual(float(result.loss), 0.0)
+        result.loss.backward()
+        self.assertTrue(torch.equal(hidden.grad, torch.zeros_like(hidden.grad)))
 
     def test_invalid_inputs_fail_closed(self):
         head = self.make()
