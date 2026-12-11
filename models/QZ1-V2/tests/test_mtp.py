@@ -37,7 +37,7 @@ class MultiTokenPredictionTests(unittest.TestCase):
 
     def test_horizon_with_no_valid_targets_returns_finite_zero(self):
         head = self.make(horizons=4)
-        hidden = torch.randn(1, 2, 12)
+        hidden = torch.randn(1, 2, 12, requires_grad=True)
         tokens = torch.tensor([[1,2]],dtype=torch.long)
         result = head.loss(hidden,tokens)
         self.assertEqual([int(x) for x in result.valid_target_counts], [1,0,0,0])
@@ -54,7 +54,7 @@ class MultiTokenPredictionTests(unittest.TestCase):
         tokens = torch.tensor([[1]],dtype=torch.long)
         result = head.loss(hidden,tokens)
         self.assertEqual([int(x) for x in result.valid_target_counts], [0,0,0,0])
-        self.assertEqual(float(result.loss), 0.0)
+        self.assertEqual(float(result.loss.detach()), 0.0)
         result.loss.backward()
         self.assertTrue(torch.equal(hidden.grad, torch.zeros_like(hidden.grad)))
 

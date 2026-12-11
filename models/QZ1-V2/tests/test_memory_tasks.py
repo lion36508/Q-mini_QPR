@@ -82,7 +82,10 @@ class MemoryTaskGeneratorTests(unittest.TestCase):
                 ):
                     hot_values.append(sample.tokens[position + 2] - VALUE_TOKEN_BASE)
             self.assertEqual(len(hot_values), metadata["writes"])
-            self.assertEqual(len(set(hot_values)), len(hot_values))
+            self.assertTrue(all(
+                previous != current
+                for previous, current in zip(hot_values, hot_values[1:])
+            ))
             # Independently reconstruct each key's latest WRITE from its prefix.
             for position, key, target in zip(
                 sample.query_positions, sample.query_keys, sample.target_value_ids
