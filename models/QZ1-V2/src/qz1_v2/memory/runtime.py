@@ -82,6 +82,50 @@ class ZAME6MemoryRuntimeState:
     microbrain: Optional[MicrobrainState]
     step: int
 
+    def memory_state_byte_report(self) -> dict[str, object]:
+        """Return exact tensor storage bytes for recurrent inference state.
+
+        Excludes parameters, temporary activations, logits, returned outputs
+        and Python object overhead. Includes all enabled caller-owned states.
+        """
+        tensors: dict[str, Tensor] = {
+            "core_memory": self.core.memory,
+            "core_write_counts": self.core.write_counts,
+        }
+        if self.hopfield is not None:
+            tensors.update({
+                "hopfield_keys": self.hopfield.keys,
+                "hopfield_values": self.hopfield.values,
+                "hopfield_valid": self.hopfield.valid,
+                "hopfield_last_access_step": self.hopfield.last_access_step,
+            })
+        if self.ngram is not None:
+            tensors.update({
+                "ngram_contexts": self.ngram.contexts,
+                "ngram_next_tokens": self.ngram.next_tokens,
+                "ngram_valid": self.ngram.valid,
+                "ngram_last_access_step": self.ngram.last_access_step,
+                "ngram_history": self.ngram.history,
+                "ngram_history_length": self.ngram.history_length,
+            })
+        if self.microbrain is not None:
+            tensors["microbrain_fast_weights"] = self.microbrain.fast_weights
+        by_tensor = {
+            name: tensor.numel() * tensor.element_size()
+            for name, tensor in tensors.items()
+        }
+        by_component = {
+            "core": by_tensor["core_memory"] + by_tensor["core_write_counts"],
+            "hopfield": sum(value for name, value in by_tensor.items() if name.startswith("hopfield_")),
+            "ngram": sum(value for name, value in by_tensor.items() if name.startswith("ngram_")),
+            "microbrain": by_tensor.get("microbrain_fast_weights", 0),
+        }
+        return {
+            "by_tensor_bytes": by_tensor,
+            "by_component_bytes": by_component,
+            "total_state_bytes": sum(by_tensor.values()),
+        }
+
     def detach(self) -> "ZAME6MemoryRuntimeState":
         return ZAME6MemoryRuntimeState(
             self.core.detach(),

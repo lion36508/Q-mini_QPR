@@ -26,6 +26,7 @@ class MemoryTaskGeneratorTests(unittest.TestCase):
                                max_overwrites=3, max_distractors=6)
         self.assertEqual(first, second)
         for sample in first:
+            self.assertGreaterEqual(len(sample.query_positions), 2)
             self.assertEqual(len(sample.query_positions), len(sample.target_value_ids))
             for position, key, target in zip(
                 sample.query_positions, sample.query_keys, sample.target_value_ids
@@ -60,15 +61,34 @@ class MemoryTaskGeneratorTests(unittest.TestCase):
         samples = generate_dynamic_overwrite(count=20, seed=9,
                                               min_overwrites=4,
                                               max_overwrites=7,
-                                              distractors_per_write=3)
+                                              distractors_per_write=3,
+                                              unrelated_facts=3)
         for sample in samples:
-            self.assertEqual(len(sample.target_value_ids), 1)
+            metadata = dict(sample.metadata)
+            self.assertEqual(len(sample.target_value_ids), 4)
+            self.assertEqual(len(sample.query_positions), 4)
             self.assertEqual(sample.tokens[sample.query_positions[0]], QUERY_MARKER)
             self.assertEqual(
                 sample.target_value_ids[0],
-                VALUE_TOKEN_BASE + dict(sample.metadata)["latest_value"],
+                VALUE_TOKEN_BASE + metadata["latest_value"],
             )
-            self.assertGreaterEqual(dict(sample.metadata)["writes"], 4)
+            self.assertEqual(metadata["unrelated_facts"], 3)
+            self.assertGreaterEqual(metadata["writes"], 4)
+            # Independently reconstruct each key's latest WRITE from its prefix.
+            for position, key, target in zip(
+                sample.query_positions, sample.query_keys, sample.target_value_ids
+            ):
+                latest = {}
+                index = 0
+                while index < position:
+                    if sample.tokens[index] == WRITE_MARKER:
+                        latest[sample.tokens[index + 1] - KEY_TOKEN_BASE] = (
+                            sample.tokens[index + 2] - VALUE_TOKEN_BASE
+                        )
+                        index += 4
+                    else:
+                        index += 1
+                self.assertEqual(target - VALUE_TOKEN_BASE, latest[key])
 
     def test_parity_and_mod3_reference_oracles(self):
         self.assertEqual(parity_oracle([1, 0, 1, 1]), 1)
@@ -101,6 +121,12 @@ class MemoryTaskGeneratorTests(unittest.TestCase):
                                            max_length=3, seed=0)
         with self.assertRaises(ValueError):
             generate_mqar(count=2, seed=1, min_facts=8, max_facts=4)
+        with self.assertRaisesRegex(ValueError, "min_queries cannot exceed min_facts"):
+            generate_mqar(count=1, seed=2, min_facts=2, max_facts=5,
+                          min_queries=3, max_queries=4)
+        with self.assertRaises(ValueError):
+            generate_dynamic_overwrite(count=1, seed=3, key_vocab=2,
+                                       unrelated_facts=2)
         with self.assertRaises(ValueError):
             generate_dynamic_overwrite(count=1, seed=2, min_overwrites=1)
         with self.assertRaises(ValueError):
