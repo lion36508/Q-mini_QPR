@@ -114,7 +114,7 @@ class GroupLiquidLinearTests(unittest.TestCase):
             layer.weight.mul_(3.0)
         loss = layer.oscillation_dampening_loss(0.7)
         self.assertTrue(torch.isfinite(loss))
-        self.assertGreater(float(loss), 0.0)
+        self.assertGreater(float(loss.detach()), 0.0)
         loss.backward()
         self.assertIsNotNone(layer.weight.grad)
         self.assertTrue(torch.isfinite(layer.weight.grad).all())
