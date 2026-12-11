@@ -25,11 +25,12 @@ Before implementation, specify:
 
 ## V1 technologies to evaluate, not assume
 
-The frozen snapshot contains Q-Mini-LDL/Cayley-Delta recurrent memory,
+The frozen V1 snapshot contains Q-Mini-LDL/Cayley-Delta recurrent memory,
 multi-pole memory, QZ1 Brain prediction, neuromodulation, dendritic processing,
 ACC conflict monitoring, topological/sheaf/Kuramoto components, planning,
 exact ALU interfaces, SWR/Fisher replay, tokenizer/training code and agent
-runtime scaffolding.
+runtime scaffolding. Some useful work also exists only on merged feature branches;
+record its exact source commit rather than treating it as part of frozen main.
 
 Each candidate must be tested independently and in combinations. V2 may
 reuse, redesign or reject it. No component becomes part of the V2 baseline

@@ -14,7 +14,7 @@ close a V2 acceptance gate.
 | Issue | Workstream | V1 evidence at snapshot | V2 status |
 |---|---|---|---|
 | #4 | Core architecture, quantization, runtime, integration and release roadmap | Five-symbol quantization/base-5 references and a partial QMA6/CSD6/GroupLiquidLinear workstream exist; historical archive compatibility, packed inference, full end-to-end integration and device evidence remain open. | **Open.** V2 starts with the affine/Delta correctness port; quantization/runtime design and end-to-end evidence remain. |
-| #5 | ZAME-6 memory and recall benchmarks | Event-frozen sparse-bank reference, fixed-capacity Hopfield cache and exact N-gram copy cache exist as separate primitives. Full six-part ZAME-6 integration, dual-clock retention, rank-2 transport, signed-power readout, rank-16 microbrain and capacity/interference benchmarks remain open. | **Open.** No ZAME-6 component is yet promoted into the V2 model graph. |
+| #5 | ZAME-6 memory and recall benchmarks | Event-frozen sparse-bank and Hopfield references are present in frozen V1 main. The exact N-gram cache was added by merged PR #28 on feature branch `feat/ngram-copy-cache-after-hopfield`; it is not part of frozen V1 main. Full six-part ZAME-6 integration, dual-clock retention, rank-2 transport, signed-power readout, rank-16 microbrain and capacity/interference benchmarks remain open. | **Partially implemented.** V2 now owns independent sparse-bank, fixed-capacity Hopfield and exact N-gram cache primitives with ported tests. They are not composed into a single ZAME-6 graph; dual-clock memory, rank-2 transport, signed-power readout, rank-16 microbrain, end-to-end retrieval and capacity/interference reports remain open. |
 | #6 | Exact chunkwise/parallel recurrence and accelerator path | Generic affine sequential oracle and Hillis-Steele prefix reference exist in V1. The V1 contract explicitly leaves low-rank scans, full Delta boundary/EOS parity and GPU/TPU kernels open. | **Partially implemented.** V2 now has an independently owned affine oracle and Delta adapter with gate boundaries, EOS reset, chunk continuation and gradient tests. Low-rank scan and optimized backends remain open. |
 | #8 | Consolidated six-layer program roadmap | Many isolated reference modules and partial PR work exist; the master issue itself remains a roadmap. | **Open.** Track each layer through its own tests and evidence; do not treat a long feature list as an integrated model. |
 | #11 | Audit of the proposed `master_fix.py` | The referenced source was absent/truncated; V1 has separate affine scan, sparse-bank and exact-ALU components. | **Blocked for source-specific integration.** The complete original file and provenance/license are required. V2 addresses independently verifiable recurrence and EOS contracts without claiming to validate the absent proposal. |
@@ -34,9 +34,10 @@ close a V2 acceptance gate.
 - Deterministic sparse-bank routing and valid-token state freezing.
 - Bounded exact arithmetic prompt parsing plus Python integer/Fraction execution.
 - Generic affine chronological composition and prefix-scan reference.
-- Fixed-capacity Hopfield and exact N-gram reference caches.
+- Fixed-capacity Hopfield cache in frozen V1 main.
+- Exact N-gram cache exists on the merged PR #28 feature branch (`e58db88...`); it is not in the frozen V1 main snapshot.
 
-These are not automatically V2 implementation or production-performance claims. GitHub confirms PRs #20–#30 were merged (the padding, objective-normalization, generation, routing, exact-ALU, affine-scan, resume, Hopfield, N-gram and quantization/reference workstreams). Their V1 tests are preserved in the frozen snapshot; V2 re-tests any port independently.
+GitHub shows PRs #20–#30 merged into their recorded base branches, but several were stacked on intermediate feature branches rather than merged into `main`. Do not infer that every merged PR's code is present in the frozen main snapshot. V2 ports and tests only the explicitly recorded sources below; production integration and performance still require separate evidence.
 
 ## V2 work order
 
