@@ -68,6 +68,28 @@ class DeltaAffineScanTests(unittest.TestCase):
         torch.testing.assert_close(sequential, expected, atol=3e-11, rtol=3e-11)
         torch.testing.assert_close(sequential_final, expected_final, atol=3e-11, rtol=3e-11)
 
+    def test_build_affine_transition_shapes_and_eos_mask(self):
+        keys = torch.tensor([[[1.0, 0.0], [0.0, 1.0]]], dtype=torch.float64)
+        values = torch.tensor([[[2.0, -3.0], [4.0, 5.0]]], dtype=torch.float64)
+        alphas = torch.tensor([[0.5, 0.75]], dtype=torch.float64)
+        betas = torch.tensor([[2.0, 1.0]], dtype=torch.float64)
+        eos = torch.tensor([[False, True]], dtype=torch.bool)
+        matrices, biases = build_delta_affine_transitions(
+            keys, values, alphas, betas, eos_mask=eos
+        )
+        self.assertEqual(tuple(matrices.shape), (1, 2, 2, 2, 2))
+        self.assertEqual(tuple(biases.shape), (1, 2, 2, 2))
+        expected_first = alphas[0, 0] * (
+            torch.eye(2, dtype=torch.float64)
+            - betas[0, 0] * torch.outer(keys[0, 0], keys[0, 0])
+        )
+        torch.testing.assert_close(matrices[0, 0, 0], expected_first)
+        self.assertTrue(torch.equal(matrices[:, :, 1], torch.zeros_like(matrices[:, :, 1])))
+        expected_current_write = (
+            betas[0, 1] * values[0, 1, :, None] * keys[0, 1, None, :]
+        )
+        torch.testing.assert_close(biases[0, :, 1], expected_current_write)
+
     def test_exact_gate_boundaries_alpha_zero_beta_two(self):
         keys = torch.nn.functional.normalize(
             torch.tensor([[[1.0, 2.0], [2.0, -1.0], [1.0, 1.0]]],
@@ -203,3 +225,6 @@ class DeltaAffineScanTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "bool dtype"):
             delta_affine_scan(keys, values, torch.ones_like(alphas), betas,
                               eos_mask=torch.ones(1, 1))
+        with self.assertRaisesRegex(ValueError, "finite and positive"):
+            delta_affine_scan(keys, values, torch.ones_like(alphas), betas,
+                              unit_norm_tolerance=float("inf"))

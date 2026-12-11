@@ -1,7 +1,7 @@
 # QZ1 V2 — Independent model track
 
 **Version:** `2.0.0-dev`  
-**Status:** V1 frozen; V2 namespace and the first independently tested Delta/affine-scan port are committed. Full V2 architecture and training are still in progress.  
+**Status:** V1 frozen; V2 namespace and first Delta/affine-scan correctness port are committed. V2 CI passed Python 3.10–3.13 (15 tests per version on commit bac5285). Full V2 architecture and training are still in progress.  
 **Python package namespace:** `qz1_v2`
 
 QZ1 V2 is the new model track in this repository. It may study and selectively
@@ -41,7 +41,8 @@ memory and training stability.
 - [x] Independent V2 package namespace scaffolded.
 - [ ] V2 architecture specification and parameter budget.
 - [ ] V2 tokenizer/data/checkpoint contracts.
-- [x] First V2-owned affine-scan and Delta-recurrence correctness implementation/tests.\n- [ ] Full V2 model architecture and independent model tests.
+- [x] First V2-owned affine-scan and Delta-recurrence correctness implementation/tests.
+- [ ] Full V2 model architecture and independent model tests.
 - [ ] V2 trainer, reproducible training, and held-out evaluation.
 - [ ] Baseline comparison and release gate.
 

@@ -20,6 +20,8 @@ This adapter is a correctness path, not an optimized Delta kernel.
 """
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import Tensor
 
@@ -65,8 +67,9 @@ def _validate_delta_inputs(
         raise ValueError("betas must be in [0, 2]")
     if isinstance(unit_norm_tolerance, bool) or not isinstance(unit_norm_tolerance, (int, float)):
         raise TypeError("unit_norm_tolerance must be numeric")
-    if not float(unit_norm_tolerance) > 0.0:
-        raise ValueError("unit_norm_tolerance must be positive")
+    tolerance = float(unit_norm_tolerance)
+    if not math.isfinite(tolerance) or tolerance <= 0.0:
+        raise ValueError("unit_norm_tolerance must be finite and positive")
     if time:
         norms = torch.linalg.vector_norm(keys, dim=-1)
         if not bool(torch.isfinite(norms).all()) or not bool(torch.allclose(

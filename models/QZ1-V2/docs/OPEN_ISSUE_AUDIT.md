@@ -36,7 +36,7 @@ close a V2 acceptance gate.
 - Generic affine chronological composition and prefix-scan reference.
 - Fixed-capacity Hopfield and exact N-gram reference caches.
 
-These are not automatically V2 implementation or production-performance claims.
+These are not automatically V2 implementation or production-performance claims. GitHub confirms PRs #20–#30 were merged (the padding, objective-normalization, generation, routing, exact-ALU, affine-scan, resume, Hopfield, N-gram and quantization/reference workstreams). Their V1 tests are preserved in the frozen snapshot; V2 re-tests any port independently.
 
 ## V2 work order
 

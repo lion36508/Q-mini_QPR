@@ -11,7 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 torch = ["torch>=2.0"]
-test = ["pytest>=7", "torch>=2.2"]
+test = ["pytest>=7", "torch>=2.2", "numpy>=1.26"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
