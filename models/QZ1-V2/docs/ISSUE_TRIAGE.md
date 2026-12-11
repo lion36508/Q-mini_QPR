@@ -5,6 +5,8 @@
 
 ## 1. Repository snapshot
 
+Latest code-validation evidence: [V2 run #81](https://github.com/lion36508/Q-mini_QPR/actions/runs/48793041448), 197 passed on Python 3.10, 3.11, 3.12 and 3.13.
+
 | Item | Verified state |
 |---|---|
 | Open issues | 12: #4, #5, #6, #8, #11, #12, #13, #14, #15, #16, #17, #19 |
@@ -15,8 +17,8 @@
 | Current main | `bd89ae3d9e3ef87dc6dda347b70f436f77188ff1` |
 | PR #48 | Merged to `main` on 2026-12-11 13:09:30 UTC; this merge introduced the V2 scaffold |
 | V2 development branch | `model/qz1-v2-isolation` |
-| Latest V2 fully completed matrix at snapshot | Commit `e77137335493acc7e5254b0ab63922e6b4e14d20`, run #78: 196 passed on each of Python 3.10, 3.11, 3.12 and 3.13 |
-| Latest V2 change at audit time | Commit `23ba5366060adeb5d633f0a1eb6cc06995da74f7`; CI run #79 was still running |
+| Latest fully completed V2 code-validation matrix | Commit `fb11efc9528b9f6c5483b9c93e961952380ccd12`, run #81: **197 passed** on each of Python 3.10, 3.11, 3.12 and 3.13 |
+| Latest triage document update | See the branch commit containing this report; code-test evidence is run #81 on `fb11efc9528b9f6c5483b9c93e961952380ccd12` |
 
 **Important branch distinction:** the V2 branch has commits after the PR #48 merge. Those later V2 changes are not automatically part of `main`. Do not describe V2 branch features as main-branch or production capabilities.
 
@@ -142,7 +144,7 @@ Issue #4 is also an umbrella for the quantization workstream, but it has its own
 - Main includes an atomic checkpoint path, model/optimizer/scheduler/scaler and RNG state, strict metadata fingerprints and caller-supplied cursor round-trip. Full data-pipeline/distributed sampler replay remains open.
 - V2 caught and fixed a real selected-bank gather-index rank bug in ZAME6. It also corrected a test that expected the wrong exception type. These fixes passed later V2 CI.
 - The V2 dynamic-overwrite generator now guarantees each hot-key write changes the prior value; its test reconstructs latest writes from the token stream.
-- The V2 MTP sparse-horizon aggregation correction is in commit `23ba5366060adeb5d633f0a1eb6cc06995da74f7`; run #79 was pending at the snapshot. Do not call that latest fix CI-verified until the run completes.
+- The V2 MTP sparse-horizon aggregation correction and dynamic-overwrite oracle changes were finalized in the code history through `fb11efc9528b9f6c5483b9c93e961952380ccd12`. Run #79 exposed two test failures: one MTP test fixture omitted `requires_grad=True`, and one overwrite assertion incorrectly required all historical values to be globally unique rather than merely requiring each adjacent overwrite to change. The fixture and assertion were corrected without weakening the generator contract. Run #81 then passed all four Python versions with 197 tests each.
 
 ## 6. Correct dependency order
 

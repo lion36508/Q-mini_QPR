@@ -41,9 +41,10 @@ python -m pytest -q
 
 ## CI
 
-V2-only CI passed **193 tests each** on Python 3.10, 3.11, 3.12 and 3.13 at
-commit `6c2f8664be08980a41b8b671009e55e23b64348a` (run #73). See
-`docs/CI_REPORT.md`.
+V2-only CI passed **197 tests each** on Python 3.10, 3.11, 3.12 and 3.13 at
+code commit `fb11efc9528b9f6c5483b9c93e961952380ccd12` (run #81). See
+`docs/CI_REPORT.md`. For issue severity, root causes and implementation order,
+see [the evidence-first issue triage](docs/ISSUE_TRIAGE.md).
 
 ## Not yet complete
 

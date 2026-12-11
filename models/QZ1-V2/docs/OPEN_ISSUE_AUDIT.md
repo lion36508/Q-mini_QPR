@@ -4,9 +4,9 @@
 **Frozen V1 main:** `7b260b805b5f5c874763a0c38fc98fe0fe88fb97`  
 **V1 archive branch:** `archive/qz1-v1-frozen-2026-12-11`  
 **V2 branch:** `model/qz1-v2-isolation`  
-**Latest test-validated V2 commit:** `6c2f8664be08980a41b8b671009e55e23b64348a`
+**Latest fully test-validated V2 code commit:** `fb11efc9528b9f6c5483b9c93e961952380ccd12` (run #81)
 
-The repository has 12 open issues. They are broad engineering/research
+The detailed risk classification is in [ISSUE_TRIAGE.md](ISSUE_TRIAGE.md). The repository has 12 open issues. They are broad engineering/research
 specifications, not 12 simple defects. V2 implementation status and remaining
 acceptance gates are:
 
@@ -34,10 +34,9 @@ frozen main.
 
 ## CI evidence
 
-The V2-only matrix passed **193 tests per Python version** on Python 3.10,
-3.11, 3.12 and 3.13 at commit
-`6c2f8664be08980a41b8b671009e55e23b64348a` (run #73). This validates the
-current research-component test suite, not training quality or hardware.
+The V2-only matrix passed **197 tests per Python version** on Python 3.10,
+3.11, 3.12 and 3.13 at code commit
+`fb11efc9528b9f6c5483b9c93e961952380ccd12` ([run #81](https://github.com/lion36508/Q-mini_QPR/actions/runs/48793041448)). Run #79 had two failing regression tests; their fixtures/assertions were corrected and #81 passed. This validates the current research-component suite, not training quality or hardware.
 
 Close an issue only when its acceptance criteria have reproducible CI,
 held-out results and hardware reports where applicable.
