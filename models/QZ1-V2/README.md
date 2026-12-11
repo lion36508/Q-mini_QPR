@@ -1,23 +1,24 @@
 # QZ1 V2 — Independent model track
 
-**Version:** `2.0.0-dev`  
-**Status:** isolated research implementation; not yet a trained language model.  
+**Version:** `0.3.0.dev0`  
+**First model:** single-agent QZ1 50M (49,992,266 trainable parameters)  
+**Status:** architecture and core runtime implemented; not trained.  
 **Python package:** `qz1_v2`
 
-V2 is a new model generation inside this repository. It selectively studies V1
-technology, but owns separate model code, configs, runtime state, tokenizer,
-training pipeline, checkpoints, tests and release process.
+V2 is the new model generation inside this repository. It owns separate model
+code, configs, runtime state, tokenizer, training pipeline, checkpoints, tests
+and release process. The V1 source is frozen.
 
 ## Hard separation wall
 
 - Frozen V1 mirror: `models/QZ1-V1-FROZEN/`
 - Frozen V1 archive branch: `archive/qz1-v1-frozen-2026-12-11`
-- Frozen V1 commit: `7b260b805b5f5c874763a0c38fc98fe0fe88fb97`
-- V2 branch: `model/qz1-v2-isolation`
-- V2 source: `models/QZ1-V2/src/qz1_v2/`
+- Frozen V1 source commit: `7b260b805b5f5c874763a0c38fc98fe0fe88fb97`
+- V2 development branch: `model/qz1-v2-isolation`
+- V2 source namespace: `models/QZ1-V2/src/qz1_v2/`
 
-V2 runtime code does not import legacy `qz1`, `qmini` or
-`qz1_training`. Install and test independently:
+V2 source does not import V1's `qz1`, `qmini` or `qz1_training` packages.
+Install and test independently:
 
 ```bash
 cd models/QZ1-V2
@@ -25,37 +26,58 @@ python -m pip install -e ".[test]"
 python -m pytest -q
 ```
 
+## First model: one 50M agent
+
+The first and only runtime agent in this phase is a **50M-class model**.
+The default recurrent cortex is measured at **49,992,266 trainable
+parameters**, with 16 causal Delta-memory blocks, width 512, eight memory
+heads, 272 byte-level/structural token IDs, sensory/vitals adapters and
+typed action/value/uncertainty heads.
+
+The agent processing order is:
+1. hard-coded safety reflex checks before neural processing;
+2. resource/homeostasis and bounded compute monitoring;
+3. verified one-shot threat association (non-gradient, correctable);
+4. the learned 50M recurrent cortex;
+5. opt-in episodic experience storage;
+6. explicitly launched surprise-ranked offline replay selection.
+
+There is **no multi-agent scheduler, no 16-agent runtime and no second model**
+in this phase. Training batch rows are examples, not separate agents.
+Additional agents will be considered only after the single-agent model is
+trained, evaluated and a concrete use case requires them.
+
+See [Single-Agent 50M Architecture](docs/SINGLE_AGENT_50M_ARCHITECTURE.md).
+
 ## Implemented V2 research components
 
-- Causal Delta/affine recurrence, EOS resets, arbitrary chunk continuation
-  and gradient parity tests.
+- SingleAgent50MCortex: 49,992,266-parameter recurrent Delta backbone with
+  causal outputs, EOS reset, caller-owned state continuation and action heads.
+- InstinctReflex, HomeostasisMonitor and OneShotThreatMemory.
+- SQLite episodic-memory correctness backend with exact cosine retrieval and
+  top-prediction-error replay selection.
+- Causal affine scan and Delta recurrence boundary/EOS/chunk/gradient tests.
 - Exact integer/Fraction ALU and constrained fail-closed arithmetic parser.
-- Sparse-bank memory, Hopfield and N-gram caches, per-stream reset runtime.
-- ZAME6 multi-bank Delta core with Top-K routing, dual-clock retention,
-  rank-2 plane rotation, signed-power and optional rank-16 fast memory.
-- Deterministic MQAR, dynamic overwrite, Parity, Mod-3 and S5 task generators.
-- Point-wise Top-K expert FFN and auxiliary MTP heads.
-- Versioned five-symbol quantizer, Base-5/CSD6 codecs, GroupLiquidLinear/STE,
-  RMSNorm and Add/Sub reference.
-- Muon-5Sym, reverse-SWR/Fisher reference and QMA6 V2 binary writer/reader.
+- ZAME6 memory primitives, deterministic memory task generators, Top-K expert
+  FFN and auxiliary MTP reference heads.
+- Five-symbol quantization, Base-5/CSD6, GroupLiquidLinear/STE, RMSNorm,
+  Add/Sub reference, Muon-5Sym, SWR/Fisher and QMA6 reference.
 
-## CI
+## Storage boundary
 
-V2-only CI passed **197 tests each** on Python 3.10, 3.11, 3.12 and 3.13 at
-code commit `fb11efc9528b9f6c5483b9c93e961952380ccd12` (run #81). See
-`docs/CI_REPORT.md`. For issue severity, root causes and implementation order,
-see [the evidence-first issue triage](docs/ISSUE_TRIAGE.md).
+The SQLite store is a small-scale correctness backend with O(N*d) exact search.
+It is not a 5-TB millisecond vector index. Large deployments need a separate
+ANN index, object storage and local cache. Google Drive is suitable for
+bulk storage/backup, not hot nearest-neighbour retrieval.
 
 ## Not yet complete
 
-There is no V2 language model backbone, tokenizer/data manifest, approved
-training corpus, trainer, trained checkpoint or held-out assistant-quality
-report. The memory generators have not yet produced multi-seed model scores.
-QMA6 is a new format, not a historical `.qma` decoder; quantization and
-Add/Sub code are reference paths, not a hardware kernel. No GPU/TPU fused scan,
-ARM/NEON runtime or measured 4GB phone memory/latency/thermal/energy result
-exists yet.
+This architecture is **untrained**. V2 still needs a production tokenizer
+contract, approved licensed data manifest, deterministic sampler and trainer,
+strict checkpoint resume, actual training, held-out language/memory/agent
+evaluation and performance measurements. Surprise selection does not itself
+run training. No 10–15x speedup, 0.1ms response, human-like fear equivalence,
+or 5-TB millisecond search is claimed.
 
-Designed, ported, unit-tested, integrated, trained, benchmarked and deployed
-are separate maturity stages. V2 currently consists of tested research
-components, not a trained AI assistant.
+Designed, unit-tested, integrated, trained, benchmarked and deployed are
+separate maturity stages.

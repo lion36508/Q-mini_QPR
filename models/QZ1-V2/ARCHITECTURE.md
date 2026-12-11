@@ -1,50 +1,35 @@
-# QZ1 V2 architecture — design gate
+# QZ1 V2 architecture — single-agent 50M implementation
 
-This document is deliberately a design gate, not a claim that a new
-architecture has already been implemented.
+The first V2 model is a **single runtime agent with 49,992,266 trainable
+parameters** (50M class). The parameter count is measured by
+`SingleAgent50MCortex.parameter_count()` and pinned by a test.
 
-## Objective
+The full architecture, processing order, state contract, storage boundary,
+safety rules and training gates are documented in
+[`SINGLE_AGENT_50M_ARCHITECTURE.md`](docs/SINGLE_AGENT_50M_ARCHITECTURE.md).
 
-Build a successor model that can be measured against the frozen V1 reference.
-"Better" must be demonstrated on agreed held-out tasks and resource budgets,
-not inferred from a larger parameter count or a longer list of components.
+## Current executable implementation
 
-## Required design decisions
+- Attention-free, 16-block recurrent Delta cortex; width 512; 8 heads;
+  64-dimensional key/value per head; SwiGLU width 1322.
+- Tied byte/structural token embedding and output vocabulary projection.
+- Sensory, resource/vitals and retrieved-memory context adapters.
+- Caller-owned per-layer recurrent matrix states and EOS-before-write reset.
+- Typed action/value/uncertainty proposal heads; no implicit action execution.
+- Non-neural reflex, homeostasis and verified one-shot association modules.
+- Opt-in episodic storage and high-prediction-error replay selection.
 
-Before implementation, specify:
+## Explicit exclusions
 
-- target use cases and measurable language/reasoning/interaction tasks;
-- parameter budget and exact parameter-count ledger;
-- causal backbone and recurrent-state shape/lifecycle;
-- memory mechanism and bounded-state/compute analysis;
-- tokenizer vocabulary, special-token contract and data provenance;
-- training objectives, curriculum, optimizer and checkpoint-resume contract;
-- CPU/GPU/TPU execution targets and precision policy;
-- inference API, reset behavior and serialization format;
-- safety/authorization boundaries for any agent or tool runtime.
+There is one runtime agent only. There is no second agent, multi-agent
+scheduler or agent-to-agent communication in this phase. External storage is
+not part of the model's trainable parameter count. The SQLite backend is a
+small-scale exact reference, not a 5-TB nearest-neighbour solution.
 
-## V1 technologies to evaluate, not assume
+## Evidence gates
 
-The frozen V1 snapshot contains Q-Mini-LDL/Cayley-Delta recurrent memory,
-multi-pole memory, QZ1 Brain prediction, neuromodulation, dendritic processing,
-ACC conflict monitoring, topological/sheaf/Kuramoto components, planning,
-exact ALU interfaces, SWR/Fisher replay, tokenizer/training code and agent
-runtime scaffolding. Some useful work also exists only on merged feature branches;
-record its exact source commit rather than treating it as part of frozen main.
-
-Each candidate must be tested independently and in combinations. V2 may
-reuse, redesign or reject it. No component becomes part of the V2 baseline
-solely because it exists in V1.
-
-## Acceptance gates
-
-1. Architecture contract and parameter ledger reviewed.
-2. Unit and property tests for each numeric primitive.
-3. Future-token isolation and episode/conversation reset tests.
-4. Forward/backward, finite-gradient and checkpoint round-trip tests.
-5. Training-resume equivalence and data-leakage checks.
-6. Held-out baseline comparison with documented seeds and metrics.
-7. CPU inference and target-accelerator measurements.
-8. Reproducible model card, manifest, checksums and release artifacts.
-
-V2 remains experimental until every applicable gate is passed.
+The architecture is not trained. Tokenizer/data provenance, V2 trainer,
+strict checkpoint resume, held-out language/memory/agent evaluation,
+false-positive/false-negative safety evaluation, and hardware benchmarking
+remain required. Architecture presence and unit tests do not establish
+intelligence, generalization, faster inference or deployment readiness.

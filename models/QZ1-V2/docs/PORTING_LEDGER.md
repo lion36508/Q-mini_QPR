@@ -17,7 +17,7 @@ V2 runtime code lives under `qz1_v2`; it imports no legacy `qz1`,
 | GroupLiquidLinear / STE / RMSNorm / AddSub | PR #30 head `9ca61fe75cc6b2f21768660aed7bfa15f40d1f28`, branch `feat/group-liquid-linear-ste-and-addsub-reference` | `torch_quantization.py` | `test_torch_quantization.py` | Feature-branch source, not frozen main; reference only. |
 | Muon-5Sym | Frozen V1 main same SHA | `muon_5sym.py` | `test_muon_5sym.py` | Optimizer reference; no claimed speed/quality advantage. |
 | Reverse SWR / Fisher | Frozen V1 main same SHA | `swr_replay.py` | `test_swr_replay.py` | V2 state ID `qz1-v2-reverse-swr-v1`; rejects legacy state formats. No forgetting-reduction evidence. |
-| QMA6 container | New V2 implementation | `qma_v2.py` | `test_qma_v2.py` | Strict JSON/CRC/zlib/Q5/CSD6/FP16 container, no pickle; not historical .qma decoder. |
+| QMA6 container | New V2 implementation | `qma_v2.py` | `test_qma_v2.py` | Strict JSON/CRC/zlib/Q5/CSD6/FP16 container, no pickle; not historical .qma decoder. |\n| Single-agent 50M cortex + reflex runtime | New V2 implementation | `agent/model_50m.py`, `agent/runtime.py`, `agent/safety.py` | `test_agent_model_50m.py`, `test_agent_safety.py`, `test_agent_runtime.py` | 49,992,266 parameters by test; one runtime agent; untrained. |\n| Episodic case store + surprise selection | New V2 implementation | `agent/episodic_store.py` | `test_agent_episodic_store.py` | SQLite exact O(N*d) reference only; not a 5-TB ANN backend. |
 
 ## Merged-PR provenance caution
 
