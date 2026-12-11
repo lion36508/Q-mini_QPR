@@ -100,8 +100,10 @@ class DualClockRetentionTests(unittest.TestCase):
         memory = self.make()
         state = torch.ones(1, 2, 1, 32, 3)
         original = state.clone()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(TypeError, "boolean tensor"):
             memory.apply(state, torch.ones(1, 2))
+        with self.assertRaisesRegex(ValueError, "active_mask must have shape"):
+            memory.apply(state, torch.ones(1, 3, dtype=torch.bool))
         self.assertTrue(torch.equal(state, original))
         with self.assertRaises(TypeError):
             memory.apply(state, torch.ones(1, 2, dtype=torch.long))
