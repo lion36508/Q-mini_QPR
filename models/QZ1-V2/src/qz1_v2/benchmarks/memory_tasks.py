@@ -77,8 +77,8 @@ def generate_mqar(
         raise ValueError("require 0 < min_facts <= max_facts")
     if min_queries <= 0 or max_queries < min_queries:
         raise ValueError("require 0 < min_queries <= max_queries")
-    if min_queries > key_vocab or min_facts > key_vocab:
-        raise ValueError("key_vocab must be at least min_facts and min_queries")
+    if min_queries > key_vocab or max_facts > key_vocab:
+        raise ValueError("key_vocab must be at least max_facts and min_queries")
     rng = random.Random(seed)
     results: list[MQARExample] = []
 
@@ -187,6 +187,7 @@ def generate_dynamic_overwrite(
             metadata=(
                 ("writes", writes),
                 ("distractors_per_write", distractors_per_write),
+                ("latest_value", latest),
                 ("seed", seed),
                 ("generator_version", 1),
             ),
@@ -230,6 +231,8 @@ def generate_algorithmic_examples(
     _nonnegative_int(seed, "seed")
     if max_length < min_length:
         raise ValueError("max_length must be greater than or equal to min_length")
+    if not isinstance(task, str):
+        raise TypeError("task must be a string")
     normalized_task = task.strip().lower()
     if normalized_task not in {"parity", "mod3", "s5"}:
         raise ValueError("task must be one of: parity, mod3, s5")

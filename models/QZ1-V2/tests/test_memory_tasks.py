@@ -34,6 +34,19 @@ class MemoryTaskGeneratorTests(unittest.TestCase):
                 self.assertEqual(sample.tokens[position + 1], KEY_TOKEN_BASE + key)
                 self.assertEqual(sample.tokens[position + 2], END_MARKER)
                 self.assertGreaterEqual(target, VALUE_TOKEN_BASE)
+                # Reconstruct the latest-write oracle from the sequence prefix.
+                latest = {}
+                prefix = sample.tokens[:position]
+                index = 0
+                while index < len(prefix):
+                    if prefix[index] == WRITE_MARKER:
+                        latest[prefix[index + 1] - KEY_TOKEN_BASE] = (
+                            prefix[index + 2] - VALUE_TOKEN_BASE
+                        )
+                        index += 4
+                    else:
+                        index += 1
+                self.assertEqual(target - VALUE_TOKEN_BASE, latest[key])
 
     def test_mqar_protocol_contains_write_query_and_distractor_markers(self):
         samples = generate_mqar(count=30, seed=10, min_facts=3, max_facts=6,
@@ -51,9 +64,10 @@ class MemoryTaskGeneratorTests(unittest.TestCase):
         for sample in samples:
             self.assertEqual(len(sample.target_value_ids), 1)
             self.assertEqual(sample.tokens[sample.query_positions[0]], QUERY_MARKER)
-            self.assertEqual(sample.target_value_ids[0], VALUE_TOKEN_BASE + int(
-                sample.target_value_ids[0] - VALUE_TOKEN_BASE
-            ))
+            self.assertEqual(
+                sample.target_value_ids[0],
+                VALUE_TOKEN_BASE + dict(sample.metadata)["latest_value"],
+            )
             self.assertGreaterEqual(dict(sample.metadata)["writes"], 4)
 
     def test_parity_and_mod3_reference_oracles(self):

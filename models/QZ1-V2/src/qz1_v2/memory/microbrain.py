@@ -107,6 +107,8 @@ class Rank16FastWeightMicrobrain(nn.Module):
             raise TypeError("inputs must be floating point")
         if inputs.device != self.input_projection.weight.device:
             raise ValueError("inputs and module parameters must share a device")
+        if inputs.dtype != self.input_projection.weight.dtype:
+            raise TypeError("inputs and module parameters must share one dtype")
         if not bool(torch.isfinite(inputs).all()):
             raise ValueError("inputs contain NaN or Inf")
         if not isinstance(state, MicrobrainState) or not isinstance(state.fast_weights, Tensor):
