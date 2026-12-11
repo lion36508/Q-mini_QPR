@@ -209,6 +209,80 @@ class DeltaAffineScanTests(unittest.TestCase):
         for left, right in zip(grads_seq, grads_par):
             torch.testing.assert_close(left, right, atol=2e-9, rtol=2e-9)
 
+
+    def test_every_eos_position_and_chunk_size_matches_reference(self):
+        torch.manual_seed(815)
+        batch, time, value_dim, key_dim = 2, 7, 3, 4
+        keys = torch.nn.functional.normalize(
+            torch.randn(batch, time, key_dim, dtype=torch.float64), dim=-1
+        )
+        values = torch.randn(batch, time, value_dim, dtype=torch.float64)
+        alphas = torch.rand(batch, time, dtype=torch.float64)
+        betas = torch.rand(batch, time, dtype=torch.float64) * 2.0
+        # Exercise exact boundaries and a very small but valid retention.
+        alphas[0, 0] = 0.0
+        alphas[0, 1] = 1.0
+        alphas[1, 0] = 1e-12
+        betas[0, 0] = 2.0
+        betas[1, 1] = 0.0
+        betas[1, 2] = 2.0
+        initial = torch.randn(batch, value_dim, key_dim, dtype=torch.float64)
+
+        for eos_position in range(time):
+            eos = torch.zeros(batch, time, dtype=torch.bool)
+            eos[0, eos_position] = True
+            eos[1, (eos_position + 1) % time] = True
+            expected, expected_final = self._reference(
+                keys, values, alphas, betas, initial, eos
+            )
+            for chunk_size in (1, 2, 3, 7, 32):
+                with self.subTest(eos_position=eos_position, chunk_size=chunk_size):
+                    state = initial.clone()
+                    outputs = []
+                    for start in range(0, time, chunk_size):
+                        end = min(time, start + chunk_size)
+                        chunk, state = delta_affine_scan(
+                            keys[:, start:end],
+                            values[:, start:end],
+                            alphas[:, start:end],
+                            betas[:, start:end],
+                            state,
+                            eos_mask=eos[:, start:end],
+                        )
+                        outputs.append(chunk)
+                    actual = torch.cat(outputs, dim=1)
+                    torch.testing.assert_close(
+                        actual, expected, atol=5e-11, rtol=5e-11
+                    )
+                    torch.testing.assert_close(
+                        state, expected_final, atol=5e-11, rtol=5e-11
+                    )
+
+    def test_consecutive_eos_resets_old_state_but_writes_each_current_token(self):
+        torch.manual_seed(816)
+        batch, time, value_dim, key_dim = 1, 6, 2, 3
+        keys = torch.nn.functional.normalize(
+            torch.randn(batch, time, key_dim, dtype=torch.float64), dim=-1
+        )
+        values = torch.randn(batch, time, value_dim, dtype=torch.float64)
+        alphas = torch.ones(batch, time, dtype=torch.float64)
+        betas = torch.ones(batch, time, dtype=torch.float64)
+        initial = torch.randn(batch, value_dim, key_dim, dtype=torch.float64)
+        eos = torch.tensor([[False, True, True, False, True, True]], dtype=torch.bool)
+        expected, expected_final = self._reference(
+            keys, values, alphas, betas, initial, eos
+        )
+        actual, final = delta_affine_scan(
+            keys, values, alphas, betas, initial, eos_mask=eos
+        )
+        torch.testing.assert_close(actual, expected, atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(final, expected_final, atol=1e-12, rtol=1e-12)
+        for t in (1, 2, 4, 5):
+            expected_write = (
+                values[0, t, :, None] * keys[0, t, None, :]
+            )
+            torch.testing.assert_close(actual[0, t], expected_write)
+
     def test_invalid_gate_key_and_eos_contracts_rejected(self):
         keys = torch.tensor([[[1.0, 0.0]]], dtype=torch.float64)
         values = torch.ones(1, 1, 2, dtype=torch.float64)
