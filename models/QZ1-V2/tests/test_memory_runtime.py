@@ -76,6 +76,25 @@ class ZAME6MemoryRuntimeTests(unittest.TestCase):
         self.assertEqual(aux, {})
         self.assertEqual(tuple(out.shape),(2,2,8))
 
+    def test_reset_stream_clears_only_selected_row_from_all_memory_layers(self):
+        runtime = self.make()
+        q,k,v = self.step_tensors(batch=2)
+        state = None
+        for tokens in (torch.tensor([5, 7]), torch.tensor([6, 8]), torch.tensor([5, 9])):
+            _, state, _ = runtime.forward_step(q,k,v,state,input_token_ids=tokens)
+        before = state
+        reset = runtime.reset_stream(state, torch.tensor([True, False]))
+        self.assertEqual(reset.step, before.step)
+        self.assertTrue(torch.equal(reset.core.memory[0], torch.zeros_like(reset.core.memory[0])))
+        self.assertTrue(torch.equal(reset.core.write_counts[0], torch.zeros_like(reset.core.write_counts[0])))
+        self.assertTrue(torch.equal(reset.core.memory[1], before.core.memory[1]))
+        self.assertTrue(torch.equal(reset.hopfield.valid[0], torch.zeros_like(reset.hopfield.valid[0])))
+        self.assertTrue(torch.equal(reset.hopfield.valid[1], before.hopfield.valid[1]))
+        self.assertTrue(torch.equal(reset.ngram.valid[0], torch.zeros_like(reset.ngram.valid[0])))
+        self.assertTrue(torch.equal(reset.ngram.valid[1], before.ngram.valid[1]))
+        self.assertTrue(torch.equal(reset.ngram.history[0], torch.full_like(reset.ngram.history[0], -1)))
+        self.assertTrue(torch.equal(reset.ngram.history[1], before.ngram.history[1]))
+
     def test_requires_token_ids_only_when_ngram_cache_enabled(self):
         runtime = self.make(enable_ngram=True, enable_hopfield=False)
         q,k,v = self.step_tensors()

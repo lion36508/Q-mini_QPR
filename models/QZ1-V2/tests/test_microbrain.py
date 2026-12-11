@@ -14,6 +14,10 @@ class Rank16MicrobrainTests(unittest.TestCase):
         config = MicrobrainConfig(input_dim=12, output_dim=5, **kwargs)
         return Rank16FastWeightMicrobrain(config)
 
+    def test_rank_rejects_non_sixteen_values(self):
+        with self.assertRaisesRegex(ValueError, "fixed at 16"):
+            MicrobrainConfig(input_dim=12, output_dim=5, rank=8)
+
     def test_rank_is_fixed_to_sixteen_and_state_is_bounded(self):
         brain = self.make()
         state = brain.init_state(3, "cpu")

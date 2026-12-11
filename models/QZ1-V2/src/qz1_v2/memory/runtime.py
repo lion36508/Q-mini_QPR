@@ -165,6 +165,106 @@ class ZAME6MemoryRuntime(torch.nn.Module):
             if state.ngram.contexts.shape[0] != batch or state.ngram.contexts.device != device:
                 raise ValueError("N-gram state batch/device mismatch")
 
+
+    def reset_stream(
+        self,
+        state: ZAME6MemoryRuntimeState,
+        rows: Tensor,
+        *,
+        clear_cache: bool = True,
+    ) -> ZAME6MemoryRuntimeState:
+        """Reset selected batch streams without disturbing other conversations.
+
+        The recurrent Delta state, Hopfield cache and N-gram table/history are
+        cleared for rows marked True. The monotonic global event counter is
+        retained; this avoids reusing cache timestamps when only one row resets.
+        """
+        if not isinstance(state, ZAME6MemoryRuntimeState):
+            raise TypeError("state must be a ZAME6MemoryRuntimeState")
+        if not isinstance(rows, Tensor) or rows.dtype != torch.bool:
+            raise TypeError("rows must be a boolean tensor")
+        if tuple(rows.shape) != (state.core.memory.shape[0],):
+            raise ValueError("rows must have shape [batch]")
+        if rows.device != state.core.memory.device:
+            raise ValueError("rows and state must share a device")
+        if not isinstance(clear_cache, bool):
+            raise TypeError("clear_cache must be a bool")
+
+        core_mask = rows.view(-1, 1, 1, 1, 1)
+        core_counts_mask = rows.view(-1, 1, 1)
+        next_core = ZAME6State(
+            memory=torch.where(core_mask, torch.zeros_like(state.core.memory), state.core.memory),
+            write_counts=torch.where(
+                core_counts_mask,
+                torch.zeros_like(state.core.write_counts),
+                state.core.write_counts,
+            ),
+        )
+
+        next_hopfield = state.hopfield
+        if self.hopfield_cache is not None:
+            if state.hopfield is None:
+                raise ValueError("Hopfield cache state is required")
+            hop_mask = rows.view(-1, 1)
+            next_hopfield = HopfieldCacheState(
+                keys=torch.where(
+                    hop_mask.unsqueeze(-1),
+                    torch.zeros_like(state.hopfield.keys),
+                    state.hopfield.keys,
+                ),
+                values=torch.where(
+                    hop_mask.unsqueeze(-1),
+                    torch.zeros_like(state.hopfield.values),
+                    state.hopfield.values,
+                ),
+                valid=torch.where(
+                    hop_mask,
+                    torch.zeros_like(state.hopfield.valid),
+                    state.hopfield.valid,
+                ),
+                last_access_step=torch.where(
+                    hop_mask,
+                    torch.full_like(state.hopfield.last_access_step, -1),
+                    state.hopfield.last_access_step,
+                ),
+            )
+
+        next_ngram = state.ngram
+        if self.ngram_cache is not None:
+            if state.ngram is None:
+                raise ValueError("N-gram cache state is required")
+            empty = self.ngram_cache.init_state(
+                state.ngram.contexts.shape[0],
+                state.ngram.contexts.device,
+            )
+            row3 = rows.view(-1, 1, 1)
+            row2 = rows.view(-1, 1)
+            next_ngram = NgramCacheState(
+                contexts=torch.where(row3, empty.contexts, state.ngram.contexts)
+                    if clear_cache else state.ngram.contexts,
+                next_tokens=torch.where(row2, empty.next_tokens, state.ngram.next_tokens)
+                    if clear_cache else state.ngram.next_tokens,
+                valid=torch.where(row2, empty.valid, state.ngram.valid)
+                    if clear_cache else state.ngram.valid,
+                last_access_step=torch.where(
+                    row2, empty.last_access_step, state.ngram.last_access_step
+                ) if clear_cache else state.ngram.last_access_step,
+                history=torch.where(
+                    rows.view(-1, 1), empty.history, state.ngram.history
+                ),
+                history_length=torch.where(
+                    rows, empty.history_length, state.ngram.history_length
+                ),
+            )
+
+        return ZAME6MemoryRuntimeState(
+            core=next_core,
+            hopfield=next_hopfield,
+            ngram=next_ngram,
+            step=state.step,
+        )
+
+
     def forward_step(
         self,
         query: Tensor,
