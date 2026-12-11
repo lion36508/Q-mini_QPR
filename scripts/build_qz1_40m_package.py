@@ -38,6 +38,7 @@ def _sha256(path: Path) -> str:
 
 
 def _tracked_source_files(root: Path) -> list[Path]:
+    """Select the complete QZ1 runtime/training source bundle, not datasets or tests."""
     try:
         result = subprocess.run(
             ["git", "ls-files", "-z"],
@@ -53,7 +54,7 @@ def _tracked_source_files(root: Path) -> list[Path]:
         ]
     except (OSError, subprocess.CalledProcessError):
         relative_paths = []
-        for folder in ("src", "tests", "docs", "scripts", ".github"):
+        for folder in ("src/qz1", "src/qz1_training", "scripts", "docs"):
             base = root / folder
             if base.exists():
                 relative_paths.extend(
@@ -68,36 +69,53 @@ def _tracked_source_files(root: Path) -> list[Path]:
             ) if (root / name).is_file()
         )
 
-    excluded_parts = {".git", ".venv", "__pycache__", "build", "dist"}
-    selected = []
-    training_only_paths = {
-        "src/qz1/training.py",
-        "src/qz1/cognitive_training.py",
-        "src/qz1/data.py",
-        "src/qz1/tokenizer.py",
-        "src/qz1/conversation_data.py",
-        "src/qz1/conversation_training.py",
-    }
+    excluded_parts = {".git", ".venv", "__pycache__", "build", "dist", "node_modules"}
+    selected: list[Path] = []
     for relative in sorted(set(relative_paths)):
         candidate = Path(relative)
-        is_model_source = (
-            relative.startswith("src/qz1/")
-            and relative not in training_only_paths
-            and candidate.suffix in (".py", ".typed")
-        )
-        is_license = relative == "LICENSE"
-        if (
-            any(part in excluded_parts for part in candidate.parts)
-            or not (is_model_source or is_license)
+        if any(part in excluded_parts for part in candidate.parts):
+            continue
+        suffix = candidate.suffix.lower()
+        is_model_runtime = relative.startswith("src/qz1/") and suffix in (".py", ".typed")
+        is_training_runtime = relative.startswith("src/qz1_training/") and suffix in (".py", ".typed")
+        is_qz1_script = relative.startswith("scripts/") and suffix == ".py"
+        is_project_docs = relative.startswith("docs/") and suffix in (".md", ".txt")
+        is_project_metadata = relative in {
+            "README.md", "LICENSE", "pyproject.toml",
+            "CONTRIBUTING.md", "SECURITY.md",
+        }
+        if not (
+            is_model_runtime or is_training_runtime or is_qz1_script
+            or is_project_docs or is_project_metadata
         ):
             continue
         source = root / candidate
-        if source.is_file():
+        if source.is_file() and not source.is_symlink():
             selected.append(source)
     if not selected:
-        raise RuntimeError("no tracked source files were found to snapshot")
+        raise RuntimeError("no tracked QZ1 model/training source files were found")
+    required = {
+        "src/qz1/advanced_brain_40m.py",
+        "src/qz1/advanced_generation_40m.py",
+        "src/qz1/brain_memory_40m.py",
+        "src/qz1_training/workspace.py",
+        "src/qz1_training/checkpoints.py",
+        "scripts/build_qz1_40m_package.py",
+        "scripts/upgrade_qz1_40m_advanced_package.py",
+        "scripts/run_qz1_advanced_language_pipeline.py",
+        "scripts/train_qz1_advanced_language.py",
+        "README.md",
+        "LICENSE",
+        "pyproject.toml",
+    }
+    selected_names = {path.relative_to(root).as_posix() for path in selected}
+    missing = sorted(required - selected_names)
+    if missing:
+        raise RuntimeError(
+            "QZ1 source snapshot is incomplete; missing required source files: "
+            + ", ".join(missing)
+        )
     return selected
-
 
 def _git_revision(root: Path) -> str:
     try:
@@ -272,12 +290,33 @@ def build_package(
             "456 MiB before serialization overhead. The fast recurrent state is "
             "about 512 KiB per active conversation in FP32.\n\n"
             "The initial checkpoint is FP32 and was initialized on CPU. The "
-            "package includes a source snapshot, configuration, tokenizer, "
-            "model code and runtime source only. Training datasets, optimizer state, reports and training checkpoints live in a separate PyTorch training workspace.\n",
+            "package includes the complete tracked QZ1 runtime and training source: "
+            "src/qz1, src/qz1_training, QZ1 build/training/import scripts, project "
+            "metadata and engineering documentation. No datasets, optimizer state, "
+            "reports or training checkpoints are bundled. Those mutable training "
+            "artifacts live in the separate PyTorch training workspace.\n",
             encoding="utf-8",
         )
 
         copied = _copy_source_snapshot(package)
+        (package / "SOURCE_BUNDLE.md").write_text(
+            "# QZ1 Advanced source bundle\n\n"
+            "This directory contains the complete tracked QZ1 model/runtime source "
+            "and the matching training implementation used to build this package.\n\n"
+            "- `source_snapshot/src/qz1/`: model architecture, inference and runtime modules.\n"
+            "- `source_snapshot/src/qz1_training/`: checkpoint, workspace, data and training support modules.\n"
+            "- `source_snapshot/scripts/`: model builder, advanced integration, chat, data preparation and training entry points.\n"
+            "- `source_snapshot/docs/`: architecture, model and training documentation.\n"
+            "- `source_snapshot/pyproject.toml`: Python package metadata and optional dependencies.\n\n"
+            "No dataset files, optimizer state, training checkpoints, tests, simulator or "
+            "trained weights are included. The two model checkpoints in this package "
+            "are initialized FP32 weights, not trained weights.\n\n"
+            "To work from the source bundle, extract the model ZIP, change into "
+            "`source_snapshot/`, and install the appropriate project extras. "
+            "Training datasets and mutable checkpoints should be placed in a separate "
+            "training workspace, not inside this immutable model package.\n",
+            encoding="utf-8",
+        )
         # The manifest lists hashes for every payload file except its own
         # self-referential hash and the checksum file. SHA256SUMS is then
         # generated over all payload files plus manifest.json itself.
@@ -302,8 +341,32 @@ def build_package(
             "source_snapshot_file_count": len(copied),
             "training_system": {
                 "included": False,
+                "source_code_included": True,
                 "framework": "PyTorch",
-                "location": "separate qz1_training package and training workspace",
+                "source_code_location": [
+                    "source_snapshot/src/qz1_training",
+                    "source_snapshot/scripts",
+                ],
+                "mutable_training_assets_location": "separate training workspace",
+            },
+            "source_bundle": {
+                "format": "qz1-project-source-snapshot-v1",
+                "source_revision": _git_revision(REPO_ROOT),
+                "includes": [
+                    "src/qz1",
+                    "src/qz1_training",
+                    "scripts/*.py",
+                    "docs/*.md",
+                    "README.md",
+                    "LICENSE",
+                    "pyproject.toml",
+                ],
+                "includes_training_code": True,
+                "includes_datasets": False,
+                "includes_optimizer_state": False,
+                "includes_training_checkpoints": False,
+                "includes_environment_or_simulator": False,
+                "includes_tests": False,
             },
             "file_sha256": file_hashes,
             "components": model.component_manifest(),
