@@ -200,7 +200,7 @@ class GroupwiseQuantizationTests(unittest.TestCase):
 class VersionedGroupwiseV2Tests(unittest.TestCase):
     def test_v2_groupwise_uses_v2_ties_and_stores_codebook_identity(self):
         result = quantize_groupwise_v2([-1.0, -0.25, 0.25, 1.0])
-        self.assertEqual(result.codebook_id, "qz1-v2-five-level-v1")
+        self.assertEqual(result.codebook_id, "qz1-five-level-v2")
         self.assertEqual(result.codes, (0, 1, 2, 3))
         self.assertEqual(len(dequantize_groupwise_v2(result)), 4)
 
