@@ -1,6 +1,6 @@
 """The first QZ1 V2 single-agent 50M brain implementation."""
 from .model_50m import CortexOutput,SingleAgent50MCortex,SingleAgentCortexConfig
-from .instincts import (
+from .safety import (
     HomeostasisDecision,HomeostasisMonitor,HomeostasisSignals,InstinctReflex,
     OneShotThreatMemory,ReflexAction,ReflexDecision,SafetySignals,ThreatMatch,
 )

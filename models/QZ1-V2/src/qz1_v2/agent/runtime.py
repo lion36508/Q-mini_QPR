@@ -7,7 +7,7 @@ import torch
 from torch import Tensor
 
 from .episodic_store import SQLiteEpisodicStore, RetrievedEpisode
-from .instincts import (
+from .safety import (
     HomeostasisDecision,HomeostasisMonitor,HomeostasisSignals,
     InstinctReflex,OneShotThreatMemory,ReflexDecision,SafetySignals,ThreatMatch,
 )
