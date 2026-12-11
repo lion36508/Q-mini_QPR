@@ -11,8 +11,8 @@ LEGACY_IMPORT = re.compile(
 
 def test_v2_package_has_its_own_identity():
     assert qz1_v2.MODEL_FAMILY == "QZ1-V2"
-    assert qz1_v2.IMPLEMENTATION_STATUS == "isolation-scaffold-only"
-    assert qz1_v2.__version__ == "0.1.0.dev0"
+    assert qz1_v2.IMPLEMENTATION_STATUS == "experimental-correctness-foundation"
+    assert qz1_v2.__version__ == "0.2.0.dev0"
 
 
 def test_v2_source_does_not_import_legacy_packages():

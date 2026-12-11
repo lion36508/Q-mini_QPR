@@ -1,7 +1,7 @@
 # QZ1 V2 — Independent model track
 
 **Version:** `2.0.0-dev`  
-**Status:** isolation scaffold created; architecture and implementation not yet started.  
+**Status:** V1 frozen; V2 namespace, Delta/affine-scan correctness port and first memory primitives are committed. V2 CI passed Python 3.10–3.13 (16 tests per version on commit 6e4c795). The exact ALU/parser and first three bounded-memory primitives are now ported; CI for this expanded suite is pending. Full V2 architecture and training are still in progress.  
 **Python package namespace:** `qz1_v2`
 
 QZ1 V2 is the new model track in this repository. It may study and selectively
@@ -41,9 +41,11 @@ memory and training stability.
 - [x] Independent V2 package namespace scaffolded.
 - [ ] V2 architecture specification and parameter budget.
 - [ ] V2 tokenizer/data/checkpoint contracts.
-- [ ] V2 model implementation and independent tests.
+- [x] First V2-owned affine-scan and Delta-recurrence correctness implementation/tests.
+- [x] Independent exact integer/Fraction scratchpad and bounded arithmetic prompt parser.
+- [x] Sparse-bank Delta, fixed-capacity Hopfield and exact N-gram copy-cache reference primitives with V2-owned tests.
+- [ ] Full V2 model architecture and independent model tests.
 - [ ] V2 trainer, reproducible training, and held-out evaluation.
 - [ ] Baseline comparison and release gate.
 
-No V2 neural model, initialized weights, training run, or trained checkpoint
-is created by this scaffold.
+No V2 neural model, initialized weights, training run, or trained checkpoint is created yet. The ALU parser supports only a deliberately narrow arithmetic grammar; the memory caches are independent primitives and are not yet integrated into a trained model or proven to improve held-out quality.
