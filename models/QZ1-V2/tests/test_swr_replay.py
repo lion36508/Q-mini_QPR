@@ -58,24 +58,23 @@ class ReverseSWRReplayTests(unittest.TestCase):
             returns, torch.tensor([expected_first, 1.0, 5.0]), atol=1e-6
         ))
 
-    def test_replay_v2_round_trip_and_legacy_v1_compatibility(self):
+    def test_v2_replay_round_trip_rejects_legacy_state_identifiers(self):
         replay = HippocampalReverseSWRReplay(capacity=4)
         replay.append(torch.tensor([1.0, 2.0]), 0, 1.0, 0.0, 0.0, terminal=True)
         payload = replay.state_dict()
-        self.assertEqual(payload["format"], "qz1-reverse-swr-v2")
+        self.assertEqual(payload["format"], "qz1-v2-reverse-swr-v1")
         self.assertTrue(payload["items"][0]["terminal"])
         restored = HippocampalReverseSWRReplay(capacity=4)
         restored.load_state_dict(payload)
-        self.assertEqual(restored.state_dict()["items"][0]["terminal"], True)
+        self.assertTrue(restored.state_dict()["items"][0]["terminal"])
 
         legacy = dict(payload)
+        legacy["format"] = "qz1-reverse-swr-v2"
+        with self.assertRaisesRegex(ValueError, "unsupported V2 replay state format"):
+            restored.load_state_dict(legacy)
         legacy["format"] = "qz1-reverse-swr-v1"
-        legacy["items"] = [
-            {key: value for key, value in item.items() if key != "terminal"}
-            for item in payload["items"]
-        ]
-        restored.load_state_dict(legacy)
-        self.assertFalse(restored.state_dict()["items"][0]["terminal"])
+        with self.assertRaisesRegex(ValueError, "unsupported V2 replay state format"):
+            restored.load_state_dict(legacy)
 
     def test_prioritized_sampling_weights_are_normalized(self):
         replay = HippocampalReverseSWRReplay(capacity=16)
