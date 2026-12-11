@@ -99,7 +99,11 @@ def apply_rank2_plane_rotation(
         raise ValueError("key_dim must be at least 2")
     if not bool(torch.isfinite(state).all()):
         raise ValueError("state must contain only finite values")
-    if u.shape[-1] != state.shape[-1] or v.shape != u.shape:
+    if not isinstance(u, Tensor) or not isinstance(v, Tensor):
+        raise TypeError("u and v must be tensors")
+    if u.ndim < 1 or v.shape != u.shape:
+        raise ValueError("u and v must have identical [..., key_dim] shapes")
+    if u.shape[-1] != state.shape[-1]:
         raise ValueError("u and v last dimensions must match state key_dim")
     if u.device != state.device or v.device != state.device:
         raise ValueError("state, u and v must share a device")

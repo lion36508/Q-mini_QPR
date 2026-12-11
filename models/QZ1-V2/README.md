@@ -1,7 +1,7 @@
 # QZ1 V2 — Independent model track
 
 **Version:** `2.0.0-dev`  
-**Status:** V1 frozen; V2 namespace and first Delta/affine-scan correctness port are committed. V2 CI passed Python 3.10–3.13 (16 tests per version on commit 6e4c795). The exact ALU/parser and first three bounded-memory primitives are now ported; CI for this expanded suite is pending. Full V2 architecture and training are still in progress.  
+**Status:** V1 frozen; V2 namespace, Delta/affine-scan correctness port and first memory primitives are committed. V2 CI passed Python 3.10–3.13 (16 tests per version on commit 6e4c795). The exact ALU/parser and first three bounded-memory primitives are now ported; CI for this expanded suite is pending. Full V2 architecture and training are still in progress.  
 **Python package namespace:** `qz1_v2`
 
 QZ1 V2 is the new model track in this repository. It may study and selectively

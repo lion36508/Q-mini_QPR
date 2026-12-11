@@ -20,5 +20,9 @@ main. PR #20, #23, #24, #25, #27 and #29 used main as their base.
 PR #21, #22, #26, #28 and #30 were merged into intermediate feature branches.
 Do not treat all of their code as present in frozen V1 main.
 
+| Issue #5 dual-clock contract | GitHub Issue #5 design specification, 2026-12-11 | src/qz1_v2/memory/dual_clock.py | New V2 reference implementation | tests/test_dual_clock.py | Anchor/working-channel allocation, four log-spaced poles, retention vector, active-bank freeze and finite-horizon fit diagnostic. Not yet integrated into sparse-bank update. |
+| Issue #5 structured plane rotation | GitHub Issue #5 design specification, 2026-12-11 | src/qz1_v2/memory/plane_rotation.py | New V2 reference implementation | tests/test_plane_rotation.py | O(d_k) per value row, deterministic degenerate fallback, inverse-angle/norm/gradient tests. No dense transform or inverse in production path. |
+| Issue #5 signed-power readout | GitHub Issue #5 design specification, 2026-12-11 | src/qz1_v2/memory/signed_power.py | New V2 ablation helper | tests/test_signed_power.py | Explicit sign(x)*abs(x)^p; no implicit normalization. Not enabled by default. |
+
 A port is not an integrated model capability until it is wired through V2
 model/controller APIs and evaluated on held-out tasks.

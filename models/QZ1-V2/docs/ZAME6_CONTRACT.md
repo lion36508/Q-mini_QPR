@@ -2,49 +2,96 @@
 
 ## Current V2-owned components
 
-The package `qz1_v2.memory` currently contains three independent references:
+The package qz1_v2.memory currently contains these separate references:
 
-1. `SparseBankDeltaMemory`: learned top-k selection over fixed recurrent Delta banks. Inactive banks are event-frozen for that token; they are not decayed.
-2. `HopfieldCache`: fixed-capacity associative key/value retrieval with Sparsemax readout, overwrite threshold and deterministic LRU replacement.
-3. `BoundedNgramCopyCache`: exact int64 context-to-next-token table with bounded per-stream LRU and explicit document reset.
+1. SparseBankDeltaMemory: learned top-k routing over fixed recurrent Delta
+   banks. Inactive banks are event-frozen for that token.
+2. HopfieldCache: fixed-capacity associative key/value retrieval with
+   Sparsemax reads, overwrite threshold and deterministic LRU replacement.
+3. BoundedNgramCopyCache: exact int64 context-to-next-token table with bounded
+   per-stream LRU and explicit document-reset behavior.
+4. DualClockRetention: deterministic near-pinned anchor channels and
+   log-spaced working-memory decay poles, with a finite-horizon empirical
+   retention-profile and log-log fit diagnostic.
+5. apply_rank2_plane_rotation / orthonormalize_plane: structured 2D rotation
+   inside the span of two key-space vectors, without a dense key_dim matrix.
+6. signed_power_readout: optional sign(x)*abs(x)**power sharpening ablation.
 
-These components have V2-owned tests copied/adapted to the `qz1_v2` namespace. Their inputs/state are caller-owned. None reads from or writes to the frozen V1 packages.
+All modules have V2-owned tests and no runtime imports from V1 packages.
+These modules are independent primitives; the presence of each one does not
+mean it is already wired into a single trained V2 model.
 
-## Required isolation and lifecycle
+## Explicit numeric contracts
 
-- Use a separate state object per stream/conversation.
-- Reset all relevant state at document or episode boundaries; N-gram cache defaults to clearing entries when reset is requested.
-- Apply right-padding masks so invalid positions do not advance recurrent state, rolling history or cache age.
-- State size is fixed for fixed batch/configuration/capacity, not independent of model dimensions or cache capacity.
-- Keep caches bounded. No primitive claims unlimited context or perfect recall.
+### Dual clock
+
+For value width d_v, a deterministic half-up rounding rule selects the anchor
+count: floor(d_v * anchor_fraction + 0.5). Remaining value channels are
+assigned round-robin across P log-spaced positive time constants. A valid
+configuration requires at least one anchor and at least P working channels.
+
+Anchor retention is in [0.9999, 1.0]. Working retention for pole p is
+exp(-1/tau_p). The finite mixture approximates multi-timescale retention
+only over a declared finite horizon; it is not an exact power law.
+
+DualClockRetention.apply expects state shape [B,M,H,d_v,d_k]. An optional
+active mask of shape [B,M] or [B,M,H] freezes inactive banks exactly. The
+module returns a new state and does not mutate the input.
+
+### Plane rotation
+
+For orthonormal u and v and state row x, define a=x·u and b=x·v. The
+coordinates rotate as:
+
+a' = cos(theta)*a - sin(theta)*b
+b' = sin(theta)*a + cos(theta)*b
+
+The implementation adds only the two plane-projection deltas to x. It does
+not allocate a dense d_k x d_k transform or compute an inverse. Degenerate
+or collinear vectors use a deterministic coordinate-basis fallback. The
+rotation preserves Frobenius norm before subsequent decay/write operations.
+
+### Signed-power readout
+
+signed_power_readout(x,p) computes sign(x)*abs(x)^p exactly as specified.
+It performs no hidden normalization or clipping, preserves exact zeros, and
+requires p >= 1 so the derivative at zero remains finite. It is an ablation,
+not a default assumption that retrieval improves.
 
 ## What is not yet full ZAME-6
 
-The issue's remaining proposed components still require V2-owned implementations and evidence:
+The remaining requirements include:
 
-- dual-clock retention with pinned/anchor channels and working-memory poles;
-- structured rank-2 plane rotation wired into the sparse-bank recurrence;
-- signed-power readout as an independent ablation;
-- rank-16 nonlinear fast-weight microbrain with exact online/chunk modes;
-- integrated ZAME6 module with independently switchable components;
-- MQAR, overwrite, distractor, parity, Mod-3, S5, copy and multi-hop benchmarks;
-- memory bytes, latency and quality reports on matched baselines.
+- composition of all enabled components into a versioned ZAME6 module with
+  forward_step/forward_sequence APIs and caller-owned recurrent state;
+- integrating dual-clock decay and rank-2 transport into the selected-bank
+  Delta update while preserving exact overwrite and event-freeze semantics;
+- rank-16 nonlinear fast-weight microbrain with explicit read/update/reset;
+- integrated memory diagnostics, capacity/collision/occupancy reporting;
+- MQAR, dynamic overwrite, distractor, copy, parity, Mod-3 and S5 generators;
+- end-to-end benchmarks and fair cache-enabled/cache-disabled ablations.
 
-A list of modules is not a single integrated cognitive memory. Sparse selection in a Python reference does not prove the kernel skips DRAM reads or runs faster. Exact N-gram copying is a deterministic lookup baseline, not learned generalization.
+A list of independent primitives is not a full integrated memory architecture.
+Sparse selection in a dense Python reference does not prove a backend skips
+DRAM reads or runs faster. Exact N-gram copying is a deterministic lookup
+baseline, not learned generalization.
 
 ## Reference provenance
 
 - Sparse-bank and Hopfield sources: frozen V1 main commit
-  `7b260b805b5f5c874763a0c38fc98fe0fe88fb97`.
+  7b260b805b5f5c874763a0c38fc98fe0fe88fb97.
 - N-gram cache source: merged PR #28 head
-  `e58db88ba8a9acf97a3dbb24b1e1489a0212da77`, branch
-  `feat/ngram-copy-cache-after-hopfield`. This source was not in the frozen V1 main snapshot; it is explicitly recorded as a separate research reference.
+  e58db88ba8a9acf97a3dbb24b1e1489a0212da77 on branch
+  feat/ngram-copy-cache-after-hopfield. It was not in frozen V1 main.
+- Dual-clock, plane rotation and signed-power are new V2-owned implementations
+  of the open Issue #5 contract.
 
 ## Acceptance gates before promoting these components
 
-1. Run all V2 component tests and the full V2 test suite on supported Python versions.
-2. Add property tests for state-shape/dtype/finiteness, batch isolation, padding invariance, resets and malformed state.
-3. Add integrated sequence tests that compare cache-enabled and cache-disabled outputs without assuming the cache improves quality.
-4. Benchmark MQAR/dynamic overwrite/distractor loads and length generalization with fixed seeds.
-5. Report memory-state bytes separately from activations and output history.
-6. Keep learned memory retrieval and deterministic N-gram copying as separate measured baselines.
+1. Run all V2 component tests and the full V2 test suite on supported Python.
+2. Add integrated sequence tests that compare cache/rotation/dual-clock
+   branches against disabled baselines.
+3. Verify beta=1 unit-key exact overwrite in the integrated model.
+4. Benchmark MQAR, dynamic overwrite, distractor and algorithmic state tasks.
+5. Report memory-state bytes separately from training activations.
+6. Keep deterministic N-gram copy and learned retrieval as distinct baselines.
