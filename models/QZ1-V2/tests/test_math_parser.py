@@ -14,19 +14,6 @@ from qz1_v2.scratchpad import (
     ResourceLimitError,
 )
 
-try:
-    import torch
-except ModuleNotFoundError as exc:
-    if exc.name != "torch":
-        raise
-    torch = None
-
-if torch is not None:
-    from qz1.runtime import QMiniLDLV4Runtime
-else:
-    QMiniLDLV4Runtime = None
-
-
 class ArithmeticPromptParserTests(unittest.TestCase):
     def test_precedence_and_english_operator_phrases(self):
         result = execute_arithmetic_prompt("What is 12 plus 5 times 2?")
