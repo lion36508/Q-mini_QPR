@@ -8,6 +8,7 @@ from .sparse_bank import SparseBankDeltaMemory
 from .plane_rotation import apply_rank2_plane_rotation, orthonormalize_plane
 from .signed_power import signed_power_readout
 from .zame6 import ZAME6, ZAME6Config, ZAME6State
+from .microbrain import MicrobrainConfig, MicrobrainState, Rank16FastWeightMicrobrain
 
 __all__ = [
     "HopfieldCache",
@@ -23,4 +24,7 @@ __all__ = [
     "ZAME6",
     "ZAME6Config",
     "ZAME6State",
+    "MicrobrainConfig",
+    "MicrobrainState",
+    "Rank16FastWeightMicrobrain",
 ]
