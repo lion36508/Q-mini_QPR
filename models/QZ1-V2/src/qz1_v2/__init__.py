@@ -1,5 +1,5 @@
 """Independent QZ1 V2 model package with separately scoped research modules."""
-__version__="0.3.0.dev0"
+__version__="0.3.1.dev0"
 MODEL_FAMILY="QZ1-V2"
 IMPLEMENTATION_STATUS="single-agent-50m-untrained"
 

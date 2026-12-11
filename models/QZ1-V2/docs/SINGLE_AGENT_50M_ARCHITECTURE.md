@@ -38,7 +38,7 @@ The output vocabulary projection is tied to the token embedding. External
 experience records, reflex rules and runtime memory states are not trainable
 parameters and are not counted in the 50M total.
 
-## Processing order
+## Tokenizer contract\n\nThe default 272-ID vocabulary consists of literal UTF-8 bytes 0–255 and 16 fixed structural IDs: PAD, EOS, BOS, UNK, SYSTEM, USER, ASSISTANT, TOOL, IMAGE, AUDIO, VIDEO, OBSERVATION, ACTION, VITALS, MEMORY and END. The tokenizer has no learned merges; one Unicode text string is encoded as its UTF-8 byte sequence. Message encoding uses BOS, a role token, message bytes and EOS. The vocabulary and special-token list are pinned by a SHA-256 fingerprint.\n\n## Processing order
 
 1. **Layer 0 — instinct/reflex:** check validated safety telemetry before
    neural inference. Sensor failure or actuator faults request a safe stop;

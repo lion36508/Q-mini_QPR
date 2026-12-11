@@ -1,8 +1,8 @@
 # QZ1 V2 — Independent model track
 
-**Version:** `0.3.0.dev0`  
+**Version:** `0.3.1.dev0`  
 **First model:** single-agent QZ1 50M (49,992,266 trainable parameters)  
-**Status:** architecture and core runtime implemented; not trained.  
+**Status:** 50M single-agent architecture, UTF-8 byte tokenizer and core runtime implemented; not trained.  
 **Python package:** `qz1_v2`
 
 V2 is the new model generation inside this repository. It owns separate model
@@ -47,7 +47,7 @@ in this phase. Training batch rows are examples, not separate agents.
 Additional agents will be considered only after the single-agent model is
 trained, evaluated and a concrete use case requires them.
 
-See [Single-Agent 50M Architecture](docs/SINGLE_AGENT_50M_ARCHITECTURE.md).
+See [Single-Agent 50M Architecture](docs/SINGLE_AGENT_50M_ARCHITECTURE.md). The 272-ID tokenizer maps 256 literal UTF-8 bytes plus 16 reserved structural IDs.
 
 ## Implemented V2 research components
 

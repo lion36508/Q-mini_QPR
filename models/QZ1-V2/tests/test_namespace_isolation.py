@@ -7,7 +7,7 @@ LEGACY_IMPORT=re.compile(r"^(?:from|import)\s+(?:qz1|qmini|qz1_training)(?:[.\s,
 def test_v2_package_has_its_own_identity():
     assert qz1_v2.MODEL_FAMILY=="QZ1-V2"
     assert qz1_v2.IMPLEMENTATION_STATUS=="single-agent-50m-untrained"
-    assert qz1_v2.__version__=="0.3.0.dev0"
+    assert qz1_v2.__version__=="0.3.1.dev0"
 
 def test_v2_source_does_not_import_legacy_packages():
     root=Path(__file__).parents[1]/"src"/"qz1_v2"

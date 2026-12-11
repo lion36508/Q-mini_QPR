@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qz1-v2"
-version = "0.3.0.dev0"
+version = "0.3.1.dev0"
 description = "Independent next-generation QZ1 single-agent model track"
 requires-python = ">=3.10"
 dependencies = []

@@ -5,11 +5,11 @@ from .safety import (
     OneShotThreatMemory,ReflexAction,ReflexDecision,SafetySignals,ThreatMatch,
 )
 from .episodic_store import EpisodeRecord,RetrievedEpisode,SQLiteEpisodicStore
-from .runtime import SingleAgentRuntime,SingleAgentStep
+from .runtime import SingleAgentRuntime,SingleAgentStep\nfrom .tokenizer import ByteLevelTokenizer
 
 __all__=[
  "CortexOutput","SingleAgent50MCortex","SingleAgentCortexConfig",
  "HomeostasisDecision","HomeostasisMonitor","HomeostasisSignals","InstinctReflex",
  "OneShotThreatMemory","ReflexAction","ReflexDecision","SafetySignals","ThreatMatch",
- "EpisodeRecord","RetrievedEpisode","SQLiteEpisodicStore","SingleAgentRuntime","SingleAgentStep"
+ "EpisodeRecord","RetrievedEpisode","SQLiteEpisodicStore","SingleAgentRuntime","SingleAgentStep","ByteLevelTokenizer"
 ]
