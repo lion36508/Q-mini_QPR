@@ -175,6 +175,8 @@ def generate_dynamic_overwrite(
     _nonnegative_int(unrelated_facts, "unrelated_facts")
     _positive_int(min_overwrites, "min_overwrites")
     _positive_int(max_overwrites, "max_overwrites")
+    if min_overwrites < 2:
+        raise ValueError("require min_overwrites >= 2 for an overwrite task")
     if max_overwrites < min_overwrites:
         raise ValueError("require min_overwrites <= max_overwrites")
     if unrelated_facts + 1 > key_vocab:
