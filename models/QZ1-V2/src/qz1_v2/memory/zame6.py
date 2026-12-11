@@ -316,7 +316,7 @@ class ZAME6(nn.Module):
         selected_logits = logits.gather(dim=-1, index=bank_ids)
         route_weights = torch.softmax(selected_logits, dim=-1)
 
-        gather_index = bank_ids.unsqueeze(-1).unsqueeze(-1).unsqueeze(-1).expand(
+        gather_index = bank_ids.unsqueeze(-1).unsqueeze(-1).expand(
             batch, c.num_heads, c.active_banks, c.value_dim, c.key_dim
         )
         selected = state.memory.gather(dim=2, index=gather_index)
