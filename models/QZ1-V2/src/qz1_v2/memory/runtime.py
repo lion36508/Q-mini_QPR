@@ -16,6 +16,7 @@ from torch import Tensor
 
 from .hopfield import HopfieldCache, HopfieldCacheState
 from .ngram_copy import BoundedNgramCopyCache, NgramCacheState
+from .microbrain import MicrobrainConfig, MicrobrainState, Rank16FastWeightMicrobrain
 from .zame6 import ZAME6, ZAME6Config, ZAME6State
 
 
@@ -30,6 +31,9 @@ class ZAME6MemoryRuntimeConfig:
     ngram_capacity: int = 256
     ngram_order: int = 3
     vocab_size: Optional[int] = None
+    enable_microbrain: bool = False
+    microbrain_learning_rate: float = 0.01
+    microbrain_max_fast_norm: float = 4.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.core, ZAME6Config):
@@ -37,6 +41,7 @@ class ZAME6MemoryRuntimeConfig:
         for value, name in (
             (self.enable_hopfield, "enable_hopfield"),
             (self.enable_ngram, "enable_ngram"),
+            (self.enable_microbrain, "enable_microbrain"),
         ):
             if not isinstance(value, bool):
                 raise TypeError(f"{name} must be a bool")
@@ -52,6 +57,14 @@ class ZAME6MemoryRuntimeConfig:
         if self.enable_ngram and self.vocab_size is not None:
             if isinstance(self.vocab_size, bool) or not isinstance(self.vocab_size, int) or self.vocab_size <= 0:
                 raise ValueError("vocab_size must be a positive integer or None")
+        for number, name in (
+            (self.microbrain_learning_rate, "microbrain_learning_rate"),
+            (self.microbrain_max_fast_norm, "microbrain_max_fast_norm"),
+        ):
+            if isinstance(number, bool) or not isinstance(number, (int, float)):
+                raise TypeError(f"{name} must be numeric")
+            if not torch.isfinite(torch.tensor(float(number))) or number <= 0:
+                raise ValueError(f"{name} must be finite and positive")
         if self.enable_hopfield:
             for number, name in (
                 (self.hopfield_temperature, "hopfield_temperature"),
@@ -66,6 +79,7 @@ class ZAME6MemoryRuntimeState:
     core: ZAME6State
     hopfield: Optional[HopfieldCacheState]
     ngram: Optional[NgramCacheState]
+    microbrain: Optional[MicrobrainState]
     step: int
 
     def detach(self) -> "ZAME6MemoryRuntimeState":
@@ -78,6 +92,7 @@ class ZAME6MemoryRuntimeState:
                 self.hopfield.last_access_step.detach(),
             ),
             None if self.ngram is None else self.ngram.detach(),
+            None if self.microbrain is None else self.microbrain.detach(),
             self.step,
         )
 
@@ -90,6 +105,7 @@ class ZAME6MemoryRuntimeState:
             self.core.to(device, dtype),
             None if self.hopfield is None else self.hopfield.to(device, dtype),
             None if self.ngram is None else self.ngram.to(device),
+            None if self.microbrain is None else self.microbrain.to(device, dtype),
             self.step,
         )
 
@@ -122,6 +138,17 @@ class ZAME6MemoryRuntime(torch.nn.Module):
             )
             if config.enable_ngram else None
         )
+        feature_dim = c.num_heads * c.value_dim
+        self.microbrain = (
+            Rank16FastWeightMicrobrain(MicrobrainConfig(
+                input_dim=feature_dim,
+                output_dim=feature_dim,
+                rank=16,
+                learning_rate=config.microbrain_learning_rate,
+                max_fast_norm=config.microbrain_max_fast_norm,
+            ))
+            if config.enable_microbrain else None
+        )
 
     def init_state(
         self,
@@ -138,7 +165,13 @@ class ZAME6MemoryRuntime(torch.nn.Module):
             self.ngram_cache.init_state(batch_size, device)
             if self.ngram_cache is not None else None
         )
-        return ZAME6MemoryRuntimeState(core_state, hop_state, ngram_state, 0)
+        micro_state = (
+            self.microbrain.init_state(batch_size, device, dtype)
+            if self.microbrain is not None else None
+        )
+        return ZAME6MemoryRuntimeState(
+            core_state, hop_state, ngram_state, micro_state, 0
+        )
 
     def _validate_state(self, state: ZAME6MemoryRuntimeState, batch: int, device, dtype) -> None:
         if not isinstance(state, ZAME6MemoryRuntimeState):
@@ -164,6 +197,20 @@ class ZAME6MemoryRuntime(torch.nn.Module):
             self.ngram_cache._validate_state(state.ngram)
             if state.ngram.contexts.shape[0] != batch or state.ngram.contexts.device != device:
                 raise ValueError("N-gram state batch/device mismatch")
+        if self.microbrain is None:
+            if state.microbrain is not None:
+                raise ValueError("microbrain state supplied while microbrain is disabled")
+        else:
+            if state.microbrain is None:
+                raise ValueError("microbrain state is required")
+            if tuple(state.microbrain.fast_weights.shape) != (
+                batch, 16, self.config.core.num_heads * self.config.core.value_dim
+            ):
+                raise ValueError("microbrain state shape mismatch")
+            if state.microbrain.fast_weights.device != device or state.microbrain.fast_weights.dtype != dtype:
+                raise ValueError("microbrain state dtype/device mismatch")
+            if not bool(torch.isfinite(state.microbrain.fast_weights).all()):
+                raise ValueError("microbrain state contains NaN or Inf")
 
 
     def reset_stream(
@@ -257,13 +304,57 @@ class ZAME6MemoryRuntime(torch.nn.Module):
                 ),
             )
 
+        next_microbrain = state.microbrain
+        if self.microbrain is not None:
+            if state.microbrain is None:
+                raise ValueError("microbrain state is required")
+            next_microbrain = MicrobrainState(torch.where(
+                rows.view(-1, 1, 1),
+                torch.zeros_like(state.microbrain.fast_weights),
+                state.microbrain.fast_weights,
+            ))
+
         return ZAME6MemoryRuntimeState(
             core=next_core,
             hopfield=next_hopfield,
             ngram=next_ngram,
+            microbrain=next_microbrain,
             step=state.step,
         )
 
+
+    def observe_microbrain(
+        self,
+        core_features: Tensor,
+        verified_target: Tensor,
+        state: ZAME6MemoryRuntimeState,
+    ) -> tuple[Tensor, ZAME6MemoryRuntimeState, dict[str, Tensor]]:
+        """Explicitly update fast weights using a verified feature target."""
+        if self.microbrain is None:
+            raise ValueError("microbrain is disabled")
+        if not isinstance(core_features, Tensor) or core_features.ndim != 3:
+            raise ValueError("core_features must have shape [batch, heads, value_dim]")
+        if tuple(core_features.shape[1:]) != (
+            self.config.core.num_heads, self.config.core.value_dim
+        ):
+            raise ValueError("core_features shape does not match the ZAME6 core")
+        batch = core_features.shape[0]
+        self._validate_state(state, batch, core_features.device, core_features.dtype)
+        if not isinstance(verified_target, Tensor) or tuple(verified_target.shape) != tuple(core_features.shape):
+            raise ValueError("verified_target must match core_features shape")
+        prediction, next_micro, diagnostics = self.microbrain.observe(
+            core_features.reshape(batch, -1),
+            verified_target.reshape(batch, -1),
+            state.microbrain,
+        )
+        next_state = ZAME6MemoryRuntimeState(
+            core=state.core,
+            hopfield=state.hopfield,
+            ngram=state.ngram,
+            microbrain=next_micro,
+            step=state.step,
+        )
+        return prediction.reshape_as(core_features), next_state, diagnostics
 
     def forward_step(
         self,
@@ -337,10 +428,17 @@ class ZAME6MemoryRuntime(torch.nn.Module):
             diagnostics["ngram_observe"] = observe_diag
             diagnostics["ngram_read"] = read_diag
 
+        if self.microbrain is not None:
+            micro_input = core_output.reshape(batch, -1)
+            diagnostics["microbrain_proposal"] = self.microbrain(
+                micro_input, state.microbrain
+            ).reshape_as(core_output)
+
         next_state = ZAME6MemoryRuntimeState(
             core=core_state,
             hopfield=next_hopfield,
             ngram=next_ngram,
+            microbrain=state.microbrain,
             step=state.step + 1,
         )
         return core_output, next_state, diagnostics
