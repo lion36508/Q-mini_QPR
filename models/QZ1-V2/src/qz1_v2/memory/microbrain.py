@@ -36,6 +36,8 @@ class MicrobrainConfig:
                 raise TypeError(f"{name} must be an integer")
             if value <= 0:
                 raise ValueError(f"{name} must be positive")
+        if self.rank != 16:
+            raise ValueError("rank is fixed at 16 for this microbrain")
         for value, name in (
             (self.learning_rate, "learning_rate"),
             (self.max_fast_norm, "max_fast_norm"),

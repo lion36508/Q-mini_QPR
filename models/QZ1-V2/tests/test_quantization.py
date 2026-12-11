@@ -199,7 +199,9 @@ class GroupwiseQuantizationTests(unittest.TestCase):
 
 class VersionedGroupwiseV2Tests(unittest.TestCase):
     def test_v2_groupwise_uses_v2_ties_and_stores_codebook_identity(self):
-        result = quantize_groupwise_v2([-1.0, -0.25, 0.25, 1.0])
+        result = quantize_groupwise_v2(
+            [-1.0, -0.25, 0.25, 1.0], scale_multiplier=1.6
+        )
         self.assertEqual(result.codebook_id, "qz1-five-level-v2")
         self.assertEqual(result.codes, (0, 1, 2, 3))
         self.assertEqual(len(dequantize_groupwise_v2(result)), 4)
@@ -212,10 +214,10 @@ class VersionedGroupwiseV2Tests(unittest.TestCase):
             )
 
     def test_v1_and_v2_tie_behavior_remain_distinct(self):
-        old = quantize_groupwise([-1.0])
-        new = quantize_groupwise_v2([-1.0])
-        self.assertEqual(old.codes, (1,))
-        self.assertEqual(new.codes, (0,))
+        old = quantize_symbol(-1.0)
+        new = quantize_symbol_v2(-1.0)
+        self.assertEqual(old, 1)
+        self.assertEqual(new, 0)
 
 
 class Base5PackingTests(unittest.TestCase):

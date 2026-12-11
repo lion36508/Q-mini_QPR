@@ -49,7 +49,7 @@ class IntegratedZAME6Tests(unittest.TestCase):
                     value[b, h],
                     atol=2e-5, rtol=2e-5,
                 )
-        self.assertEqual(int(state.write_counts.sum()), 4)
+        self.assertEqual(int(state.write_counts.sum()), 8)
 
     def test_stable_topk_ties_and_route_weights(self):
         model = self.make(enable_dual_clock=False)

@@ -380,7 +380,7 @@ class ZAME6(nn.Module):
 
         read_selected = torch.einsum("bhavk,bhk->bhav", updated, query_unit)
         read = (
-            read_selected * route_weights.unsqueeze(-1).unsqueeze(-1)
+            read_selected * route_weights.unsqueeze(-1)
         ).sum(dim=2)
         if c.enable_signed_power:
             read = signed_power_readout(read, power=c.signed_power_exponent)

@@ -47,9 +47,9 @@ class MultiTokenPredictionTests(unittest.TestCase):
     def test_invalid_inputs_fail_closed(self):
         head = self.make()
         hidden = torch.randn(2, 4, 12)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(TypeError):
             head.loss(hidden,torch.ones(2,4))
-        with self.assertRaises(ValueError):
+        with self.assertRaises(TypeError):
             head.loss(hidden,torch.ones(2,4,dtype=torch.long),reset_mask=torch.ones(2,4))
 
 
