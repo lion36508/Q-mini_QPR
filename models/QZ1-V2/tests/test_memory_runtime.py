@@ -95,6 +95,36 @@ class ZAME6MemoryRuntimeTests(unittest.TestCase):
         self.assertTrue(torch.equal(reset.ngram.history[0], torch.full_like(reset.ngram.history[0], -1)))
         self.assertTrue(torch.equal(reset.ngram.history[1], before.ngram.history[1]))
 
+    def test_rank16_microbrain_read_is_pure_and_observe_is_explicit(self):
+        runtime = self.make(
+            enable_hopfield=False,
+            enable_ngram=False,
+            enable_microbrain=True,
+        )
+        q,k,v = self.step_tensors(batch=2)
+        output, state, aux = runtime.forward_step(q,k,v)
+        self.assertIn("microbrain_proposal", aux)
+        self.assertEqual(tuple(aux["microbrain_proposal"].shape), tuple(output.shape))
+        self.assertTrue(torch.equal(
+            state.microbrain.fast_weights,
+            torch.zeros_like(state.microbrain.fast_weights),
+        ))
+        target = torch.ones_like(output)
+        proposal, learned, diagnostics = runtime.observe_microbrain(output, target, state)
+        self.assertEqual(tuple(proposal.shape), tuple(output.shape))
+        self.assertFalse(torch.equal(
+            learned.microbrain.fast_weights, state.microbrain.fast_weights
+        ))
+        reset = runtime.reset_stream(learned, torch.tensor([True, False]))
+        self.assertTrue(torch.equal(
+            reset.microbrain.fast_weights[0],
+            torch.zeros_like(reset.microbrain.fast_weights[0]),
+        ))
+        self.assertTrue(torch.equal(
+            reset.microbrain.fast_weights[1],
+            learned.microbrain.fast_weights[1],
+        ))
+
     def test_requires_token_ids_only_when_ngram_cache_enabled(self):
         runtime = self.make(enable_ngram=True, enable_hopfield=False)
         q,k,v = self.step_tensors()
