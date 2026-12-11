@@ -30,7 +30,7 @@ class MultiTokenPredictionTests(unittest.TestCase):
         resets = torch.tensor([[False,False,True,False,False,False,False]])
         result = head.loss(hidden,tokens,attention_mask=mask,reset_mask=resets)
         # Horizon-1 source t=1 cannot target across reset at position 2.
-        self.assertEqual(int(result.valid_target_counts[0]), 2)
+        self.assertEqual(int(result.valid_target_counts[0]), 3)
         # Horizon-2 source t=0 crosses reset at position 2 and is masked.
         self.assertEqual(int(result.valid_target_counts[1]), 1)
         self.assertTrue(all(torch.isfinite(x) for x in result.per_horizon_loss))

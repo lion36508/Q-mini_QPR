@@ -106,7 +106,7 @@ class TopKExpertFFN(nn.Module):
             "expert_assignment_counts": counts,
             "active_expert_count": (counts > 0).sum(),
             "routed_assignment_count": counts.sum(),
-            "active_assignment_fraction": (counts > 0).float().mean(),
+            "active_expert_fraction": (counts > 0).float().mean(),
         }
         return result, diagnostics
 

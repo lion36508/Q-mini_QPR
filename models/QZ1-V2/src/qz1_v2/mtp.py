@@ -113,9 +113,8 @@ class MultiTokenPredictionHead(nn.Module):
             source_logits = logits[:, :source_end, horizon - 1, :]
             targets = token_ids[:, horizon:]
             mask = valid[:, :source_end] & valid[:, horizon:] & (targets != ignore_index)
-            if horizon > 1:
-                for offset in range(1, horizon):
-                    mask = mask & (~resets[:, offset:source_end + offset])
+            for offset in range(1, horizon + 1):
+                mask = mask & (~resets[:, offset:source_end + offset])
             count = mask.sum()
             safe_targets = targets.masked_fill(~mask, ignore_index)
             loss = F.cross_entropy(
