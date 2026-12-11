@@ -91,7 +91,7 @@ Still not demonstrated:
 
 Every cache is finite and has eviction or collision behavior. Fixed-size state means fixed size for a configured batch/head/bank/dimension/capacity; it does not mean unlimited storage of arbitrary facts. The rank-16 microbrain's read/proposal and explicit local update are research components, not proof of general self-learning.
 
-A recent V2 MTP review also found an aggregation edge case: zero-support horizons were diluting active-horizon loss. The V2 branch now averages only horizons with valid targets and has regression tests; this newest fix was awaiting run #79 at the audit snapshot.
+A recent V2 MTP review found an aggregation edge case: zero-support horizons diluted active-horizon loss. V2 now averages only horizons with valid targets. The fix and its regression tests passed in run #81 on all four supported Python versions.
 
 ### P1 — #16: user-memory governance is a release gate
 
