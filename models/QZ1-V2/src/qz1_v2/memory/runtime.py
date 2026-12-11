@@ -228,6 +228,12 @@ class ZAME6MemoryRuntime(torch.nn.Module):
         """
         if not isinstance(state, ZAME6MemoryRuntimeState):
             raise TypeError("state must be a ZAME6MemoryRuntimeState")
+        self._validate_state(
+            state,
+            state.core.memory.shape[0],
+            state.core.memory.device,
+            state.core.memory.dtype,
+        )
         if not isinstance(rows, Tensor) or rows.dtype != torch.bool:
             raise TypeError("rows must be a boolean tensor")
         if tuple(rows.shape) != (state.core.memory.shape[0],):
@@ -249,7 +255,7 @@ class ZAME6MemoryRuntime(torch.nn.Module):
         )
 
         next_hopfield = state.hopfield
-        if self.hopfield_cache is not None:
+        if clear_cache and self.hopfield_cache is not None:
             if state.hopfield is None:
                 raise ValueError("Hopfield cache state is required")
             hop_mask = rows.view(-1, 1)
@@ -407,13 +413,12 @@ class ZAME6MemoryRuntime(torch.nn.Module):
 
         if return_core_aux:
             core_output, core_state, core_diag = self.core.forward_step(
-                query, key, value, state.core, beta=beta, reset_mask=reset_mask,
-                return_aux=True
+                query, key, value, state.core, beta=beta, return_aux=True
             )
             diagnostics["core"] = core_diag
         else:
             core_output, core_state = self.core.forward_step(
-                query, key, value, state.core, beta=beta, reset_mask=reset_mask
+                query, key, value, state.core, beta=beta
             )
 
         if self.hopfield_cache is not None:
