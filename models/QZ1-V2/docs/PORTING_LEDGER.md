@@ -24,5 +24,7 @@ Do not treat all of their code as present in frozen V1 main.
 | Issue #5 structured plane rotation | GitHub Issue #5 design specification, 2026-12-11 | src/qz1_v2/memory/plane_rotation.py | New V2 reference implementation | tests/test_plane_rotation.py | O(d_k) per value row, deterministic degenerate fallback, inverse-angle/norm/gradient tests. No dense transform or inverse in production path. |
 | Issue #5 signed-power readout | GitHub Issue #5 design specification, 2026-12-11 | src/qz1_v2/memory/signed_power.py | New V2 ablation helper | tests/test_signed_power.py | Explicit sign(x)*abs(x)^p; no implicit normalization. Not enabled by default. |
 
+| Issue #5 integrated memory core | GitHub Issue #5 contract, 2026-12-11 | src/qz1_v2/memory/zame6.py | New V2 ZAME6 composition | tests/test_zame6_integrated.py | Per-example/head top-k stable routing, selected-bank Delta write, optional dual-clock decay/plane rotation/signed-power, caller-owned state and diagnostics. Does not integrate Hopfield/N-gram caches into the core and is not a trained language model. |
+
 A port is not an integrated model capability until it is wired through V2
 model/controller APIs and evaluated on held-out tasks.

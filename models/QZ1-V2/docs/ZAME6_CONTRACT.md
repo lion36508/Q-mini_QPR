@@ -60,10 +60,14 @@ not a default assumption that retrieval improves.
 
 ## What is not yet full ZAME-6
 
+The new integrated ZAME6 core composes top-k bank routing, Delta updates,
+optional dual-clock decay, optional rank-2 plane rotation and optional
+signed-power readout. It returns fixed-size recurrent state separately from
+sequence outputs. Per-example/per-head routing avoids cross-batch coupling.
+
 The remaining requirements include:
 
-- composition of all enabled components into a versioned ZAME6 module with
-  forward_step/forward_sequence APIs and caller-owned recurrent state;
+- integration of Hopfield and N-gram caches into a governed cache-state lifecycle (they currently remain standalone caller-owned components);
 - integrating dual-clock decay and rank-2 transport into the selected-bank
   Delta update while preserving exact overwrite and event-freeze semantics;
 - rank-16 nonlinear fast-weight microbrain with explicit read/update/reset;
