@@ -1,5 +1,10 @@
 # Q-miu QZ1 🫆
 
+> **🤗 Model (Hugging Face):** https://huggingface.co/bikashkalita0rrr/QZ1-40M-Advanced-197M
+> **▶️ Test / chat with the model live:** https://huggingface.co/spaces/bikashkalita0rrr/QZ1-40M-Advanced-197M
+>
+> Published checkpoint: SWA, 197M tokens (the training run reached 270M; that later checkpoint is not published). Undertrained — every shortcoming is stated honestly in the model card. Fully open source, Apache License 2.0.
+
 **Research architecture:** Q-Mini-LDL (Liquid-Delta-Loop Hybrid)  
 **License:** Apache-2.0  
 **Status:** Pre-alpha executable v4 foundation — attention-free causal core, exact ALU, recurrent generation, resumable trainer, tokenizer and trace-loader components
@@ -315,11 +320,3 @@ New contributors should read the [project charter](docs/PROJECT_CHARTER.md), the
 
 This project is distributed under the Apache License 2.0. See LICENSE. Dataset and external checkpoint rights are separate; the repository license does not relicense third-party material.
 
-## Published model (Hugging Face)
-
-A trained model from this QZ1 research line is published on Hugging Face,
-fully open source with source code, weights, tokenizer and training records:
-
-- **Model:** https://huggingface.co/bikashkalita0rrr/QZ1-40M-Advanced-197M — 53M parameters, 270M tokens, non-Transformer memory-based design. Undertrained; every shortcoming is stated honestly in the model card.
-- **Live chat demo:** https://huggingface.co/spaces/bikashkalita0rrr/QZ1-40M-Advanced-197M — anyone can try it in the browser, no login needed.
-- **All models:** https://huggingface.co/bikashkalita0rrr
