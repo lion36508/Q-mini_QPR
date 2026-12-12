@@ -1,5 +1,9 @@
 # Q-miu QZ1 🫆
 
+> ## ⚠️ Training status — read this first
+>
+> **This model is only ~19% trained. ~81% of its training is still remaining** (estimate against the ~1.06B-token guideline for its size). We could not train it further because of **GPU and resource problems** — only free Kaggle GPU sessions were available, no larger GPU and no paid compute.
+>
 > **🤗 Model (Hugging Face):** https://huggingface.co/bikashkalita0rrr/QZ1-40M-Advanced-197M
 > **▶️ Test / chat with the model live:** https://huggingface.co/spaces/bikashkalita0rrr/QZ1-40M-Advanced-197M
 >
