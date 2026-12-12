@@ -76,15 +76,12 @@ normalized activation to the input dtype before applying the learned scale.
 - `RMSNorm`
 - `matmul_5sym_addsub`
 
-The exporter returns a reference dictionary with row/group ordering, Base-5
-symbol bytes and optional CSD scale bytes. It is not a QMA v2 archive: no
-tensor table, CRC, endianness/container version, manifest or historical
-`.qma` compatibility claim is provided.
+The GroupLiquidLinear exporter remains a component-level reference dictionary. The separate `qz1_v2.qma_v2` API writes the versioned QMA6 container documented in `docs/QMA6_FORMAT.md`. It is not a historical `.qma` decoder or an integrated packed inference runtime.
 
 ## Remaining acceptance gates
 
 - EMA flip/freeze tracking integrated with optimizer updates.
-- QMA v2 container and malformed-file/CRC tests.
+- Optimizer-integrated EMA flip/freeze tracking.
 - Muon-5Sym parameter partition and update implementation.
 - Independent reference parity for every supported quantizer and operator.
 - Equal-storage/equal-quality downstream QAT evaluations.

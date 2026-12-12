@@ -24,7 +24,20 @@ class MTPOutput:
     def loss(self) -> Tensor:
         if not self.per_horizon_loss:
             raise ValueError("MTPOutput has no horizon losses")
-        return torch.stack(self.per_horizon_loss).mean()
+        if len(self.per_horizon_loss) != len(self.valid_target_counts):
+            raise ValueError("MTP losses and target counts must have equal lengths")
+        losses = torch.stack(self.per_horizon_loss)
+        active = torch.stack([
+            count.to(device=losses.device) > 0
+            for count in self.valid_target_counts
+        ])
+        # Horizons with no valid targets must not dilute the active horizons.
+        # logits.sum()*0 keeps a differentiable zero when every horizon is empty.
+        active_mean = (
+            (losses * active.to(dtype=losses.dtype)).sum()
+            / active.sum().clamp_min(1).to(dtype=losses.dtype)
+        )
+        return active_mean + self.logits.sum() * 0.0
 
 
 class MultiTokenPredictionHead(nn.Module):

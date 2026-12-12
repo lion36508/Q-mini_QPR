@@ -27,6 +27,45 @@ class ZAME6MemoryRuntimeTests(unittest.TestCase):
         v = torch.randn(batch, 2, 8).clamp(-1.0, 1.0)
         return q, k, v
 
+    def test_exact_memory_state_byte_accounting_and_length_independence(self):
+        runtime = self.make(enable_microbrain=True)
+        state = runtime.init_state(2, "cpu")
+        report = state.memory_state_byte_report()
+        tensors = {
+            "core_memory": state.core.memory,
+            "core_write_counts": state.core.write_counts,
+            "hopfield_keys": state.hopfield.keys,
+            "hopfield_values": state.hopfield.values,
+            "hopfield_valid": state.hopfield.valid,
+            "hopfield_last_access_step": state.hopfield.last_access_step,
+            "ngram_contexts": state.ngram.contexts,
+            "ngram_next_tokens": state.ngram.next_tokens,
+            "ngram_valid": state.ngram.valid,
+            "ngram_last_access_step": state.ngram.last_access_step,
+            "ngram_history": state.ngram.history,
+            "ngram_history_length": state.ngram.history_length,
+            "microbrain_fast_weights": state.microbrain.fast_weights,
+        }
+        expected = {
+            name: tensor.numel() * tensor.element_size()
+            for name, tensor in tensors.items()
+        }
+        self.assertEqual(report["by_tensor_bytes"], expected)
+        self.assertEqual(report["total_state_bytes"], sum(expected.values()))
+        self.assertEqual(
+            report["total_state_bytes"],
+            sum(report["by_component_bytes"].values()),
+        )
+        q,k,v = self.step_tensors(batch=2)
+        tokens = torch.tensor([5, 7])
+        for _ in range(64):
+            _, state, _ = runtime.forward_step(
+                q,k,v,state,input_token_ids=tokens
+            )
+            current = state.memory_state_byte_report()
+            self.assertEqual(current["total_state_bytes"], report["total_state_bytes"])
+            self.assertEqual(current["by_tensor_bytes"], report["by_tensor_bytes"])
+
     def test_optional_cache_state_is_owned_and_round_trips(self):
         runtime = self.make()
         state = runtime.init_state(2, "cpu")

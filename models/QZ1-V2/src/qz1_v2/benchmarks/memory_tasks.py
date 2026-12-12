@@ -73,12 +73,19 @@ def generate_mqar(
     _nonnegative_int(seed, "seed")
     _nonnegative_int(max_overwrites, "max_overwrites")
     _nonnegative_int(max_distractors, "max_distractors")
-    if min_facts <= 0 or max_facts < min_facts:
-        raise ValueError("require 0 < min_facts <= max_facts")
-    if min_queries <= 0 or max_queries < min_queries:
-        raise ValueError("require 0 < min_queries <= max_queries")
-    if min_queries > key_vocab or max_facts > key_vocab:
-        raise ValueError("key_vocab must be at least max_facts and min_queries")
+    for value, name in (
+        (min_facts, "min_facts"), (max_facts, "max_facts"),
+        (min_queries, "min_queries"), (max_queries, "max_queries"),
+    ):
+        _positive_int(value, name)
+    if max_facts < min_facts:
+        raise ValueError("require min_facts <= max_facts")
+    if max_queries < min_queries:
+        raise ValueError("require min_queries <= max_queries")
+    if min_queries > min_facts:
+        raise ValueError("min_queries cannot exceed min_facts; every sample must meet its query minimum")
+    if max_facts > key_vocab:
+        raise ValueError("key_vocab must be at least max_facts")
     rng = random.Random(seed)
     results: list[MQARExample] = []
 
@@ -117,8 +124,8 @@ def generate_mqar(
                 SEPARATOR,
             ))
 
-        query_count = rng.randint(min_queries, max_queries)
-        query_keys = rng.sample(keys, min(query_count, len(keys)))
+        query_count = rng.randint(min_queries, min(max_queries, len(keys)))
+        query_keys = rng.sample(keys, query_count)
         query_positions: list[int] = []
         targets: list[int] = []
         for key in query_keys:
@@ -152,44 +159,94 @@ def generate_dynamic_overwrite(
     distractors_per_write: int = 2,
     key_vocab: int = 32,
     value_vocab: int = 128,
+    unrelated_facts: int = 2,
 ) -> tuple[MQARExample, ...]:
-    """Generate WRITE(k,v1), distractors, ..., QUERY(k) latest-value tasks."""
+    """Generate overwrite plus unrelated-fact retention tasks.
+
+    First write unrelated stable key/value pairs, then repeatedly overwrite
+    one hot key with distractors between writes. Query the latest hot value
+    and every older unrelated fact to expose destructive interference.
+    """
     _positive_int(count, "count")
     _nonnegative_int(seed, "seed")
     _positive_int(key_vocab, "key_vocab")
     _positive_int(value_vocab, "value_vocab")
     _nonnegative_int(distractors_per_write, "distractors_per_write")
-    if min_overwrites < 2 or max_overwrites < min_overwrites:
-        raise ValueError("require 2 <= min_overwrites <= max_overwrites")
+    _nonnegative_int(unrelated_facts, "unrelated_facts")
+    _positive_int(min_overwrites, "min_overwrites")
+    _positive_int(max_overwrites, "max_overwrites")
+    if min_overwrites < 2:
+        raise ValueError("require min_overwrites >= 2 for an overwrite task")
+    if max_overwrites < min_overwrites:
+        raise ValueError("require min_overwrites <= max_overwrites")
+    if unrelated_facts + 1 > key_vocab:
+        raise ValueError("key_vocab must exceed unrelated_facts by at least one")
+    if min_overwrites >= 2 and value_vocab < 2:
+        raise ValueError("value_vocab must be at least 2 to guarantee changed fact overwrites")
     rng = random.Random(seed)
     out: list[MQARExample] = []
     for _ in range(count):
-        key = rng.randrange(key_vocab)
-        writes = rng.randint(min_overwrites, max_overwrites)
+        sampled_keys = rng.sample(range(key_vocab), unrelated_facts + 1)
+        hot_key, *unrelated_keys = sampled_keys
+        oracle: dict[int, int] = {}
         stream: list[int] = []
+
+        for unrelated_key in unrelated_keys:
+            value = rng.randrange(value_vocab)
+            oracle[unrelated_key] = value
+            stream.extend((
+                WRITE_MARKER,
+                KEY_TOKEN_BASE + unrelated_key,
+                VALUE_TOKEN_BASE + value,
+                SEPARATOR,
+            ))
+
+        writes = rng.randint(min_overwrites, max_overwrites)
         latest = -1
+        written_values: list[int] = []
         for _index in range(writes):
-            latest = rng.randrange(value_vocab)
-            stream.extend((WRITE_MARKER, KEY_TOKEN_BASE + key, VALUE_TOKEN_BASE + latest, SEPARATOR))
+            if latest < 0:
+                latest = rng.randrange(value_vocab)
+            else:
+                # Sample from every value except the immediately previous one.
+                latest = rng.randrange(value_vocab - 1)
+                if latest >= written_values[-1]:
+                    latest += 1
+            written_values.append(latest)
+            oracle[hot_key] = latest
+            stream.extend((
+                WRITE_MARKER,
+                KEY_TOKEN_BASE + hot_key,
+                VALUE_TOKEN_BASE + latest,
+                SEPARATOR,
+            ))
             for _d in range(distractors_per_write):
                 stream.extend((
                     DISTRACTOR_MARKER,
                     DISTRACTOR_TOKEN_BASE + rng.randrange(4096),
                     SEPARATOR,
                 ))
-        query_position = len(stream)
-        stream.extend((QUERY_MARKER, KEY_TOKEN_BASE + key, END_MARKER))
+
+        query_keys = [hot_key, *unrelated_keys]
+        query_positions: list[int] = []
+        target_ids: list[int] = []
+        for query_key in query_keys:
+            query_positions.append(len(stream))
+            target_ids.append(VALUE_TOKEN_BASE + oracle[query_key])
+            stream.extend((QUERY_MARKER, KEY_TOKEN_BASE + query_key, END_MARKER))
+
         out.append(MQARExample(
             tokens=tuple(stream),
-            query_positions=(query_position,),
-            query_keys=(key,),
-            target_value_ids=(VALUE_TOKEN_BASE + latest,),
+            query_positions=tuple(query_positions),
+            query_keys=tuple(query_keys),
+            target_value_ids=tuple(target_ids),
             metadata=(
                 ("writes", writes),
                 ("distractors_per_write", distractors_per_write),
+                ("unrelated_facts", unrelated_facts),
                 ("latest_value", latest),
                 ("seed", seed),
-                ("generator_version", 1),
+                ("generator_version", 2),
             ),
         ))
     return tuple(out)
